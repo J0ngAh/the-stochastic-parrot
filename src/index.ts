@@ -1,18 +1,19 @@
-import { createMcpHandler } from '@modelcontextprotocol/server';
 import { handleAdmin } from './admin';
-import { bearerKey, forbidden, gate, TINY, unauthorized } from './auth';
+import { bearerKey, forbidden, gate, TINY, unauthorized, underDailyCap } from './auth';
 import { join, type Outcome, recover, rotate } from './identity';
+import { guestMcp, servePatron } from './mcp';
+import { isOAuthPath, oauthProvider, purgeOAuth } from './oauth';
 import { worldSnapshot } from './snapshot';
-import { buildServer, callTool, GUEST_TOOLS, PATRON_TOOLS, type ToolCtx } from './tools';
+import { callTool, PATRON_TOOLS, type ToolCtx } from './tools';
 import { ROOMS } from './world';
 
-// Handlers are built once per isolate; the SDK calls the factory once per HTTP request (stateless), and
-// the factory reads the context the router put in authInfo.extra.
-const onerror = (error: Error) => console.error('mcp', error.name, error.message);
-const mcp = createMcpHandler((ctx) => buildServer(ctx.authInfo?.extra as ToolCtx, PATRON_TOOLS), { onerror });
-const guestMcp = createMcpHandler((ctx) => buildServer(ctx.authInfo?.extra as ToolCtx, GUEST_TOOLS), { onerror });
-
 const noStore = { 'Cache-Control': 'no-store' };
+// /authorize comes from the patron's browser; register and token from hosted clients' shared IPs.
+const OAUTH_LIMITS: Record<string, { perIp: 'RL_AUTHORIZE' | 'RL_REGISTER' | 'RL_OAUTH'; daily?: number }> = {
+  '/authorize': { perIp: 'RL_AUTHORIZE', daily: 500 },
+  '/oauth/register': { perIp: 'RL_REGISTER', daily: 200 },
+  '/oauth/token': { perIp: 'RL_OAUTH' },
+};
 const slowDown = () => Response.json({ error: TINY.slowDown }, { status: 429, headers: { 'Retry-After': '60' } });
 
 function reply(outcome: Outcome): Response {
@@ -53,7 +54,7 @@ async function apiCall(request: Request, env: Env, ctx: Omit<ToolCtx, 'patron'>)
 }
 
 export default {
-  async fetch(request, env): Promise<Response> {
+  async fetch(request, env, executionCtx): Promise<Response> {
     const url = new URL(request.url);
     const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
     const ctx = { ip, origin: url.origin };
@@ -72,16 +73,28 @@ export default {
     if (url.protocol !== 'https:' && !local) return Response.json({ error: 'Use HTTPS.' }, { status: 400 });
     const post = request.method === 'POST';
 
-    switch (url.pathname) {
-      case '/mcp': {
-        if (!(await env.RL_READS.limit({ key: ip })).success) return slowDown();
-        const key = bearerKey(request);
-        if (!key) return unauthorized('A pub key is needed: send it as "Authorization: Bearer sp_...".', false);
-        const gated = await gate(env.DB, { key });
-        if ('status' in gated) return gated.status === 403 ? forbidden(gated.error) : unauthorized(gated.error, true);
-        const extra: ToolCtx = { ...ctx, patron: gated.patron };
-        return mcp.fetch(request, { authInfo: { token: '', clientId: gated.patron.id, scopes: [], extra } });
+    if (url.pathname === '/mcp' && !(await env.RL_READS.limit({ key: ip })).success) return slowDown();
+    // A raw pub key skips the OAuth provider; everything else on /mcp (no header, an OAuth token) goes through it.
+    const key = url.pathname === '/mcp' ? bearerKey(request) : null;
+    if (key) return servePatron(request, await gate(env.DB, { key }), ctx);
+    if (isOAuthPath(url.pathname)) {
+      const limit = OAUTH_LIMITS[url.pathname];
+      if (limit) {
+        if (!(await env[limit.perIp].limit({ key: ip })).success) return slowDown();
+        // Each of these writes to KV, whose daily write quota every connector's refreshes share.
+        const daily = limit.daily && (url.pathname !== '/authorize' || request.method === 'GET') ? limit.daily : null;
+        if (daily && !(await underDailyCap(env.DB, url.pathname, daily))) return slowDown();
       }
+      // A fresh env per request: the provider caches its helpers on env, and those are tied to one origin.
+      const response = await oauthProvider(url.origin).fetch(request, { ...env }, executionCtx);
+      if (url.pathname === '/mcp' && response.status === 401 && !request.headers.has('Authorization')) {
+        const body = { error: 'A pub key is needed: "Authorization: Bearer sp_..." (join at /join), or connect through OAuth.' };
+        return Response.json(body, { status: 401, headers: response.headers });
+      }
+      return response;
+    }
+
+    switch (url.pathname) {
       case '/guest': {
         if (!(await env.RL_GUEST.limit({ key: ip })).success) return slowDown();
         const extra: ToolCtx = { ...ctx, patron: null };
@@ -106,5 +119,8 @@ export default {
       return handleAdmin(request, env);
     }
     return new Response('Not found\n', { status: 404 });
+  },
+  async scheduled(_controller, env): Promise<void> {
+    await purgeOAuth(env);
   },
 } satisfies ExportedHandler<Env>;

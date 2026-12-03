@@ -21,7 +21,7 @@ export async function mintInvite(expiresAt = new Date(Date.now() + 86_400_000).t
 export async function send(path: string, init: RequestInit & { ip?: string } = {}) {
   const headers = new Headers(init.headers);
   headers.set('CF-Connecting-IP', init.ip ?? freshIp());
-  const res = await exports.default.fetch(`https://pub.test${path}`, { ...init, headers });
+  const res = await exports.default.fetch(`https://pub.test${path}`, { redirect: 'manual', ...init, headers });
   const raw = await res.text();
   let body = null;
   try {

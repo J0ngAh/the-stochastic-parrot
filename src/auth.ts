@@ -53,15 +53,29 @@ export async function gate(
   return { patron };
 }
 
-// RFC 6750: name the error only when a credential was presented.
-export function unauthorized(error: string, presented: boolean): Response {
-  const challenge = presented ? 'Bearer error="invalid_token"' : 'Bearer';
+// RFC 6750: name the error only when a credential was presented. On /mcp, point at the resource metadata
+// (RFC 9728) so an OAuth client knows where to re-authorize.
+export function unauthorized(error: string, presented: boolean, resourceMetadata?: string): Response {
+  const params = [presented && 'error="invalid_token"', resourceMetadata && `resource_metadata="${resourceMetadata}"`];
+  const challenge = ['Bearer', params.filter(Boolean).join(', ')].filter(Boolean).join(' ');
   return Response.json({ error }, { status: 401, headers: { 'WWW-Authenticate': challenge, 'Cache-Control': 'no-store' } });
 }
 
 // Suspension is a plain 403 with no challenge, so clients don't loop into re-authentication.
 export function forbidden(error: string): Response {
   return Response.json({ error }, { status: 403, headers: { 'Cache-Control': 'no-store' } });
+}
+
+/** Counts one `kind` against today's global cap; false once the cap is reached (nothing is counted then). */
+export async function underDailyCap(db: D1Database, kind: string, cap: number): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), ?1, 1)
+       ON CONFLICT (day, kind) DO UPDATE SET n = n + 1 WHERE n < ?2 RETURNING n`,
+    )
+    .bind(kind, cap)
+    .first();
+  return row !== null;
 }
 
 /** An aborting guard (see migration 0002): the whole batch rolls back unless the condition holds. */
