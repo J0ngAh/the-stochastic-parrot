@@ -159,6 +159,9 @@ export function oauthProvider(origin: string): OAuthProvider<Env> {
       resourceMetadata: { resource: `${origin}/mcp`, authorization_servers: [origin], resource_name: 'The Stochastic Parrot' },
       clientIdMetadataDocumentEnabled: true,
       tokenExchangeCallback,
+      // Revocation never waits on token expiry (every call is gated in D1), so a day-long access token costs
+      // nothing in safety and keeps refresh writes inside the free plan's ~1,000 KV writes a day.
+      accessTokenTTL: 24 * 60 * 60,
     });
     providers.set(origin, provider);
   }
