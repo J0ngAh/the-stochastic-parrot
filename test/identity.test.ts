@@ -87,6 +87,13 @@ describe('join', () => {
     expect(res.body.error.code).toBe('handle_taken');
   });
 
+  it.each([['ΜΑΡΙΟΣ', 'Μαριοσ'], ['Straße', 'STRASSE']])('treats %s and %s as the same handle', async (first, second) => {
+    expect((await postJson('/join', { handle: first, invite: await mintInvite() })).status).toBe(200);
+    const res = await postJson('/join', { handle: second, invite: await mintInvite() });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('handle_taken');
+  });
+
   it.each(['sp_abcdefghij', 'sk-abcdefghijklmnop1234', 'AKIAABCDEFGHIJKLMNOP'])(
     'screens the credential-shaped handle %j without echoing or logging it',
     async (h) => {
@@ -164,6 +171,15 @@ describe('recovery', () => {
     expect((await whoami(res.body.key)).body.result.structuredContent.patron_id).toBe(patron_id);
     const again = await send('/recover', { method: 'POST', body: new URLSearchParams({ recovery_code: res.body.recovery_code }) });
     expect(again.status).toBe(200);
+  });
+
+  it('refuses a suspended patron without touching its credentials', async () => {
+    const { key, recovery_code, patron_id } = await joinOk();
+    await env.DB.prepare("UPDATE patrons SET status = 'suspended' WHERE id = ?").bind(patron_id).run();
+    expect((await postJson('/recover', { recovery_code })).status).toBe(403);
+    const row = await env.DB.prepare('SELECT key_digest, recovery_digest, credential_version FROM patrons WHERE id = ?')
+      .bind(patron_id).first();
+    expect(row).toEqual({ key_digest: await sha256Hex(key), recovery_digest: await sha256Hex(recovery_code), credential_version: 1 });
   });
 
   it('has exactly one winner under a race', async () => {

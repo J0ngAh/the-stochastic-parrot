@@ -68,7 +68,7 @@ export async function join(ip: string, origin: string, input: { handle?: unknown
       guard(env.DB, `invites WHERE digest = ? AND redeemed_by IS NULL AND expires_at > ${NOW}`, invite),
       env.DB.prepare(
         'INSERT INTO patrons (id, handle, handle_fold, key_digest, recovery_digest) VALUES (?, ?, ?, ?, ?)',
-      ).bind(id, handle, handle.toLowerCase(), await sha256Hex(key), await sha256Hex(recovery)),
+      ).bind(id, handle, foldHandle(handle), await sha256Hex(key), await sha256Hex(recovery)),
       env.DB.prepare(`UPDATE invites SET redeemed_by = ?, redeemed_at = ${NOW} WHERE digest = ?`).bind(id, invite),
     ]);
   } catch (error) {
@@ -131,6 +131,11 @@ export async function rotate(ip: string, key: string | null): Promise<Outcome> {
 }
 
 /** Replaces key and recovery code with the presented raw recovery code; single winner, old ones dead. */
+// Unicode case fold for uniqueness: upper-then-lower folds ß/SS and final sigma alike, NFKC folds compatibility forms.
+export function foldHandle(handle: string): string {
+  return handle.normalize('NFKC').toUpperCase().toLowerCase().replace(/ς/g, 'σ');
+}
+
 export async function recover(ip: string, code: unknown): Promise<Outcome> {
   const limited = await overLimit(env.RL_CREDENTIALS, ip);
   if (limited) return limited;
@@ -143,15 +148,17 @@ export async function recover(ip: string, code: unknown): Promise<Outcome> {
   let rows: { id: string; handle: string }[];
   try {
     [, { results: rows }] = (await env.DB.batch([
-      guard(env.DB, 'patrons WHERE recovery_digest = ?', old),
+      guard(env.DB, "patrons WHERE recovery_digest = ? AND status = 'active'", old),
       env.DB.prepare(
         `UPDATE patrons SET key_digest = ?, recovery_digest = ?, credential_version = credential_version + 1
          WHERE recovery_digest = ? RETURNING id, handle`,
       ).bind(await sha256Hex(key), await sha256Hex(recovery), old),
     ])) as [D1Result, D1Result<{ id: string; handle: string }>];
   } catch (error) {
-    if (isGuardFailure(error)) return invalid;
-    throw error;
+    if (!isGuardFailure(error)) throw error;
+    // Only to say why: a suspended patron's credentials are not touched (403), anything else is 401.
+    const suspended = await env.DB.prepare("SELECT 1 FROM patrons WHERE recovery_digest = ? AND status <> 'active'").bind(old).first();
+    return suspended ? refuse(403, 'suspended', 'Tiny folds his arms. You are suspended by the landlord.') : invalid;
   }
   return {
     ok: true,
