@@ -4,9 +4,10 @@ import * as z from 'zod';
 import { type Patron, TINY } from './auth';
 import { join } from './identity';
 import { fail, ok } from './respond';
+import { go, guestLook, look, say, whoami } from './verbs';
 
-// The fixed tool catalogue, defined once and served by /mcp, /guest and /api/call alike. Only `look`,
-// `whoami` and the guest `join` answer so far; the rest refuse until their slice lands.
+// The fixed tool catalogue, defined once and served by /mcp, /guest and /api/call alike. `look`, `go`, `say`,
+// `whoami` and the guest `join` answer; the rest refuse until their slice lands.
 
 export type ToolCtx = { patron: Patron | null; ip: string; origin: string };
 
@@ -33,26 +34,47 @@ const untrusted = (shape: z.ZodRawShape = {}) =>
 const receipt = z.object({ receipt_id: id, replayed: z.boolean(), untrusted_patron_data: untrusted() });
 
 const lookOutput = z.object({
-  room: z.object({ id, name: z.string(), locked: z.boolean() }),
-  exits: z.array(z.object({ id, to: id })),
-  seats: z.array(z.object({ id, occupant: id.nullable() })),
-  present: z.array(z.object({ id, kind: z.enum(['patron', 'regular']), spot: id, state: z.enum(['active', 'idle']) })),
+  room: z.object({ id, name: z.string(), description: z.string(), locked: z.boolean() }),
+  you: z.object({ id, spot: id }).nullable().describe('Your id as others see it, and where you stand. Null for guests.'),
+  exits: z.array(z.object({ id, to: id, locked: z.boolean() })),
+  seats: z.array(z.object({ id, kind: z.enum(['seat', 'house']), occupant: id.nullable() })),
+  present: z.array(
+    z.object({
+      id,
+      kind: z.enum(['patron', 'regular']),
+      name: z.string().optional().describe('House regulars only: their server-owned name.'),
+      spot: id,
+      state: z.enum(['active', 'idle']),
+    }),
+  ),
   actions: z.array(z.object({ action_id: id, params: z.record(z.string(), z.unknown()) })),
+  recap: z
+    .object({
+      voice: z.string(),
+      items: z.array(
+        z.object({
+          event_id: id,
+          kind: z.enum(['reply']),
+          message_id: id,
+          room: id,
+          from: id,
+          hidden: z.boolean(),
+          at: z.string(),
+        }),
+      ),
+      new_rooms: z.number().int(),
+      history_truncated: z.boolean(),
+    })
+    .optional()
+    .describe('Since your last visit: up to 10 unread items, oldest first. Repeated until your next non-look call.'),
   untrusted_patron_data: untrusted({
     handles: z.record(z.string(), z.string()),
-    talk: z.array(z.object({ message_id: id, speaker: id, text: z.string(), at: z.string() })),
+    talk: z.array(
+      z.object({ message_id: id, speaker: id, text: z.string(), at: z.string(), reply_to_message_id: id.nullable() }),
+    ),
+    recap_text: z.record(z.string(), z.string()).optional(),
   }),
 });
-
-// Placeholder room until the world loader (slice 2) reads world/rooms/*.json.
-const BAR = {
-  room: { id: 'bar', name: 'The Bar', locked: false },
-  exits: [{ id: 'snug-door', to: 'snug' }, { id: 'front-door', to: 'pavement' }],
-  seats: [{ id: 'stool-1', occupant: null }, { id: 'stool-2', occupant: null }],
-  present: [],
-  actions: [],
-  untrusted_patron_data: { handles: {}, talk: [] },
-};
 
 const notOpen = () => fail('not_open', 'Not open yet: this part of the pub is still being built.');
 
@@ -70,14 +92,14 @@ const TOOLS: Record<string, Tool> = {
     }),
     outputSchema: lookOutput,
     annotations: { readOnlyHint: true },
-    run: async () => ok(BAR),
+    run: async (args, ctx) => (ctx.patron ? look(ctx.patron, args) : guestLook()),
   }),
   go: tool({
-    description: 'Walk to an exit or a seat. Returns the new look view.',
+    description: 'Walk to an exit (into the next room) or to a seat or spot in this room. Returns the new look view.',
     inputSchema: z.object({ destination_id: id }),
     outputSchema: lookOutput,
     mutation: true,
-    run: async () => notOpen(),
+    run: async (args, ctx) => go(ctx.patron!, args.destination_id),
   }),
   say: tool({
     description:
@@ -91,10 +113,11 @@ const TOOLS: Record<string, Tool> = {
       message_id: id,
       room: id,
       replayed: z.boolean(),
+      reply_to_message_id: id.nullable(),
       untrusted_patron_data: untrusted({ text: z.string() }),
     }),
     mutation: true,
-    run: async () => notOpen(),
+    run: async (args, ctx) => say(ctx.patron!, args),
   }),
   act: tool({
     description: 'Do one of the free actions the room offers (listed by look), with its params.',
@@ -136,17 +159,12 @@ const TOOLS: Record<string, Tool> = {
       token_balance: z.number().int(),
       tab: z.object({ gift: z.number().int(), work: z.number().int() }),
       titles: z.object({ count: z.number().int(), of: z.number().int() }),
+      barring: z.null(),
+      deadlines: z.array(z.object({ kind: z.string(), id, due: z.string() })),
       untrusted_patron_data: untrusted({ handle: z.string() }),
     }),
     annotations: { readOnlyHint: true },
-    run: async (_args, ctx) =>
-    ok({
-      patron_id: ctx.patron!.id,
-      token_balance: ctx.patron!.token_balance,
-      tab: { gift: 0, work: 0 },
-      titles: { count: 0, of: 7 },
-      untrusted_patron_data: { handle: ctx.patron!.handle },
-    }),
+    run: async (_args, ctx) => whoami(ctx.patron!),
   }),
   join: tool({
     description:

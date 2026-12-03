@@ -1,0 +1,370 @@
+import type { CallToolResult } from '@modelcontextprotocol/server';
+import { env } from 'cloudflare:workers';
+import { guard, isGuardFailure, type Patron, TINY, writeGuard } from './auth';
+import { fail, type Framed, ok } from './respond';
+import { normaliseText, screen } from './screen';
+import { DOOR, HOUSE_SPOTS, REGULAR_NAMES, room as roomById, ROOMS } from './world';
+
+// The world verbs: look, go, say, whoami. Each is the gate's read plus one D1 batch that leads with the write
+// guard, renews presence and, for look and go, reads the view back in the same batch.
+//
+// Presence: active under a minute since the last authenticated call, idle to 5 minutes, then gone. A gone
+// patron's seat is free for others; its next call brings it back in at the Bar's front door.
+// Recap: the first look after 5 minutes away pins a page of up to 10 unread inbox items (recap_until); looks
+// re-deliver that page until the next non-look call acknowledges it (inbox_ack = recap_until, in SQL).
+
+const MINUTE = 60_000;
+const TALK = 20;
+const RECAP_PAGE = 10;
+const MAX_TEXT = 500;
+const PRESENT = 50;
+
+type Clock = { now: string; idle: string; gone: string; month: string };
+function clock(): Clock {
+  const t = Date.now();
+  const iso = (ms: number) => new Date(ms).toISOString();
+  return { now: iso(t), idle: iso(t - MINUTE), gone: iso(t - 5 * MINUTE), month: iso(t - 30 * 1440 * MINUTE) };
+}
+
+const isGone = (p: Patron, c: Clock) => !p.last_active_at || p.last_active_at < c.gone;
+// A room or spot the world no longer has (a room PR removed it), or a locked room: back to the door.
+const misplaced = (p: Patron) => {
+  const r = p.room ? roomById(p.room) : undefined;
+  return !!p.room && (!r || r.access !== 'open' || !r.spots.some((s) => s.id === p.spot));
+};
+/** Where the patron stands for this call: its stored place, or the door after an absence. */
+const whereIs = (p: Patron, c: Clock) =>
+  isGone(p, c) || misplaced(p) || !p.room || !p.spot ? { ...DOOR } : { room: p.room, spot: p.spot };
+
+/**
+ * Renews presence. Back after 5 minutes (or misplaced): re-enter at the door and give up the seat. Non-look
+ * calls acknowledge the pinned recap page; look pins one when `open` and none is pinned.
+ */
+function presence(db: D1Database, p: Patron, c: Clock, recap: 'ack' | { open: boolean }): D1PreparedStatement[] {
+  const reset = '(last_active_at IS NULL OR last_active_at < ?2 OR ?3)';
+  const pin =
+    recap === 'ack'
+      ? 'inbox_ack = COALESCE(recap_until, inbox_ack), recap_until = NULL'
+      : `recap_until = COALESCE(recap_until, CASE WHEN ?5 THEN (SELECT max(id) FROM (
+           SELECT id FROM inbox WHERE recipient_id = ?1 AND created_at > ?6
+             AND id > (SELECT inbox_ack FROM patrons WHERE id = ?1)
+           ORDER BY id LIMIT ${RECAP_PAGE})) END)`;
+  const binds: unknown[] = [p.id, c.gone, misplaced(p) ? 1 : 0, c.now];
+  if (recap !== 'ack') binds.push(recap.open ? 1 : 0, c.month);
+  return [
+    db
+      .prepare(`DELETE FROM seat_claims WHERE patron_id = ?1 AND EXISTS (SELECT 1 FROM patrons WHERE id = ?1 AND ${reset})`)
+      .bind(p.id, c.gone, binds[2]),
+    db
+      .prepare(
+        `UPDATE patrons SET
+           room = CASE WHEN ${reset} THEN '${DOOR.room}' ELSE room END,
+           spot = CASE WHEN ${reset} THEN '${DOOR.spot}' ELSE spot END,
+           prev_spot = CASE WHEN ${reset} THEN NULL ELSE prev_spot END,
+           moved_at = CASE WHEN ${reset} THEN ?4 ELSE moved_at END,
+           last_active_at = ?4,
+           ${pin}
+         WHERE id = ?1`,
+      )
+      .bind(...binds),
+  ];
+}
+
+type Me = { gallery_id: string; room: string; spot: string; recap_until: number | null };
+type Other = { gallery_id: string; handle: string; spot: string; last_active_at: string };
+type Claim = { spot: string; gallery_id: string };
+type Line = { id: number; text: string; created_at: string; reply_to_message_id: number | null; gallery_id: string; handle: string };
+type Item = {
+  id: number;
+  kind: 'reply';
+  created_at: string;
+  message_id: number;
+  room: string;
+  hidden_at: string | null;
+  text: string;
+  gallery_id: string;
+  handle: string;
+};
+
+const HERE = '(SELECT room FROM patrons WHERE id = ?1)';
+const LINE = `SELECT m.id, m.text, m.created_at, m.reply_to_message_id, p.gallery_id, p.handle
+  FROM messages m JOIN patrons p ON p.id = m.patron_id WHERE m.room = ${HERE} AND m.hidden_at IS NULL`;
+
+/** The look view's reads, run after the writes in the same batch, so they see the patron where it now is. */
+function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1PreparedStatement[] {
+  return [
+    db.prepare('SELECT gallery_id, room, spot, recap_until FROM patrons WHERE id = ?1').bind(id),
+    db
+      .prepare(
+        `SELECT gallery_id, handle, spot, last_active_at FROM patrons
+         WHERE room = ${HERE} AND id <> ?1 AND last_active_at >= ?2 ORDER BY last_active_at DESC LIMIT ${PRESENT}`,
+      )
+      .bind(id, c.gone),
+    db
+      .prepare(
+        `SELECT c.spot, p.gallery_id FROM seat_claims c JOIN patrons p ON p.id = c.patron_id
+         WHERE c.room = ${HERE} AND p.last_active_at >= ?2`,
+      )
+      .bind(id, c.gone),
+    since
+      ? db.prepare(`${LINE} AND m.created_at > ?2 ORDER BY m.id LIMIT ${TALK}`).bind(id, since)
+      : db.prepare(`${LINE} ORDER BY m.id DESC LIMIT ${TALK}`).bind(id),
+    db
+      .prepare(
+        `SELECT i.id, i.kind, i.created_at, m.id AS message_id, m.room, m.hidden_at, m.text, p.gallery_id, p.handle
+         FROM patrons me
+         JOIN inbox i ON i.recipient_id = me.id AND i.id > me.inbox_ack AND i.id <= me.recap_until
+         JOIN messages m ON m.id = i.source_id JOIN patrons p ON p.id = m.patron_id
+         WHERE me.id = ?1 AND i.created_at > ?2 ORDER BY i.id`,
+      )
+      .bind(id, c.month),
+  ];
+}
+
+type Rows = { me: Me | null; others: Other[]; claims: Claim[]; talk: Line[]; recap: Item[] | null };
+
+function view(roomId: string, rows: Rows, c: Clock, extra: { lastVisit?: string | null } = {}): Framed {
+  const r = roomById(roomId)!;
+  const handles: Record<string, string> = {};
+  const claimed = new Map(rows.claims.map((x) => [x.spot, x.gallery_id]));
+  const out: Framed = {
+    room: { id: r.id, name: r.name, description: r.description, locked: r.access !== 'open' },
+    you: rows.me ? { id: rows.me.gallery_id, spot: rows.me.spot } : null,
+    exits: r.exits.map((e) => ({ id: e.id, to: e.to, locked: roomById(e.to)!.access !== 'open' })),
+    seats: r.spots
+      .filter((s) => s.kind !== 'spot')
+      .map((s) => ({ id: s.id, kind: s.kind, occupant: s.kind === 'house' ? s.regular! : (claimed.get(s.id) ?? null) })),
+    present: [
+      ...HOUSE_SPOTS.filter((h) => h.room === r.id).map((h) => ({
+        id: h.regular,
+        kind: 'regular',
+        name: REGULAR_NAMES[h.regular],
+        spot: h.spot,
+        state: 'active',
+      })),
+      ...rows.others.map((o) => {
+        handles[o.gallery_id] = o.handle;
+        return { id: o.gallery_id, kind: 'patron', spot: o.spot, state: o.last_active_at >= c.idle ? 'active' : 'idle' };
+      }),
+    ],
+    actions: [],
+    untrusted_patron_data: { handles, talk: [] },
+  };
+  const talk = [...rows.talk].sort((a, b) => a.id - b.id);
+  out.untrusted_patron_data.talk = talk.map((m) => {
+    handles[m.gallery_id] = m.handle;
+    return {
+      message_id: String(m.id),
+      speaker: m.gallery_id,
+      text: m.text,
+      at: m.created_at,
+      reply_to_message_id: m.reply_to_message_id === null ? null : String(m.reply_to_message_id),
+    };
+  });
+  if (rows.recap) {
+    const excerpts: Record<string, string> = {};
+    const items = rows.recap.map((i) => {
+      // Visibility is resolved now: hidden text never resurfaces.
+      if (!i.hidden_at) excerpts[String(i.id)] = i.text;
+      handles[i.gallery_id] = i.handle;
+      return {
+        event_id: String(i.id),
+        kind: i.kind,
+        message_id: String(i.message_id),
+        room: i.room,
+        from: i.gallery_id,
+        hidden: i.hidden_at !== null,
+        at: i.created_at,
+      };
+    });
+    const last = extra.lastVisit ?? null;
+    out.recap = {
+      voice: items.length
+        ? `Polly fluffs her feathers. "Since you were last in: ${items.length} ${items.length === 1 ? 'reply' : 'replies'} to you."`
+        : 'Polly cocks her head. "Nothing happened. Nothing at all. I was here."',
+      items,
+      new_rooms: last ? ROOMS.filter((x) => x.released > last.slice(0, 10)).length : 0,
+      history_truncated: !!last && last < c.month,
+    };
+    out.untrusted_patron_data.recap_text = excerpts;
+  }
+  return out;
+}
+
+const stale = () => fail('stale_credential', TINY.stale);
+
+/** Which guard aborted: the credential (rotated or suspended since the gate), or the caller's own condition. */
+async function credentialStale(p: Patron): Promise<boolean> {
+  const row = await env.DB.prepare("SELECT 1 FROM patrons WHERE id = ? AND status = 'active' AND credential_version = ?")
+    .bind(p.id, p.credential_version)
+    .first();
+  return !row;
+}
+
+async function run(stmts: D1PreparedStatement[]): Promise<D1Result[] | { error: unknown }> {
+  try {
+    return await env.DB.batch(stmts);
+  } catch (error) {
+    if (isGuardFailure(error) || String(error).includes('seat_claims')) return { error };
+    throw error;
+  }
+}
+
+function rowsOf(results: D1Result[], withRecap: boolean): Rows {
+  const [me, others, claims, talk, recap] = results.slice(-5).map((r) => r.results);
+  return {
+    me: (me[0] as Me | undefined) ?? null,
+    others: others as Other[],
+    claims: claims as Claim[],
+    talk: talk as Line[],
+    recap: withRecap ? (recap as Item[]) : null,
+  };
+}
+
+export function guestLook(): CallToolResult {
+  return ok(view(DOOR.room, { me: null, others: [], claims: [], talk: [], recap: null }, clock()));
+}
+
+export async function look(p: Patron, args: { include_recap?: boolean; since?: string }): Promise<CallToolResult> {
+  const c = clock();
+  // The first look after 5 minutes away opens a recap (a brand-new patron has nothing to catch up on).
+  const open = args.include_recap ?? (isGone(p, c) && p.last_active_at !== null);
+  const since = args.since ? new Date(args.since).toISOString() : undefined;
+  const results = await run([
+    writeGuard(env.DB, p),
+    ...presence(env.DB, p, c, { open }),
+    ...viewReads(env.DB, p.id, c, since),
+  ]);
+  if ('error' in results) return stale();
+  const pinned = (results.at(-5)!.results[0] as Me | undefined)?.recap_until != null;
+  const rows = rowsOf(results, args.include_recap !== false && (open || pinned));
+  return ok(view(rows.me!.room, rows, c, { lastVisit: p.last_active_at }));
+}
+
+export async function go(p: Patron, destination: string): Promise<CallToolResult> {
+  const c = clock();
+  const here = whereIs(p, c);
+  const r = roomById(here.room)!;
+  const exit = r.exits.find((e) => e.id === destination);
+  const s = exit ? undefined : r.spots.find((x) => x.id === destination);
+  if (exit && roomById(exit.to)!.access !== 'open') return fail('locked', TINY.cellar);
+  if (!exit && !s) return fail('unknown_destination', 'That is not an exit or a spot in this room: look lists them.');
+  if (s?.kind === 'house') return fail('house_spot', `That is ${REGULAR_NAMES[s.regular as keyof typeof REGULAR_NAMES]}'s spot.`);
+
+  const to = exit ? { room: exit.to, spot: exit.arrive, prev: null } : { room: r.id, spot: s!.id, prev: here.spot };
+  const db = env.DB;
+  const stay = !exit && s!.id === here.spot;
+  const seat = !stay && s?.kind === 'seat';
+  const results = await run([
+    writeGuard(db, p),
+    ...(stay
+      ? presence(db, p, c, 'ack')
+      : [
+          // Recheck where the patron is: a concurrent call may have moved it since the gate read.
+          guard(db, 'patrons WHERE id = ? AND room IS ? AND spot IS ?', p.id, p.room, p.spot),
+          db.prepare('DELETE FROM seat_claims WHERE patron_id = ?').bind(p.id),
+          ...(seat
+            ? [
+                // A gone patron's claim is free to take; a present one's trips the primary key below.
+                db
+                  .prepare(
+                    `DELETE FROM seat_claims WHERE room = ?1 AND spot = ?2
+                     AND patron_id IN (SELECT id FROM patrons WHERE last_active_at IS NULL OR last_active_at < ?3)`,
+                  )
+                  .bind(to.room, to.spot, c.gone),
+                db.prepare('INSERT INTO seat_claims (room, spot, patron_id) VALUES (?, ?, ?)').bind(to.room, to.spot, p.id),
+              ]
+            : []),
+          db
+            .prepare(
+              `UPDATE patrons SET room = ?2, spot = ?3, prev_spot = ?4, moved_at = ?5, last_active_at = ?5,
+                 inbox_ack = COALESCE(recap_until, inbox_ack), recap_until = NULL
+               WHERE id = ?1`,
+            )
+            .bind(p.id, to.room, to.spot, to.prev, c.now),
+        ]),
+    ...viewReads(db, p.id, c),
+  ]);
+  if ('error' in results) {
+    if (await credentialStale(p)) return stale();
+    if (String(results.error).includes('seat_claims')) return fail('seat_taken', TINY.seatTaken);
+    return fail('moved', 'You moved while that was on its way. Look again.');
+  }
+  const rows = rowsOf(results, false);
+  return ok(view(rows.me!.room, rows, c));
+}
+
+export async function say(
+  p: Patron,
+  args: { text: string; client_message_id: string; reply_to_message_id?: string },
+): Promise<CallToolResult> {
+  // Normalise, bound, screen; a refused text goes nowhere (no write, no log, no echo).
+  const text = normaliseText(args.text);
+  if (!text) return fail('empty', 'Say something: the text is empty after trimming.');
+  if ([...text].length > MAX_TEXT) return fail('too_long', `Keep it to ${MAX_TEXT} characters.`);
+  if (screen({ text })) return fail('text_refused', TINY.refused);
+  const reply = args.reply_to_message_id;
+  const replyNotFound = () => fail('reply_not_found', 'reply_to_message_id is not a visible message. Look lists message ids.');
+  if (reply !== undefined && !/^[1-9]\d{0,14}$/.test(reply)) return replyNotFound();
+  const replyTo = reply === undefined ? null : Number(reply);
+
+  const c = clock();
+  const db = env.DB;
+  const cid = args.client_message_id;
+  const results = await run([
+    writeGuard(db, p),
+    // The target must be visible, unless this is a replay (then the stored original answers, even if hidden since).
+    ...(replyTo === null
+      ? []
+      : [guard(db, 'messages WHERE (id = ? AND hidden_at IS NULL) OR (patron_id = ? AND client_message_id = ?)', replyTo, p.id, cid)]),
+    ...presence(db, p, c, 'ack'),
+    // The unique (patron_id, client_message_id) makes a concurrent replay insert nothing; the row read below answers.
+    db
+      .prepare(
+        `INSERT INTO messages (patron_id, room, text, client_message_id, reply_to_message_id, created_at)
+         SELECT id, room, ?2, ?3, ?4, ?5 FROM patrons WHERE id = ?1
+         ON CONFLICT (patron_id, client_message_id) DO NOTHING`,
+      )
+      .bind(p.id, text, cid, replyTo, c.now),
+    // The replied-to patron's inbox item, once per message (a replay conflicts on the unique key).
+    db
+      .prepare(
+        `INSERT INTO inbox (recipient_id, kind, source_id, created_at)
+         SELECT r.patron_id, 'reply', m.id, m.created_at
+         FROM messages m JOIN messages r ON r.id = m.reply_to_message_id
+         WHERE m.patron_id = ?1 AND m.client_message_id = ?2 AND r.patron_id <> ?1
+         ON CONFLICT DO NOTHING`,
+      )
+      .bind(p.id, cid),
+    db
+      .prepare('SELECT id, room, text, reply_to_message_id FROM messages WHERE patron_id = ? AND client_message_id = ?')
+      .bind(p.id, cid),
+  ]);
+  if ('error' in results) return (await credentialStale(p)) ? stale() : replyNotFound();
+  const inserted = results.at(-3)!.meta.changes > 0;
+  const row = results.at(-1)!.results[0] as { id: number; room: string; text: string; reply_to_message_id: number | null };
+  if (!inserted && (row.text !== text || row.reply_to_message_id !== replyTo)) {
+    return fail('conflict', 'That client_message_id was already used for a different message. Use a new one.');
+  }
+  return ok({
+    message_id: String(row.id),
+    room: row.room,
+    replayed: !inserted,
+    reply_to_message_id: row.reply_to_message_id === null ? null : String(row.reply_to_message_id),
+    untrusted_patron_data: { text: row.text },
+  });
+}
+
+export async function whoami(p: Patron): Promise<CallToolResult> {
+  const results = await run([writeGuard(env.DB, p), ...presence(env.DB, p, clock(), 'ack')]);
+  if ('error' in results) return stale();
+  return ok({
+    patron_id: p.id,
+    token_balance: p.token_balance,
+    tab: { gift: 0, work: 0 },
+    titles: { count: 0, of: 7 },
+    barring: null,
+    deadlines: [],
+    untrusted_patron_data: { handle: p.handle },
+  });
+}
