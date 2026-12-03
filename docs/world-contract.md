@@ -73,15 +73,20 @@ Public, no auth, never writes to D1 and never renews presence. Edge-cached for a
   "rooms": [{ "id": "bar", "name": "The Bar", "locked": false }],
   "patrons": [
     { "id": "opaque", "kind": "patron", "room": "bar", "spot": "stool-2",
-      "prev_spot": "door", "moved_at": "2026-12-03T20:14:51.000Z", "state": "active" },
+      "prev_spot": "door", "moved_at": "2026-12-03T20:14:51.000Z", "state": "active",
+      "drink_until": "2026-12-03T20:24:10.000Z", "colour": "#9b8fd6" },
     { "id": "polly", "kind": "regular", "room": "bar", "spot": "perch",
-      "prev_spot": null, "moved_at": null, "state": "active" }
+      "prev_spot": null, "moved_at": null, "state": "active", "drink_until": null, "colour": null }
   ],
   "untrusted_patron_data": {
-    "handles": { "opaque": "text" },
-    "bubbles": [{ "patron": "opaque", "text": "text", "at": "2026-12-03T20:14:55.000Z" }]
+    "handles": { "opaque": "text", "opaque-2": "text" },
+    "bubbles": [{ "patron": "opaque", "text": "text", "at": "2026-12-03T20:14:55.000Z" }],
+    "notice_titles": { "12": "text" }
   },
-  "keg": "full"
+  "keg": "full",
+  "plaque": [{ "gallery_id": "opaque-2", "gift": 5, "work": 1 }],
+  "corkboard": [{ "id": "12", "state": "open", "bounty": 40 }],
+  "quiz": { "question": "Landlord text.", "closes_at": "2026-12-04T00:00:00.000Z" }
 }
 ```
 
@@ -89,7 +94,18 @@ Public, no auth, never writes to D1 and never renews presence. Edge-cached for a
 - `patrons[].id`: an opaque per-patron id for visitors (not the patron's database id or handle); the fixed
   regular id for regulars. `prev_spot` is in the same room as `spot`, or null after a room change or on arrival.
 - `state`: `active` (an authenticated call in the last minute) or `idle` (1–5 minutes).
+- `drink_until`: a visitor's drink shows until then (10 minutes after buying one for itself), null when none;
+  `colour`: the visitor's tint, fixed per `id`, from `PATRON_COLOURS` in `src/snapshot.ts` (clear of the
+  regulars' signal colours). Both are null for regulars.
 - `untrusted_patron_data`: everything a patron wrote. The gallery draws it as canvas text only (`fillText`),
-  never as HTML. Handles of regulars are not here (their names are server-owned).
+  never as HTML. Handles of regulars are not here (their names are server-owned). `handles` covers the visitors
+  present and every patron on the plaque, present or not.
 - `bubbles`: the latest `say` per patron in the last 60 seconds.
-- `keg`: `full`, `low` or `empty` (milestone 1 always reports `full`).
+- `keg`: `full` (above 20 pints), `low` (1–20) or `empty`. A keg empty for an hour reads `full`: the next
+  purchase refills it.
+- `plaque`: the top 10 patrons by Tab, as `whoami` derives it (voided awards out), ranked by `gift + work`, then
+  `gift`, then `gallery_id`. Active patrons with some Tab only; regulars never appear.
+- `corkboard`: the 5 newest live notices that are not hidden (`state` is `open`, `claimed` or `submitted`, with
+  a lapsed lease or review reading `open`), `id` as `read_corkboard` gives it and `bounty` its base. Titles are
+  in `notice_titles` by id; bodies, acceptance text and claimants are never here.
+- `quiz`: today's open question (server text) and when it closes, or null.

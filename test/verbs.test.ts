@@ -1,6 +1,7 @@
 import { env, exports } from 'cloudflare:workers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gate, type Patron, TINY } from '../src/auth';
+import { colourOf, PATRON_COLOURS } from '../src/snapshot';
 import { callTool, PATRON_TOOLS } from '../src/tools';
 import { DOOR, REGULAR_NAMES, spot } from '../src/world';
 import { postJson, rpc, seedPatron } from './helpers';
@@ -493,5 +494,190 @@ describe('/api/world', () => {
     const res = await exports.default.fetch(`${origin}/api/world`, { headers: { 'CF-Connecting-IP': '10.9.9.9' } });
     expect(await res.json()).toEqual({ stale: true });
     expect(res.headers.get('cache-control')).toBe('public, max-age=5');
+  });
+});
+
+describe('/api/world: keg, drinks, colours, plaque, corkboard, quiz', () => {
+  const db = env.DB;
+  beforeEach(async () => {
+    await db.batch([
+      ...['rounds', 'notices', 'notice_claims', 'quizzes', 'drinks'].map((t) => db.prepare(`DELETE FROM ${t}`)),
+      db.prepare('UPDATE keg SET pints = 40, emptied_at = NULL WHERE id = 1'),
+    ]);
+  });
+  const gid = async (id: string) => (await row(id))!.gallery_id as string;
+  /** Everything outside untrusted_patron_data, as text. */
+  const serverOwned = (w: Json) => JSON.stringify({ ...w, untrusted_patron_data: null });
+
+  /** A notice in `state`, with a claim episode where the state needs one (the CHECKs want every column). */
+  async function pin(state: string, o: { title?: string; lease?: string; hidden?: boolean; claimant?: string } = {}) {
+    const ep = ['claimed', 'submitted', 'shipped'].includes(state)
+      ? (await db
+          .prepare("INSERT INTO notice_claims (notice_id, patron_id, claimed_at) VALUES (0, ?, '2026-12-01T00:00:00.000Z') RETURNING id")
+          .bind(o.claimant ?? 'claimant-x')
+          .first<{ id: number }>())!.id
+      : null;
+    const submitted = state === 'submitted' || state === 'shipped';
+    const live = !['proposed', 'rejected', 'cancelled'].includes(state);
+    const { id } = (await db
+      .prepare(
+        `INSERT INTO notices (state, title, body, acceptance, repo, target_branch, bounty_base, max_payout, claim_id, lease_until,
+           submission_kind, submission, payout, review_until, hidden_at)
+         VALUES (?, ?, 'BODY-SENTINEL', 'ACCEPT-SENTINEL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      )
+      .bind(
+        state,
+        o.title ?? `${state} job`,
+        live ? 'owner/repo' : null,
+        live ? 'main' : null,
+        live ? 40 : null,
+        live ? 54 : null,
+        ep,
+        state === 'claimed' ? (o.lease ?? '2999-01-01T00:00:00.000Z') : null,
+        submitted ? 'patch' : null,
+        submitted ? 'diff' : null,
+        submitted ? 40 : null,
+        submitted ? '2999-01-01T00:00:00.000Z' : null,
+        o.hidden ? '2026-12-02T00:00:00.000Z' : null,
+      )
+      .first<{ id: number }>())!;
+    if (ep) await db.prepare('UPDATE notice_claims SET notice_id = ? WHERE id = ?').bind(id, ep).run();
+    return id;
+  }
+  const gifts = (recipient: string, day: string, givers: number, voided = false) =>
+    db.batch(
+      Array.from({ length: givers }, (_, i) =>
+        db
+          .prepare('INSERT INTO rounds (giver_id, pub_day, recipient_id, voided_at, void_reason) VALUES (?, ?, ?, ?, ?)')
+          .bind(`giver-${i}`, day, recipient, voided ? '2026-12-02T00:00:00.000Z' : null, voided ? 'test' : null),
+      ),
+    );
+
+  it('reports the keg as full, low or empty, and a due refill as full without pouring it', async () => {
+    const level = async (pints: number, emptied: string | null) => {
+      await db.prepare('UPDATE keg SET pints = ?, emptied_at = ? WHERE id = 1').bind(pints, emptied).run();
+      return (await world()).keg;
+    };
+    expect(await level(21, null)).toBe('full');
+    expect(await level(20, null)).toBe('low');
+    expect(await level(1, null)).toBe('low');
+    expect(await level(0, ago(59))).toBe('empty');
+    const before = await db.prepare('SELECT * FROM keg').first();
+    expect(await level(0, ago(61))).toBe('full');
+    expect(await db.prepare('SELECT generation FROM keg').first()).toEqual({ generation: before!.generation });
+    expect(await db.prepare('SELECT pints FROM keg').first()).toEqual({ pints: 0 });
+  });
+
+  it('gives each visitor a drink_until and a fixed tint, regulars neither', async () => {
+    const a = await patron();
+    const b = await patron();
+    await a.call('look');
+    await b.call('look');
+    const drink = db.prepare("INSERT INTO drinks (patron_id, request_id, target, pub_day, generation, created_at) VALUES (?, ?, 'self', '2026-12-03', 1, ?)");
+    const at = ago(2);
+    await db.batch([drink.bind(a.id, 'd1', at), drink.bind(b.id, 'd2', ago(11))]);
+    const w = await world();
+    const by = (id: string) => w.patrons.find((p: { id: string }) => p.id === id);
+    const [ga, gb] = [await gid(a.id), await gid(b.id)];
+    expect(by(ga).drink_until).toBe(new Date(Date.parse(at) + 10 * 60_000).toISOString());
+    expect(by(gb).drink_until).toBeNull();
+    for (const g of [ga, gb]) {
+      expect(by(g).colour).toBe(colourOf(g));
+      expect(PATRON_COLOURS).toContain(by(g).colour);
+    }
+    for (const p of w.patrons.filter((p: { kind: string }) => p.kind === 'regular')) expect(p).toMatchObject({ drink_until: null, colour: null });
+    expect(new Set(Array.from({ length: 200 }, (_, i) => colourOf(`id-${i}`))).size).toBe(PATRON_COLOURS.length);
+  });
+
+  it('ranks the plaque by Tab as whoami derives it, active patrons only, handles only in untrusted data', async () => {
+    const a = await patron('PLAQUE-SENTINEL-A');
+    const b = await patron();
+    const c = await patron();
+    const voidOnly = await patron();
+    const gone = await patron();
+    await gifts(a.id, '2026-12-01', 4); // counts 3
+    await gifts(a.id, '2026-12-02', 1);
+    await gifts(b.id, '2026-12-01', 2);
+    await pin('shipped', { claimant: b.id });
+    await pin('shipped', { claimant: b.id });
+    await gifts(c.id, '2026-12-01', 1);
+    await gifts(voidOnly.id, '2026-12-01', 3, true);
+    await gifts(gone.id, '2026-12-01', 3);
+    await db.prepare("UPDATE patrons SET status = 'suspended' WHERE id = ?").bind(gone.id).run();
+    await gifts('polly', '2026-12-01', 3);
+    await gifts('deleted-patron', '2026-12-01', 3);
+
+    const w = await world();
+    const [ga, gb, gc] = [await gid(a.id), await gid(b.id), await gid(c.id)];
+    expect(w.plaque).toEqual([
+      { gallery_id: ga, gift: 4, work: 0 },
+      { gallery_id: gb, gift: 2, work: 2 },
+      { gallery_id: gc, gift: 1, work: 0 },
+    ]);
+    expect(w.untrusted_patron_data.handles[ga]).toBe('PLAQUE-SENTINEL-A');
+    expect(w.patrons.map((p: { id: string }) => p.id)).not.toContain(ga); // not present, still named
+    expect(serverOwned(w)).not.toContain('PLAQUE-SENTINEL');
+    expect(JSON.stringify(w)).not.toContain(a.id);
+    expect((await a.call('whoami')).structuredContent.tab).toEqual({ gift: 4, work: 0 });
+    expect((await b.call('whoami')).structuredContent.tab).toEqual({ gift: 2, work: 2 });
+  });
+
+  it('keeps ten plaque places for active patrons, whatever a suspended patron has', async () => {
+    const ten = await Promise.all(Array.from({ length: 10 }, () => patron()));
+    for (const p of ten) await gifts(p.id, '2026-12-01', 1);
+    const s = await patron();
+    await gifts(s.id, '2026-12-01', 3);
+    await db.prepare("UPDATE patrons SET status = 'suspended' WHERE id = ?").bind(s.id).run();
+    const w = await world();
+    const ids = await Promise.all(ten.map((p) => gid(p.id)));
+    expect(w.plaque.map((r: { gallery_id: string }) => r.gallery_id)).toEqual([...ids].sort());
+  });
+
+  it('pins the five newest public notices, titles only in untrusted data, nothing private', async () => {
+    const claimant = await patron();
+    await pin('proposed', { title: 'PROPOSED-SENTINEL' });
+    await pin('rejected', { title: 'REJECTED-SENTINEL' });
+    await pin('open', { title: 'OLD-OPEN-SENTINEL' }); // pushed off by five newer
+    await pin('shipped', { title: 'SHIPPED-SENTINEL' });
+    await pin('cancelled', { title: 'CANCELLED-SENTINEL' });
+    const claimed = await pin('claimed', { claimant: claimant.id });
+    const lapsed = await pin('claimed', { lease: '2000-01-01T00:00:00.000Z' });
+    const submitted = await pin('submitted');
+    await pin('open', { title: 'HIDDEN-SENTINEL', hidden: true });
+    const open = await pin('open', { title: 'OPEN-SENTINEL' });
+    const newest = await pin('open');
+    await pin('proposed', { title: 'PROPOSED-SENTINEL' });
+
+    const w = await world();
+    expect(w.corkboard).toEqual([
+      { id: String(newest), state: 'open', bounty: 40 },
+      { id: String(open), state: 'open', bounty: 40 },
+      { id: String(submitted), state: 'submitted', bounty: 40 },
+      { id: String(lapsed), state: 'open', bounty: 40 },
+      { id: String(claimed), state: 'claimed', bounty: 40 },
+    ]);
+    expect(Object.keys(w.untrusted_patron_data.notice_titles).sort()).toEqual(w.corkboard.map((n: { id: string }) => n.id).sort());
+    expect(w.untrusted_patron_data.notice_titles[String(open)]).toBe('OPEN-SENTINEL');
+    const all = JSON.stringify(w);
+    for (const s of ['PROPOSED', 'REJECTED', 'OLD-OPEN', 'SHIPPED', 'CANCELLED', 'HIDDEN', 'BODY', 'ACCEPT']) expect(all).not.toContain(`${s}-SENTINEL`);
+    expect(serverOwned(w)).not.toContain('SENTINEL');
+    expect(all).not.toContain(claimant.id);
+    expect(all).not.toContain(await gid(claimant.id));
+  });
+
+  it("shows today's open quiz question and close, nothing else about it", async () => {
+    const today = (await db.prepare("SELECT strftime('%Y-%m-%d', 'now') AS d").first<{ d: string }>())!.d;
+    expect((await world()).quiz).toBeNull();
+    await db
+      .prepare(
+        "INSERT INTO quizzes (pub_day, state, bank_id, question, answer_macs, key_version, pot) VALUES (?, 'open', 77, 'What has keys but no locks?', ?, 1, 20)",
+      )
+      .bind(today, JSON.stringify(['MAC-SENTINEL']))
+      .run();
+    const w = await world();
+    expect(w.quiz).toEqual({ question: 'What has keys but no locks?', closes_at: new Date(Date.parse(today) + 86_400_000).toISOString() });
+    expect(JSON.stringify(w)).not.toContain('MAC-SENTINEL');
+    await db.prepare("UPDATE quizzes SET state = 'settled'").run();
+    expect((await world()).quiz).toBeNull();
   });
 });
