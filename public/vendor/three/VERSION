@@ -1,0 +1,2 @@
+three.js r187 (npm three@0.187.0), MIT, see LICENSE. Unmodified copies of build/three.module.js, build/three.core.js,
+examples/jsm/loaders/GLTFLoader.js and examples/jsm/utils/{BufferGeometryUtils,SkeletonUtils}.js.
