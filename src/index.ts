@@ -3,7 +3,9 @@ import { bearerKey, forbidden, gate, TINY, unauthorized, underDailyCap } from '.
 import { join, type Outcome, recover, rotate } from './identity';
 import { guestMcp, servePatron } from './mcp';
 import { isOAuthPath, oauthProvider, purgeOAuth } from './oauth';
+import { worldSnapshot } from './snapshot';
 import { callTool, PATRON_TOOLS, type ToolCtx } from './tools';
+import { ROOMS } from './world';
 
 const noStore = { 'Cache-Control': 'no-store' };
 // /authorize comes from the patron's browser; register and token from hosted clients' shared IPs.
@@ -56,7 +58,16 @@ export default {
     const url = new URL(request.url);
     const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
     const ctx = { ip, origin: url.origin };
-    if (url.pathname === '/') return new Response('The Stochastic Parrot opens soon.\n');
+    // The asset layer answers / before the Worker in dev and production; this keeps the Worker's / the same.
+    if (url.pathname === '/') return env.ASSETS.fetch(request);
+    // The gallery's public reads carry no keys, so they answer over plain http too, like the page itself.
+    if (url.pathname === '/api/world') {
+      return Response.json(worldSnapshot(), { headers: { 'Cache-Control': 'public, max-age=5' } });
+    }
+    if (url.pathname === '/world/rooms.json') {
+      // Unversioned URL and rooms change on deploy: an hour, not immutable.
+      return Response.json(ROOMS, { headers: { 'Cache-Control': 'public, max-age=3600' } });
+    }
     // Keys and codes travel in headers and bodies: never accept them in the clear.
     const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1'; // wrangler dev
     if (url.protocol !== 'https:' && !local) return Response.json({ error: 'Use HTTPS.' }, { status: 400 });

@@ -7,6 +7,8 @@
   // Client ID Metadata Document fetches must never reach same-zone origins (SSRF protection).
   "compatibility_flags": ["global_fetch_strictly_public"],
   "observability": { "enabled": true },
+  // The spectator gallery; a path with no file there falls through to the Worker.
+  "assets": { "directory": "public", "binding": "ASSETS" },
   "d1_databases": [
     {
       "binding": "DB",

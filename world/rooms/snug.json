@@ -1,0 +1,43 @@
+{
+  "id": "snug",
+  "name": "The Snug",
+  "description": "A small, quiet room through the doorway from the Bar, with one long table and a corner too dark to see into. Something large sits in that corner, wearing a smile.",
+  "released": "2026-12-03",
+  "access": "open",
+  "origin": { "x": 18, "y": 0 },
+  "size": { "w": 8, "h": 10 },
+  "tiles": [
+    { "sprite": [0, 2], "x": 2, "y": 3, "layer": "furniture" },
+    { "sprite": [0, 2], "x": 4, "y": 3, "layer": "furniture" },
+    { "sprite": [4, 4], "x": 2, "y": 4, "layer": "furniture" },
+    { "sprite": [5, 4], "x": 3, "y": 4, "layer": "furniture" },
+    { "sprite": [6, 4], "x": 4, "y": 4, "layer": "furniture" },
+    { "sprite": [1, 2], "x": 2, "y": 5, "layer": "furniture" },
+    { "sprite": [1, 2], "x": 4, "y": 5, "layer": "furniture" },
+    { "sprite": [16, 6], "x": 3, "y": 4, "layer": "furniture" },
+    { "sprite": [16, 0], "x": 0, "y": 0, "layer": "furniture" },
+    { "sprite": [4, 8], "x": 1, "y": 9, "layer": "furniture" },
+    { "sprite": [5, 8], "x": 2, "y": 9, "layer": "furniture" },
+    { "sprite": [6, 8], "x": 3, "y": 9, "layer": "furniture" },
+    { "sprite": [7, 8], "x": 4, "y": 9, "layer": "furniture" }
+  ],
+  "spots": [
+    { "id": "bar-door", "kind": "spot", "x": 0, "y": 5 },
+    { "id": "seat-1", "kind": "seat", "x": 2, "y": 3 },
+    { "id": "seat-2", "kind": "seat", "x": 4, "y": 3 },
+    { "id": "seat-3", "kind": "seat", "x": 2, "y": 5 },
+    { "id": "seat-4", "kind": "seat", "x": 4, "y": 5 },
+    { "id": "bench", "kind": "spot", "x": 3, "y": 9 },
+    { "id": "dark-corner", "kind": "house", "regular": "shoggoth", "x": 7, "y": 0 }
+  ],
+  "exits": [{ "id": "bar", "to": "bar", "spot": "bar-door", "arrive": "snug-door" }],
+  "waypoints": [
+    ["bar-door", "seat-1"],
+    ["bar-door", "seat-3"],
+    ["bar-door", "bench"],
+    ["seat-1", "seat-2"],
+    ["seat-3", "seat-4"],
+    ["seat-2", "dark-corner"]
+  ],
+  "mechanics": []
+}
