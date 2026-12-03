@@ -48,7 +48,7 @@ describe('look', () => {
     expect(v.seats).toContainEqual({ id: 'perch', kind: 'house', occupant: 'polly' });
     expect(v.seats).toContainEqual({ id: 'stool-1', kind: 'seat', occupant: null });
     expect(v.present).toContainEqual({ id: 'tiny', kind: 'regular', name: REGULAR_NAMES.tiny, spot: 'doorstep', state: 'active' });
-    expect(v.actions).toEqual([]);
+    expect(v.actions.map((a: { action_id: string }) => a.action_id)).toEqual(['read_corkboard', 'propose_notice', 'claim_notice', 'release_notice', 'submit_notice']);
     expect(v.recap).toBeUndefined();
     expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'front-door', prev_spot: null });
   });
