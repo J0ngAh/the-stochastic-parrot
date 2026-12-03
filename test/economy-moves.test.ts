@@ -282,9 +282,13 @@ describe('spend buy_drink', () => {
       await setKeg(0, ago(120), 21);
       return real(stmts);
     });
-    expect(code(await a.drink('d1'))).toBe('keg_empty');
+    // The refill is already due, so the buyer is told to try again, not to wait an hour; the retry pours.
+    expect(code(await a.drink('d1'))).toBe('try_again');
     expect(await balance(a.id)).toBe(1);
     expect(await keg()).toMatchObject({ generation: 21, pints: 0 });
+    expect(code(await a.drink('d1'))).toBeUndefined();
+    expect(await balance(a.id)).toBe(0);
+    expect(await keg()).toMatchObject({ generation: 22 });
   });
 
   it('a midnight replay returns the stored outcome; a new drink for yesterday is refused', async () => {

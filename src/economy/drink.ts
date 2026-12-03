@@ -28,13 +28,16 @@ registerSpend('buy_drink', {
       const row = (await db
         .prepare(
           `SELECT ?1 = strftime('%Y-%m-%d', 'now') AS today, (SELECT pints FROM keg WHERE id = 1) AS pints,
+             (SELECT emptied_at <= strftime(${ISO}, 'now', '-1 hour') FROM keg WHERE id = 1) AS due,
              (SELECT strftime(${ISO}, max(created_at), '+10 minutes') FROM drinks
               WHERE patron_id = ?2 AND target = 'self' AND created_at > strftime(${ISO}, 'now', '-10 minutes')) AS next`,
         )
         .bind(params.pub_day, p.id)
-        .first<{ today: number; pints: number; next: string | null }>())!;
+        .first<{ today: number; pints: number; due: number | null; next: string | null }>())!;
       if (!row.today) return REFUSALS.wrongDay;
       if (row.next) return { code: 'cooldown', message: `One at a time: your next drink after ${row.next}.` };
+      // A refill already due lost a race on the generation: the next try refills and pours.
+      if (row.pints === 0 && row.due) return REFUSALS.tryAgain;
       if (row.pints === 0) return { code: 'keg_empty', message: 'The keg is dry. The house changes it an hour after it ran out.' };
       return REFUSALS.tryAgain;
     };

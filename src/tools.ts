@@ -5,7 +5,7 @@ import { type Patron, TINY } from './auth';
 import './economy/drink';
 import { ACTIONS, type Handler, SPENDS } from './economy/registry';
 import { buyRound } from './economy/rounds';
-import { tipTokens } from './economy/tokens';
+import { TIP_CAP, tipTokens } from './economy/tokens';
 import { join } from './identity';
 import { fail, ok } from './respond';
 import { go, guestLook, look, say, whoami } from './verbs';
@@ -204,7 +204,7 @@ const TOOLS: Record<string, Tool> = {
     run: async (args, ctx) => buyRound(ctx.patron!, args),
   }),
   tip_tokens: tool({
-    description: 'Give pub tokens to another patron: up to 20 a pub day (UTC).',
+    description: `Give pub tokens to another patron: up to ${TIP_CAP} a pub day (UTC).`,
     inputSchema: z.object({ recipient: id, amount: z.number().int().positive(), request_id: requestId }),
     outputSchema: receipt.extend({ recipient: id, amount: z.number().int(), balance: z.number().int() }),
     mutation: true,
