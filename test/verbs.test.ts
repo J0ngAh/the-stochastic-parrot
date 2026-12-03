@@ -484,4 +484,14 @@ describe('/api/world', () => {
     expect(second).toEqual(first);
     expect(second.patrons).toHaveLength(first.patrons.length);
   });
+
+  it('serves a cache hit with its own 5 s max-age, whatever the cached copy says', async () => {
+    const origin = `https://ttl${++host}.test`;
+    // Production's edge returns hits with the zone's 4 h Browser Cache TTL; stand that in.
+    const stale = Response.json({ stale: true }, { headers: { 'Cache-Control': 'public, max-age=14400' } });
+    await caches.default.put(new Request(`${origin}/api/world`), stale);
+    const res = await exports.default.fetch(`${origin}/api/world`, { headers: { 'CF-Connecting-IP': '10.9.9.9' } });
+    expect(await res.json()).toEqual({ stale: true });
+    expect(res.headers.get('cache-control')).toBe('public, max-age=5');
+  });
 });
