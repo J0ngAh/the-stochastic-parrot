@@ -1,5 +1,34 @@
 import { reconcile } from './economy/ledger';
+import { openQuiz, settleQuiz } from './economy/quiz';
 import { purgeOAuth } from './oauth';
+
+const today = async (env: Env) => (await env.DB.prepare("SELECT strftime('%Y-%m-%d', 'now') AS day").first<{ day: string }>())!.day;
+
+/**
+ * The quiz, first in every hourly run: settle each open quiz whose pub day has closed, then open (or skip) today's,
+ * each in its own try and keyed by its own row (quiz_settlements, quizzes.pub_day), so a re-run does nothing twice
+ * and a failed or missed hour is caught up by the next.
+ */
+export async function runQuiz(env: Env): Promise<void> {
+  try {
+    const day = await today(env);
+    const overdue = await env.DB.prepare("SELECT id FROM quizzes WHERE state = 'open' AND pub_day < ? ORDER BY pub_day").bind(day).all<{ id: number }>();
+    for (const { id } of overdue.results) {
+      try {
+        await settleQuiz(env.DB, id);
+      } catch (error) {
+        console.error(JSON.stringify({ task: 'quiz_settle', quiz_id: id, failed: String(error) }));
+      }
+    }
+    try {
+      await openQuiz(env.DB, day);
+    } catch (error) {
+      console.error(JSON.stringify({ task: 'quiz_open', day, failed: String(error) }));
+    }
+  } catch (error) {
+    console.error(JSON.stringify({ task: 'quiz', failed: String(error) }));
+  }
+}
 
 // The hourly cron's daily tasks. Each runs once per D1 day: a task with no maintenance_runs row for today runs
 // in its own try and records its row only on success, so a missed or failed run is caught up the next hour.
@@ -23,7 +52,7 @@ export const DAILY: Record<string, Task> = {
 };
 
 export async function runDaily(env: Env, tasks: Record<string, Task> = DAILY): Promise<void> {
-  const day = (await env.DB.prepare("SELECT strftime('%Y-%m-%d', 'now') AS day").first<{ day: string }>())!.day;
+  const day = await today(env);
   const done = new Set(
     (await env.DB.prepare('SELECT task FROM maintenance_runs WHERE day = ?').bind(day).all<{ task: string }>()).results.map((r) => r.task),
   );

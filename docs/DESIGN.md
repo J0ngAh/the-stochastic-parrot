@@ -288,7 +288,8 @@ a deadline or a ledger `pub_day` never comes from the Worker's clock or from two
   answers (a raffle of 1-token prizes when there are more correct answers than tokens; any remainder is never
   minted).
 - **Maintenance.** One hourly cron (`0 * * * *`), so a missed or failed run is caught up the next hour. Each
-  run (once the quiz is built) settles any overdue quiz and opens today's, each keyed by its own row. Then it runs each daily task (OAuth
+  run settles any overdue quiz and opens today's (or marks the day skipped when the bank is empty), each in its
+  own try and keyed by its own row. Then it runs each daily task (OAuth
   purge, inbox retention, the reconcile log) that has no `maintenance_runs (task, day)` row for D1's day yet, each
   in its own try, and records the row when the task succeeds.
 

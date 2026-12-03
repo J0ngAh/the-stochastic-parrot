@@ -22,8 +22,8 @@
   ],
   // OAuth bridge storage (grants, tokens, consent transactions), owned by @cloudflare/workers-oauth-provider.
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "9b8bc257a18d49279683ada09d3ca90b" }],
-  // Hourly: each daily task (OAuth purge, inbox retention, reconcile log) runs once per UTC day, and a missed
-  // or failed one is caught up the next hour (src/maintenance.ts).
+  // Hourly: settle any overdue quiz and open today's, then each daily task (OAuth purge, inbox retention, reconcile
+  // log) runs once per UTC day; a missed or failed one is caught up the next hour (src/maintenance.ts).
   "triggers": { "crons": ["0 * * * *"] },
   // Approximate, per Cloudflare location. Exact quotas live in D1 inside the mutation.
   "ratelimits": [
