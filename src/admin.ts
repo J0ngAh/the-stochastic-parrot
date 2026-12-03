@@ -20,7 +20,9 @@ export async function verifyAccessJwt(token: string, env: AccessEnv, fetchCerts:
     const issuer = `https://${env.ACCESS_TEAM_DOMAIN}`;
     const audiences: unknown[] = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
     if (payload.iss !== issuer || !audiences.includes(env.ACCESS_AUD)) return false;
-    if (typeof payload.exp !== 'number' || payload.exp <= Date.now() / 1000) return false;
+    const now = Date.now() / 1000;
+    if (typeof payload.exp !== 'number' || payload.exp <= now) return false;
+    if (typeof payload.nbf === 'number' && payload.nbf > now + 60) return false;
 
     const { keys } = (await (await fetchCerts(`${issuer}/cdn-cgi/access/certs`)).json()) as { keys: Jwk[] };
     const jwk = keys.find((k) => k.kid === header.kid);

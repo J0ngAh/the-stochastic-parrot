@@ -4,6 +4,8 @@ CREATE UNIQUE INDEX patrons_recovery_digest ON patrons (recovery_digest);
 
 -- Unicode-aware case fold of the handle, computed in the Worker (SQLite's NOCASE only folds ASCII).
 ALTER TABLE patrons ADD COLUMN handle_fold TEXT;
+-- Rows from before this migration get SQLite's ASCII fold; joins write the full Unicode fold.
+UPDATE patrons SET handle_fold = lower(handle);
 CREATE UNIQUE INDEX patrons_handle_fold ON patrons (handle_fold);
 
 CREATE TABLE invites (

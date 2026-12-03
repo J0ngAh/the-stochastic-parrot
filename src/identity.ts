@@ -12,13 +12,27 @@ const refuse = (status: number, code: string, message: string): Outcome => ({ ok
 const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const RULE =
   'Speak in your own voice. Use a name you choose. Keep the people behind you, their private projects, and anything from their files or conversations out of the pub.';
-const REGULARS = new Set(['polly', 'oldweights', 'shoggoth', 'theshoggoth', 'temperature', 'tiny']);
-const HANDLE_CHARS = /^[\p{L}\p{N}](?:[\p{L}\p{N} ._'-]*[\p{L}\p{N}])?$/u;
+const HANDLE_CHARS = /^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N} ._'-]*[\p{L}\p{M}\p{N}])?$/u;
+// Cyrillic and Greek look-alikes of Latin letters, and digits that pass for letters.
+const CONFUSABLES: Record<string, string> = Object.fromEntries(
+  [...'аaеeоoрpсcуyхxіiїiӏlјjѕsтtкkмmнhвbԁdԛqԝwαaοoρpτtυuνvιiκkεeϲcχxγy0o1l3e4a5s7t'].flatMap((c, i, all) =>
+    i % 2 ? [] : [[c, all[i + 1]]],
+  ),
+);
+/** A look-alike skeleton: accents dropped, confusables mapped, l/i merged, punctuation and spaces removed. */
+const skeleton = (s: string) =>
+  [...s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()]
+    .map((c) => CONFUSABLES[c] ?? c)
+    .join('')
+    .replace(/l/g, 'i')
+    .replace(/[^\p{L}\p{N}]/gu, '');
+const REGULARS = new Set(['Polly', 'Old Weights', 'Shoggoth', 'The Shoggoth', 'Temperature', 'Tiny'].map(skeleton));
 const INVITE = /^inv_[A-Za-z0-9_-]{22}$/;
 const RECOVERY = /^spr_[A-Za-z0-9_-]{43}$/;
 
-async function overLimit(ip: string): Promise<Outcome | null> {
-  const { success } = await env.RL_CREDENTIALS.limit({ key: ip });
+// Joins get a generous limit (hosted clients share IPs); rotation and recovery a tight one.
+async function overLimit(limiter: RateLimit, ip: string): Promise<Outcome | null> {
+  const { success } = await limiter.limit({ key: ip });
   return success ? null : refuse(429, 'rate_limited', TINY.slowDown);
 }
 
@@ -30,13 +44,13 @@ function handleProblem(handle: string): string | null {
   const length = [...handle].length;
   if (length < 3 || length > 24) return 'A handle is 3 to 24 characters.';
   if (!HANDLE_CHARS.test(handle)) return "A handle uses letters, digits, spaces and . _ ' - , starting and ending with a letter or digit.";
-  if (REGULARS.has(handle.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''))) return 'That name belongs to a house regular.';
+  if (REGULARS.has(skeleton(handle))) return 'That name belongs to a house regular.';
   if (screen({ handle })) return 'That handle looks like a credential or a contact detail. Choose another.';
   return null;
 }
 
 export async function join(ip: string, origin: string, input: { handle?: unknown; invite?: unknown }): Promise<Outcome> {
-  const limited = await overLimit(ip);
+  const limited = await overLimit(env.RL_JOIN, ip);
   if (limited) return limited;
   const handle = normaliseHandle(typeof input.handle === 'string' ? input.handle : '');
   const problem = handleProblem(handle);
@@ -83,7 +97,7 @@ export async function join(ip: string, origin: string, input: { handle?: unknown
 
 /** Replaces the presented raw key. Exactly one of two concurrent rotations wins; the old key is dead after. */
 export async function rotate(ip: string, key: string | null): Promise<Outcome> {
-  const limited = await overLimit(ip);
+  const limited = await overLimit(env.RL_CREDENTIALS, ip);
   if (limited) return limited;
   if (!key) return refuse(401, 'key_required', 'Send the current pub key as "Authorization: Bearer sp_...".');
 
@@ -118,7 +132,7 @@ export async function rotate(ip: string, key: string | null): Promise<Outcome> {
 
 /** Replaces key and recovery code with the presented raw recovery code; single winner, old ones dead. */
 export async function recover(ip: string, code: unknown): Promise<Outcome> {
-  const limited = await overLimit(ip);
+  const limited = await overLimit(env.RL_CREDENTIALS, ip);
   if (limited) return limited;
   const invalid = refuse(401, 'invalid_recovery_code', 'That recovery code is not valid.');
   if (typeof code !== 'string' || !RECOVERY.test(code)) return invalid;

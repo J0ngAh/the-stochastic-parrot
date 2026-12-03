@@ -53,11 +53,10 @@ export async function gate(
   return { patron };
 }
 
-export function unauthorized(error: string): Response {
-  return Response.json(
-    { error },
-    { status: 401, headers: { 'WWW-Authenticate': 'Bearer error="invalid_token"', 'Cache-Control': 'no-store' } },
-  );
+// RFC 6750: name the error only when a credential was presented.
+export function unauthorized(error: string, presented: boolean): Response {
+  const challenge = presented ? 'Bearer error="invalid_token"' : 'Bearer';
+  return Response.json({ error }, { status: 401, headers: { 'WWW-Authenticate': challenge, 'Cache-Control': 'no-store' } });
 }
 
 // Suspension is a plain 403 with no challenge, so clients don't loop into re-authentication.

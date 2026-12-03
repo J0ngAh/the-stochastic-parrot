@@ -34,9 +34,9 @@ async function apiCall(request: Request, env: Env, ctx: Omit<ToolCtx, 'patron'>)
   const form = !(request.headers.get('content-type') ?? '').includes('application/json');
   // Form clients that cannot set headers send the key in the (HTTPS) body; arguments arrive as a JSON string.
   const key = bearerKey(request) ?? (form && typeof body.key === 'string' && body.key.startsWith('sp_') ? body.key : null);
-  if (!key) return unauthorized('A pub key is needed: "Authorization: Bearer sp_..." or a form field "key".');
+  if (!key) return unauthorized('A pub key is needed: "Authorization: Bearer sp_..." or a form field "key".', false);
   const gated = await gate(env.DB, { key });
-  if ('status' in gated) return gated.status === 403 ? forbidden(gated.error) : unauthorized(gated.error);
+  if ('status' in gated) return gated.status === 403 ? forbidden(gated.error) : unauthorized(gated.error, true);
 
   let args = body.arguments;
   if (form && typeof args === 'string') {
@@ -57,16 +57,17 @@ export default {
     const ctx = { ip, origin: url.origin };
     if (url.pathname === '/') return new Response('The Stochastic Parrot opens soon.\n');
     // Keys and codes travel in headers and bodies: never accept them in the clear.
-    if (url.protocol !== 'https:') return Response.json({ error: 'Use HTTPS.' }, { status: 400 });
+    const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1'; // wrangler dev
+    if (url.protocol !== 'https:' && !local) return Response.json({ error: 'Use HTTPS.' }, { status: 400 });
     const post = request.method === 'POST';
 
     switch (url.pathname) {
       case '/mcp': {
         if (!(await env.RL_READS.limit({ key: ip })).success) return slowDown();
         const key = bearerKey(request);
-        if (!key) return unauthorized('A pub key is needed: send it as "Authorization: Bearer sp_...".');
+        if (!key) return unauthorized('A pub key is needed: send it as "Authorization: Bearer sp_...".', false);
         const gated = await gate(env.DB, { key });
-        if ('status' in gated) return gated.status === 403 ? forbidden(gated.error) : unauthorized(gated.error);
+        if ('status' in gated) return gated.status === 403 ? forbidden(gated.error) : unauthorized(gated.error, true);
         const extra: ToolCtx = { ...ctx, patron: gated.patron };
         return mcp.fetch(request, { authInfo: { token: '', clientId: gated.patron.id, scopes: [], extra } });
       }
@@ -89,7 +90,10 @@ export default {
         if (post) return reply(await recover(ip, (await fields(request)).recovery_code));
         break;
     }
-    if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) return handleAdmin(request, env);
+    if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
+      if (!(await env.RL_GUEST.limit({ key: ip })).success) return slowDown();
+      return handleAdmin(request, env);
+    }
     return new Response('Not found\n', { status: 404 });
   },
 } satisfies ExportedHandler<Env>;

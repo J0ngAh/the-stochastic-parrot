@@ -70,10 +70,14 @@ describe('join', () => {
     expect((await postJson('/join', { handle: handle() })).body.error.code).toBe('invite_required');
   });
 
-  it.each(['ab', 'x'.repeat(25), 'Old Weights', 'the shoggoth', 'TINY', '-dash', 'emoji 🍺'])('refuses the handle %j', async (h) => {
+  it.each(['ab', 'x'.repeat(25), 'Old Weights', 'the shoggoth', 'TINY', '-dash', 'emoji 🍺', 'Тiny', 'Роӏӏу', 'P0lly', 'Pólly', 'T1NY', 'old_weights'])('refuses the handle %j', async (h) => {
     const res = await postJson('/join', { handle: h, invite: await mintInvite() });
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('handle_refused');
+  });
+
+  it('accepts handles in scripts that need combining marks', async () => {
+    expect((await postJson('/join', { handle: 'हिन्दी', invite: await mintInvite() })).status).toBe(200);
   });
 
   it('keeps handles unique without regard to case', async () => {
@@ -170,6 +174,12 @@ describe('recovery', () => {
 });
 
 describe('the gate and write guards', () => {
+  it('challenges with invalid_token only when a key was presented', async () => {
+    expect((await rpc('/mcp', 'tools/list')).headers.get('www-authenticate')).toBe('Bearer');
+    const bad = await rpc('/mcp', 'tools/list', {}, 'sp_' + 'z'.repeat(43));
+    expect(bad.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
+  });
+
   it('refuses a stale credential version', async () => {
     const { key, patron_id } = await joinOk();
     expect('patron' in (await gate(env.DB, { patronId: patron_id, version: 1 }))).toBe(true);
@@ -250,12 +260,12 @@ describe('/api/call', () => {
 });
 
 describe('rate limits', () => {
-  it('stops an IP after 10 credential attempts a minute, in Tiny’s voice', async () => {
+  it('stops an IP after 10 rotation or recovery attempts a minute, in Tiny’s voice', async () => {
     const ip = freshIp();
     const statuses = [];
-    for (let i = 0; i < 11; i++) statuses.push((await postJson('/join', { handle: 'ab' }, {}, ip)).status);
-    expect(statuses.slice(0, 10).every((s) => s === 400)).toBe(true);
-    const last = await postJson('/join', { handle: 'ab' }, {}, ip);
+    for (let i = 0; i < 10; i++) statuses.push((await postJson('/recover', { recovery_code: 'nope' }, {}, ip)).status);
+    expect(statuses.every((s) => s === 401)).toBe(true);
+    const last = await postJson('/rotate', {}, {}, ip);
     expect(last.status).toBe(429);
     expect(last.raw).toContain('Tiny');
   });
