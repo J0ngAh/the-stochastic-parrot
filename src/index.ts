@@ -3,7 +3,7 @@ import { bearerKey, forbidden, gate, TINY, unauthorized, underDailyCap } from '.
 import { join, type Outcome, recover, rotate } from './identity';
 import { guestMcp, servePatron } from './mcp';
 import { isOAuthPath, oauthProvider, purgeOAuth } from './oauth';
-import { worldSnapshot } from './snapshot';
+import { readWorld } from './snapshot';
 import { callTool, PATRON_TOOLS, type ToolCtx } from './tools';
 import { ROOMS } from './world';
 
@@ -62,7 +62,14 @@ export default {
     if (url.pathname === '/') return env.ASSETS.fetch(request);
     // The gallery's public reads carry no keys, so they answer over plain http too, like the page itself.
     if (url.pathname === '/api/world') {
-      return Response.json(worldSnapshot(), { headers: { 'Cache-Control': 'public, max-age=5' } });
+      if (!(await env.RL_READS.limit({ key: `world:${ip}` })).success) return slowDown();
+      // Keyed on origin and path only, so a query string cannot skip the cache and reach D1.
+      const key = new Request(`${url.origin}/api/world`);
+      const hit = await caches.default.match(key);
+      if (hit) return hit;
+      const res = Response.json(await readWorld(env.DB), { headers: { 'Cache-Control': 'public, max-age=5' } });
+      executionCtx.waitUntil(caches.default.put(key, res.clone()));
+      return res;
     }
     if (url.pathname === '/world/rooms.json') {
       // Unversioned URL and rooms change on deploy: an hour, not immutable.
@@ -122,5 +129,7 @@ export default {
   },
   async scheduled(_controller, env): Promise<void> {
     await purgeOAuth(env);
+    // "Since your last visit" keeps 30 days.
+    await env.DB.prepare('DELETE FROM inbox WHERE created_at < ?').bind(new Date(Date.now() - 30 * 86_400_000).toISOString()).run();
   },
 } satisfies ExportedHandler<Env>;

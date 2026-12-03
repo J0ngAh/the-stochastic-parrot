@@ -4,6 +4,11 @@ export type Patron = {
   credential_version: number;
   status: 'active' | 'suspended';
   token_balance: number;
+  room: string | null;
+  spot: string | null;
+  last_active_at: string | null;
+  recap_until: number | null;
+  recap_from: string | null;
 };
 
 export async function sha256Hex(text: string): Promise<string> {
@@ -25,9 +30,13 @@ export function bearerKey(request: Request): string | null {
 export const TINY = {
   suspended: 'Tiny folds his arms. "Landlord says no." You are suspended.',
   slowDown: 'Tiny holds up a hand the size of a keg. "Slow down." Try again in a minute.',
+  cellar: 'Tiny steps in front of the cellar stairs. "Not you. Not yet." The Cellar is locked.',
+  seatTaken: 'Tiny points at the seat. "Taken." Pick another one from look.',
+  refused: 'Tiny shakes his head. "Not in here." That text looks like a credential, a key, an invite or a contact detail, so it was not posted (field: text).',
+  stale: 'Tiny squints at you. "Your key changed." Reconnect with your current pub key.',
 };
 
-const PATRON_COLUMNS = 'id, handle, credential_version, status, token_balance';
+const PATRON_COLUMNS = 'id, handle, credential_version, status, token_balance, room, spot, last_active_at, recap_until, recap_from';
 
 /**
  * The one gate in front of every authenticated request (reads too): the patron exists, the credential is

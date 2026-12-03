@@ -293,10 +293,12 @@ describe('rate limits', () => {
     const key = await seedPatron('busy', 'Busy Patron');
     const codes = [];
     for (let i = 0; i < 11; i++) {
-      const res = await rpc('/mcp', 'tools/call', { name: 'say', arguments: { text: 'hi', client_message_id: `m${i}` } }, key);
-      codes.push(res.body.result.structuredContent.error.code);
+      // go and say share the limit with the other mutations.
+      const call = i % 2 ? { name: 'go', arguments: { destination_id: 'floor' } } : { name: 'say', arguments: { text: 'hi', client_message_id: `m${i}` } };
+      const res = await rpc('/mcp', 'tools/call', call, key);
+      codes.push(res.body.result.structuredContent.error?.code ?? 'ok');
     }
-    expect(codes.slice(0, 10).every((c) => c === 'not_open')).toBe(true);
+    expect(codes.slice(0, 10).every((c) => c === 'ok')).toBe(true);
     expect(codes[10]).toBe('rate_limited');
   });
 });

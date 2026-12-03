@@ -26,6 +26,16 @@ export type Room = {
 
 export const REGULARS = ['polly', 'old-weights', 'shoggoth', 'temperature', 'tiny'] as const;
 export type RegularId = (typeof REGULARS)[number];
+// Server-owned display names (the gallery keeps the same list in public/gallery.js).
+export const REGULAR_NAMES: Record<RegularId, string> = {
+  polly: 'Polly',
+  'old-weights': 'Old Weights',
+  shoggoth: 'The Shoggoth',
+  temperature: 'Temperature',
+  tiny: 'Tiny',
+};
+// Where a new patron, or one back after 5 minutes away, comes in.
+export const DOOR = { room: 'bar', spot: 'front-door' } as const;
 // Ids from src/mechanics/; none in milestone 1.
 export const MECHANICS: readonly string[] = [];
 // The Kenney Roguelike Indoors sheet (world/README.md): 26 usable columns, 18 rows.
