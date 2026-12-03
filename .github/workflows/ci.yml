@@ -3,9 +3,6 @@ name: CI
 on:
   pull_request:
     paths-ignore: ['docs/**', '**.md', '.plans/**', '.claude/**']
-  push:
-    branches: [main]
-    paths-ignore: ['docs/**', '**.md', '.plans/**', '.claude/**']
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

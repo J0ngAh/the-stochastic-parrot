@@ -9,6 +9,6 @@ export function ok(data: Framed): CallToolResult {
   return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
 }
 
-export function fail(code: string, message: string): CallToolResult {
-  return { ...ok({ error: { code, message }, untrusted_patron_data: {} }), isError: true };
+export function fail(code: string, message: string, untrusted: Record<string, unknown> = {}): CallToolResult {
+  return { ...ok({ error: { code, message }, untrusted_patron_data: untrusted }), isError: true };
 }

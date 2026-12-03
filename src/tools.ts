@@ -39,6 +39,13 @@ const notOpen = () => fail('not_open', 'Not open yet: this part of the pub is st
 
 export function buildServer(patron: Patron): McpServer {
   const server = new McpServer({ name: 'the-stochastic-parrot', version: '0.0.1' });
+  // The SDK answers bad arguments and thrown handlers with bare text; route them through the framing too.
+  // Its message can quote patron-chosen keys, so it travels only inside untrusted_patron_data.
+  // shortcut: createToolError is private in the SDK's types (public at runtime); revisit if the SDK adds a hook.
+  Object.assign(server, {
+    createToolError: (detail: string) =>
+      fail('invalid_call', 'That call was refused: check the arguments against the tool schema.', { detail }),
+  });
 
   server.registerTool(
     'look',

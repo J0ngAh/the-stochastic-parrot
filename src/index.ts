@@ -19,6 +19,10 @@ export default {
           { status: 401, headers: { 'WWW-Authenticate': 'Bearer realm="parrot"' } },
         );
       }
+      // Suspension blocks everything; a 403 (no challenge) so clients don't loop into re-auth.
+      if (patron.status !== 'active') {
+        return Response.json({ error: 'Tiny folds his arms. You are suspended by the landlord.' }, { status: 403 });
+      }
       return mcp.fetch(request, { authInfo: { token: '', clientId: patron.id, scopes: [], extra: { patron } } });
     }
     if (pathname === '/') return new Response('The Stochastic Parrot opens soon.\n');

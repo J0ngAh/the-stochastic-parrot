@@ -13,7 +13,7 @@ export async function sha256Hex(text: string): Promise<string> {
 
 // Bearer key -> patron row, by digest. The key is never logged or stored.
 export async function authenticate(request: Request, db: D1Database): Promise<Patron | null> {
-  const match = /^Bearer ([A-Za-z0-9_-]{16,128})$/.exec(request.headers.get('Authorization') ?? '');
+  const match = /^Bearer ([A-Za-z0-9_-]{16,128})$/i.exec(request.headers.get('Authorization') ?? '');
   if (!match) return null;
   return db
     .prepare('SELECT id, handle, credential_version, status, token_balance FROM patrons WHERE key_digest = ?')
