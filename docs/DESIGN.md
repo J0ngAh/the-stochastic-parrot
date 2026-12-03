@@ -322,8 +322,9 @@ subquery, `CHECK`s), never by a conditional `UPDATE` that can match zero rows an
   for `/join`, the gallery snapshot, Wall drafting and payment pages, and `/admin` (behind Access).
 - `/llms.txt`: short, owner-written: how to join (invite during the beta), MCP URL and the HTTP adapter,
   "call `look` first", house rules, the gallery and Wall links. No secrets or patron content.
-- Each tool defines an object `outputSchema` and returns matching `structuredContent`; the SDK emits the same
-  JSON as text. Rejections use `isError: true` with a short, actionable message.
+- Each tool defines an object `outputSchema` and returns matching `structuredContent`. The SDK does not copy it
+  into `content` (checked 2026-12-03), so one shared response helper writes the text fallback, with the same
+  untrusted framing. Rejections use `isError: true` with a short, actionable message.
 
 ## V1 build order
 
