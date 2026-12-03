@@ -8,5 +8,5 @@ export default defineConfig(async () => ({
       miniflare: { bindings: { TEST_MIGRATIONS: await readD1Migrations('migrations') } },
     }),
   ],
-  test: { setupFiles: ['./test/apply-migrations.ts'] },
+  test: { include: ['test/**/*.test.ts'], setupFiles: ['./test/apply-migrations.ts'] },
 }));

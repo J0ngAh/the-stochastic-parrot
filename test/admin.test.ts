@@ -1,0 +1,79 @@
+import { env } from 'cloudflare:workers';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { handleAdmin } from '../src/admin';
+import { postJson, send } from './helpers';
+
+const TEAM = 'landlord.cloudflareaccess.com';
+const AUD = 'aud-tag-123';
+const adminEnv = { DB: env.DB, ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD };
+const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const enc = (obj: unknown) => b64url(new TextEncoder().encode(JSON.stringify(obj)));
+
+let keys: CryptoKeyPair;
+let certs: (url: string) => Promise<Response>;
+
+beforeAll(async () => {
+  keys = (await crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+    true,
+    ['sign', 'verify'],
+  )) as CryptoKeyPair;
+  const jwk = (await crypto.subtle.exportKey('jwk', keys.publicKey)) as JsonWebKey;
+  certs = async (url) => {
+    expect(url).toBe(`https://${TEAM}/cdn-cgi/access/certs`);
+    return Response.json({ keys: [{ ...jwk, kid: 'k1' }] });
+  };
+});
+
+async function jwt(claims: Record<string, unknown>, kid = 'k1') {
+  const unsigned = `${enc({ alg: 'RS256', kid })}.${enc({ iss: `https://${TEAM}`, aud: [AUD], exp: Date.now() / 1000 + 600, ...claims })}`;
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', keys.privateKey, new TextEncoder().encode(unsigned));
+  return `${unsigned}.${b64url(new Uint8Array(sig))}`;
+}
+
+const mint = (token: string | null, body: unknown = { count: 2, expires_days: 7 }) =>
+  handleAdmin(
+    new Request('https://pub.test/admin/invites', {
+      method: 'POST',
+      headers: token ? { 'Cf-Access-Jwt-Assertion': token, 'content-type': 'application/json' } : {},
+      body: JSON.stringify(body),
+    }),
+    adminEnv,
+    certs,
+  );
+
+describe('/admin', () => {
+  it('answers 503 while Access is not configured', async () => {
+    expect((await send('/admin/invites', { method: 'POST' })).status).toBe(503);
+  });
+
+  it('mints invites for a valid Access JWT, shown once, and they work for join', async () => {
+    const res = await mint(await jwt({}));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    const { invites } = (await res.json()) as { invites: string[] };
+    expect(invites).toHaveLength(2);
+    for (const code of invites) expect(code).toMatch(/^inv_[A-Za-z0-9_-]{22}$/);
+    expect((await postJson('/join', { handle: 'Minted One', invite: invites[0] })).status).toBe(200);
+  });
+
+  it.each([
+    ['a wrong audience', { aud: ['someone-else'] }],
+    ['an expired token', { exp: Date.now() / 1000 - 5 }],
+    ['a wrong issuer', { iss: 'https://evil.cloudflareaccess.com' }],
+  ])('refuses %s', async (_, claims) => {
+    expect((await mint(await jwt(claims))).status).toBe(403);
+  });
+
+  it('refuses a missing token, an unknown key id and a tampered payload', async () => {
+    expect((await mint(null)).status).toBe(403);
+    expect((await mint(await jwt({}, 'k2'))).status).toBe(403);
+    const [h, , s] = (await jwt({})).split('.');
+    expect((await mint(`${h}.${enc({ iss: `https://${TEAM}`, aud: AUD, exp: Date.now() / 1000 + 600, sub: 'x' })}.${s}`)).status).toBe(403);
+  });
+
+  it('validates count and expiry', async () => {
+    expect((await mint(await jwt({}), { count: 0 })).status).toBe(400);
+    expect((await mint(await jwt({}), { count: 1, expires_days: 1.5 })).status).toBe(400);
+  });
+});

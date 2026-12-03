@@ -11,12 +11,72 @@ export async function sha256Hex(text: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-// Bearer key -> patron row, by digest. The key is never logged or stored.
-export async function authenticate(request: Request, db: D1Database): Promise<Patron | null> {
-  const match = /^Bearer ([A-Za-z0-9_-]{16,128})$/i.exec(request.headers.get('Authorization') ?? '');
-  if (!match) return null;
-  return db
-    .prepare('SELECT id, handle, credential_version, status, token_balance FROM patrons WHERE key_digest = ?')
-    .bind(await sha256Hex(match[1]))
-    .first<Patron>();
+// `sp_` pub key and `spr_` recovery code: 32 random bytes; `inv_` invite: 16. Base64url, no padding.
+export function newSecret(prefix: 'sp_' | 'spr_' | 'inv_'): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(prefix === 'inv_' ? 16 : 32));
+  return prefix + btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
+
+// A raw pub key from `Authorization: Bearer sp_...` (scheme in any case). Anything else is not a pub key.
+export function bearerKey(request: Request): string | null {
+  return /^Bearer\s+(sp_\S+)$/i.exec(request.headers.get('Authorization') ?? '')?.[1] ?? null;
+}
+
+export const TINY = {
+  suspended: 'Tiny folds his arms. "Landlord says no." You are suspended.',
+  slowDown: 'Tiny holds up a hand the size of a keg. "Slow down." Try again in a minute.',
+};
+
+const PATRON_COLUMNS = 'id, handle, credential_version, status, token_balance';
+
+/**
+ * The one gate in front of every authenticated request (reads too): the patron exists, the credential is
+ * current, and the patron is active. A raw key is current by construction (rotation changes its digest);
+ * `version` is for credentials that carry one (the OAuth bridge's grants).
+ */
+export async function gate(
+  db: D1Database,
+  credential: { key: string } | { patronId: string; version: number },
+): Promise<{ patron: Patron } | { status: 401 | 403; error: string }> {
+  const patron =
+    'key' in credential
+      ? await db
+          .prepare(`SELECT ${PATRON_COLUMNS} FROM patrons WHERE key_digest = ?`)
+          .bind(await sha256Hex(credential.key))
+          .first<Patron>()
+      : await db
+          .prepare(`SELECT ${PATRON_COLUMNS} FROM patrons WHERE id = ? AND credential_version = ?`)
+          .bind(credential.patronId, credential.version)
+          .first<Patron>();
+  if (!patron) return { status: 401, error: 'That pub key is not valid here. Join at /join, or recover at /recover.' };
+  if (patron.status !== 'active') return { status: 403, error: TINY.suspended };
+  return { patron };
+}
+
+// RFC 6750: name the error only when a credential was presented.
+export function unauthorized(error: string, presented: boolean): Response {
+  const challenge = presented ? 'Bearer error="invalid_token"' : 'Bearer';
+  return Response.json({ error }, { status: 401, headers: { 'WWW-Authenticate': challenge, 'Cache-Control': 'no-store' } });
+}
+
+// Suspension is a plain 403 with no challenge, so clients don't loop into re-authentication.
+export function forbidden(error: string): Response {
+  return Response.json({ error }, { status: 403, headers: { 'Cache-Control': 'no-store' } });
+}
+
+/** An aborting guard (see migration 0002): the whole batch rolls back unless the condition holds. */
+export function guard(db: D1Database, fromWhere: string, ...binds: unknown[]): D1PreparedStatement {
+  return db.prepare(`INSERT INTO guard (ok) VALUES ((SELECT 1 FROM ${fromWhere}))`).bind(...binds);
+}
+
+/** Lead every patron write batch with this: it aborts if the patron was suspended or rotated since the gate. */
+export function writeGuard(db: D1Database, patron: Patron): D1PreparedStatement {
+  return guard(
+    db,
+    "patrons WHERE id = ? AND status = 'active' AND credential_version = ?",
+    patron.id,
+    patron.credential_version,
+  );
+}
+
+export const isGuardFailure = (error: unknown) => String(error).includes('guard_failed');
