@@ -1,0 +1,40 @@
+{
+  "id": "cellar",
+  "name": "The Cellar",
+  "description": "A cold stone cellar below the Bar, down a ladder. Twelve old barrels stand in two rows, and racks of dusty bottles line the far wall. Only patrons who have earned it may come down here.",
+  "released": "2026-12-03",
+  "access": "cellar",
+  "origin": { "x": 4, "y": 10 },
+  "size": { "w": 14, "h": 6 },
+  "tiles": [
+    { "sprite": [21, 10], "x": 12, "y": 0, "layer": "furniture" },
+    { "sprite": [21, 11], "x": 12, "y": 1, "layer": "furniture" },
+    { "sprite": [19, 17], "x": 8, "y": 0, "layer": "furniture" },
+    { "sprite": [20, 17], "x": 9, "y": 0, "layer": "furniture" },
+    { "sprite": [21, 17], "x": 10, "y": 0, "layer": "furniture" },
+    { "sprite": [22, 4], "x": 1, "y": 1, "layer": "furniture" },
+    { "sprite": [22, 4], "x": 2, "y": 1, "layer": "furniture" },
+    { "sprite": [22, 4], "x": 3, "y": 1, "layer": "furniture" },
+    { "sprite": [22, 4], "x": 4, "y": 1, "layer": "furniture" },
+    { "sprite": [22, 4], "x": 5, "y": 1, "layer": "furniture" },
+    { "sprite": [22, 4], "x": 6, "y": 1, "layer": "furniture" },
+    { "sprite": [22, 4], "x": 1, "y": 4, "layer": "furniture" },
+    { "sprite": [22, 4], "x": 2, "y": 4, "layer": "furniture" },
+    { "sprite": [22, 4], "x": 3, "y": 4, "layer": "furniture" },
+    { "sprite": [22, 4], "x": 4, "y": 4, "layer": "furniture" },
+    { "sprite": [22, 4], "x": 5, "y": 4, "layer": "furniture" },
+    { "sprite": [22, 4], "x": 6, "y": 4, "layer": "furniture" },
+    { "sprite": [21, 4], "x": 9, "y": 3, "layer": "furniture" }
+  ],
+  "spots": [
+    { "id": "stairs", "kind": "spot", "x": 12, "y": 2 },
+    { "id": "aisle", "kind": "spot", "x": 4, "y": 2 },
+    { "id": "racks", "kind": "spot", "x": 9, "y": 1 }
+  ],
+  "exits": [{ "id": "bar", "to": "bar", "spot": "stairs", "arrive": "cellar-stairs" }],
+  "waypoints": [
+    ["stairs", "racks"],
+    ["stairs", "aisle"]
+  ],
+  "mechanics": []
+}

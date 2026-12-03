@@ -1,0 +1,22 @@
+{
+  "id": "pavement",
+  "name": "The Pavement",
+  "description": "The pavement outside the front door, under a lamp that hums to itself. Patrons who have been barred wait out here, and everyone passes through on the way in.",
+  "released": "2026-12-03",
+  "access": "open",
+  "origin": { "x": 0, "y": 0 },
+  "size": { "w": 4, "h": 10 },
+  "tiles": [
+    { "sprite": [19, 4], "x": 1, "y": 2, "layer": "furniture" },
+    { "sprite": [19, 5], "x": 1, "y": 3, "layer": "furniture" },
+    { "sprite": [16, 0], "x": 3, "y": 3, "layer": "furniture" },
+    { "sprite": [17, 0], "x": 3, "y": 7, "layer": "furniture" }
+  ],
+  "spots": [
+    { "id": "bar-door", "kind": "spot", "x": 3, "y": 5 },
+    { "id": "kerb", "kind": "spot", "x": 1, "y": 6 }
+  ],
+  "exits": [{ "id": "bar", "to": "bar", "spot": "bar-door", "arrive": "front-door" }],
+  "waypoints": [["bar-door", "kerb"]],
+  "mechanics": []
+}
