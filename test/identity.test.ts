@@ -190,10 +190,13 @@ describe('recovery', () => {
 });
 
 describe('the gate and write guards', () => {
-  it('challenges with invalid_token only when a key was presented', async () => {
-    expect((await rpc('/mcp', 'tools/list')).headers.get('www-authenticate')).toBe('Bearer');
+  it('challenges with invalid_token only when a key was presented, and points at the resource metadata', async () => {
+    const meta = 'resource_metadata="https://pub.test/.well-known/oauth-protected-resource/mcp"';
+    const none = (await rpc('/mcp', 'tools/list')).headers.get('www-authenticate');
+    expect(none).toContain(meta);
+    expect(none).not.toContain('invalid_token');
     const bad = await rpc('/mcp', 'tools/list', {}, 'sp_' + 'z'.repeat(43));
-    expect(bad.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
+    expect(bad.headers.get('www-authenticate')).toBe(`Bearer error="invalid_token", ${meta}`);
   });
 
   it('refuses a stale credential version', async () => {

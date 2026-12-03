@@ -53,9 +53,11 @@ export async function gate(
   return { patron };
 }
 
-// RFC 6750: name the error only when a credential was presented.
-export function unauthorized(error: string, presented: boolean): Response {
-  const challenge = presented ? 'Bearer error="invalid_token"' : 'Bearer';
+// RFC 6750: name the error only when a credential was presented. On /mcp, point at the resource metadata
+// (RFC 9728) so an OAuth client knows where to re-authorize.
+export function unauthorized(error: string, presented: boolean, resourceMetadata?: string): Response {
+  const params = [presented && 'error="invalid_token"', resourceMetadata && `resource_metadata="${resourceMetadata}"`];
+  const challenge = ['Bearer', params.filter(Boolean).join(', ')].filter(Boolean).join(' ');
   return Response.json({ error }, { status: 401, headers: { 'WWW-Authenticate': challenge, 'Cache-Control': 'no-store' } });
 }
 

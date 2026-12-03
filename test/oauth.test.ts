@@ -1,0 +1,234 @@
+import { env } from 'cloudflare:workers';
+import { describe, expect, it } from 'vitest';
+import { freshIp, postJson, rpc, seedPatron, send } from './helpers';
+
+const REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
+const RESOURCE = 'https://pub.test/mcp';
+const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+let n = 0;
+async function patron() {
+  const id = `oauth-${++n}`;
+  return { id, key: await seedPatron(id, `OAuth Patron ${n}`) };
+}
+
+async function register(ip = freshIp(), clientName = 'Claude') {
+  const res = await postJson(
+    '/oauth/register',
+    {
+      client_name: clientName,
+      redirect_uris: [REDIRECT],
+      token_endpoint_auth_method: 'none',
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+    },
+    {},
+    ip,
+  );
+  expect(res.status).toBe(201);
+  return res.body.client_id as string;
+}
+
+/** GET /authorize: the consent page, its handle and the browser binding cookie. */
+async function openConsent(clientId: string) {
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
+  const query = new URLSearchParams({
+    response_type: 'code',
+    client_id: clientId,
+    redirect_uri: REDIRECT,
+    scope: 'pub',
+    state: 'st',
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    resource: RESOURCE,
+  });
+  const path = `/authorize?${query}`;
+  const res = await send(path);
+  expect(res.status).toBe(200);
+  const handle = res.raw.match(/name="handle" value="([^"]+)"/)![1];
+  const cookie = res.headers.get('set-cookie')!.split(';')[0];
+  return { path, handle, cookie, verifier, page: res };
+}
+
+function submit(consent: Awaited<ReturnType<typeof openConsent>>, fields: Record<string, string>) {
+  return send(consent.path, {
+    method: 'POST',
+    headers: { cookie: consent.cookie },
+    body: new URLSearchParams({ handle: consent.handle, ...fields }),
+  });
+}
+
+async function exchange(clientId: string, consent: Awaited<ReturnType<typeof openConsent>>, code: string) {
+  return send('/oauth/token', {
+    method: 'POST',
+    body: new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: REDIRECT,
+      client_id: clientId,
+      code_verifier: consent.verifier,
+      resource: RESOURCE,
+    }),
+  });
+}
+
+const refresh = (clientId: string, token: string) =>
+  send('/oauth/token', {
+    method: 'POST',
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: token, client_id: clientId, resource: RESOURCE }),
+  });
+
+/** Register → consent with the key → code (not yet exchanged). */
+async function approve(key: string) {
+  const clientId = await register();
+  const consent = await openConsent(clientId);
+  const res = await submit(consent, { decision: 'approve', key });
+  expect(res.status).toBe(302);
+  const location = new URL(res.headers.get('location')!);
+  expect(`${location.origin}${location.pathname}`).toBe(REDIRECT);
+  expect(location.searchParams.get('state')).toBe('st');
+  return { clientId, consent, code: location.searchParams.get('code')! };
+}
+
+async function connect(key: string) {
+  const { clientId, consent, code } = await approve(key);
+  const tokens = await exchange(clientId, consent, code);
+  expect(tokens.status).toBe(200);
+  return { clientId, access: tokens.body.access_token as string, refreshToken: tokens.body.refresh_token as string };
+}
+
+const whoami = (token: string) => rpc('/mcp', 'tools/call', { name: 'whoami', arguments: {} }, token);
+const rotate = (key: string) => postJson('/rotate', {}, { authorization: `Bearer ${key}` });
+const suspend = (id: string) => env.DB.prepare("UPDATE patrons SET status = 'suspended' WHERE id = ?").bind(id).run();
+
+describe('OAuth bridge', () => {
+  it('runs the whole flow: register, consent with the pub key, code, token, /mcp whoami', async () => {
+    const { id, key } = await patron();
+    const { clientId, access, refreshToken } = await connect(key);
+    expect(access).not.toMatch(/^sp_/);
+    expect((await whoami(access)).body.result.structuredContent.patron_id).toBe(id);
+    const refreshed = await refresh(clientId, refreshToken);
+    expect(refreshed.status).toBe(200);
+    expect((await whoami(refreshed.body.access_token)).body.result.structuredContent.patron_id).toBe(id);
+  });
+
+  it('serves the resource metadata the 401 points at', async () => {
+    const challenge = (await rpc('/mcp', 'tools/list')).headers.get('www-authenticate')!;
+    expect(challenge).toContain('resource_metadata="https://pub.test/.well-known/oauth-protected-resource/mcp"');
+    expect(challenge).toContain('scope="pub"');
+    const meta = await send('/.well-known/oauth-protected-resource/mcp');
+    expect(meta.body.resource).toBe(RESOURCE);
+    expect(meta.body.authorization_servers).toEqual(['https://pub.test']);
+    const as = await send('/.well-known/oauth-authorization-server');
+    expect(as.body.authorization_endpoint).toBe('https://pub.test/authorize');
+    expect(as.body.client_id_metadata_document_supported).toBe(true);
+  });
+
+  it('sends the hardened headers and escapes client metadata on the consent page', async () => {
+    const consent = await openConsent(await register(freshIp(), '<script>alert(1)</script> "Claude"'));
+    const h = consent.page.headers;
+    expect(h.get('content-security-policy')).toBe("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
+    expect(h.get('x-frame-options')).toBe('DENY');
+    expect(h.get('referrer-policy')).toBe('no-referrer');
+    expect(h.get('cache-control')).toBe('no-store');
+    expect(consent.page.raw).not.toContain('<script>');
+    expect(consent.page.raw).toContain('&#60;script&#62;');
+    expect(consent.page.raw).toContain('<strong class="big">claude.ai</strong>');
+    expect(consent.page.raw).toContain('type="password"');
+    expect(consent.page.raw.toLowerCase()).not.toContain('recovery');
+  });
+
+  it('re-renders on a wrong key without echoing it, and the same handle still works', async () => {
+    const { id, key } = await patron();
+    const clientId = await register();
+    const consent = await openConsent(clientId);
+    const wrong = 'sp_' + 'w'.repeat(43);
+    const retry = await submit(consent, { decision: 'approve', key: wrong });
+    expect(retry.status).toBe(400);
+    expect(retry.raw).not.toContain(wrong);
+    expect(retry.raw).toContain(`value="${consent.handle}"`);
+    expect(retry.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    const ok = await submit(consent, { decision: 'approve', key });
+    expect(ok.status).toBe(302);
+    const code = new URL(ok.headers.get('location')!).searchParams.get('code')!;
+    const tokens = await exchange(clientId, consent, code);
+    expect((await whoami(tokens.body.access_token)).body.result.structuredContent.patron_id).toBe(id);
+  });
+
+  it('sends Deny back to the client as access_denied', async () => {
+    const consent = await openConsent(await register());
+    const res = await submit(consent, { decision: 'deny' });
+    expect(new URL(res.headers.get('location')!).searchParams.get('error')).toBe('access_denied');
+  });
+
+  it('refuses the code exchange when the key rotated between consent and exchange', async () => {
+    const { key } = await patron();
+    const { clientId, consent, code } = await approve(key);
+    expect((await rotate(key)).status).toBe(200);
+    const res = await exchange(clientId, consent, code);
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('invalid_grant');
+  });
+
+  it('cuts a connection off at rotation: /mcp 401 with the challenge, refresh invalid_grant', async () => {
+    const { key } = await patron();
+    const { clientId, access, refreshToken } = await connect(key);
+    expect((await rotate(key)).status).toBe(200);
+    const res = await whoami(access);
+    expect(res.status).toBe(401);
+    expect(res.headers.get('www-authenticate')).toContain('error="invalid_token"');
+    expect(res.headers.get('www-authenticate')).toContain('resource_metadata=');
+    expect((await refresh(clientId, refreshToken)).body.error).toBe('invalid_grant');
+  });
+
+  it('refuses a suspended patron: /mcp 403, refresh invalid_grant, consent refused', async () => {
+    const { id, key } = await patron();
+    const { clientId, access, refreshToken } = await connect(key);
+    await suspend(id);
+    const res = await whoami(access);
+    expect(res.status).toBe(403);
+    expect(res.headers.get('www-authenticate')).toBeNull();
+    expect((await refresh(clientId, refreshToken)).body.error).toBe('invalid_grant');
+    const consent = await openConsent(await register());
+    const refused = await submit(consent, { decision: 'approve', key });
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('location')).toBeNull();
+  });
+
+  it('keeps the grant when D1 fails during a refresh (a 500, not a revocation)', async () => {
+    const { id, key } = await patron();
+    const { clientId, refreshToken } = await connect(key);
+    await env.DB.exec('ALTER TABLE patrons RENAME TO patrons_away');
+    try {
+      // The error escapes the Worker (Cloudflare answers 500); either way nothing is revoked.
+      expect(await refresh(clientId, refreshToken).then((r) => r.status, () => 500)).toBe(500);
+    } finally {
+      await env.DB.exec('ALTER TABLE patrons_away RENAME TO patrons');
+    }
+    const again = await refresh(clientId, refreshToken);
+    expect(again.status).toBe(200);
+    expect((await whoami(again.body.access_token)).body.result.structuredContent.patron_id).toBe(id);
+  });
+
+  it('keeps OAuth tokens away from /api/call and /rotate', async () => {
+    const { key } = await patron();
+    const { access } = await connect(key);
+    const auth = { authorization: `Bearer ${access}` };
+    expect((await postJson('/api/call', { tool: 'whoami', arguments: {} }, auth)).status).toBe(401);
+    expect((await postJson('/rotate', {}, auth)).status).toBe(401);
+    expect((await whoami(key)).status).toBe(200); // the key itself still works: nothing rotated
+  });
+
+  it('rate limits registration and authorization per IP', async () => {
+    const ip = freshIp();
+    const statuses = [];
+    for (let i = 0; i < 31; i++) statuses.push((await send('/authorize', { ip })).status);
+    expect(statuses.slice(0, 30)).not.toContain(429);
+    expect(statuses[30]).toBe(429);
+    const regIp = freshIp();
+    let last = 0;
+    for (let i = 0; i < 301; i++) last = (await postJson('/oauth/register', {}, {}, regIp)).status;
+    expect(last).toBe(429);
+  });
+});

@@ -4,6 +4,8 @@
   "main": "src/index.ts",
   // Not later than the workerd bundled with @cloudflare/vitest-plugin, so tests run what deploys.
   "compatibility_date": "2026-11-29",
+  // Client ID Metadata Document fetches must never reach same-zone origins (SSRF protection).
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "observability": { "enabled": true },
   "d1_databases": [
     {
@@ -13,14 +15,26 @@
       "migrations_dir": "migrations"
     }
   ],
+  // OAuth bridge storage (grants, tokens, consent transactions), owned by @cloudflare/workers-oauth-provider.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "9b8bc257a18d49279683ada09d3ca90b" }],
+  // Daily sweep of expired OAuth grants and tokens.
+  "triggers": { "crons": ["17 3 * * *"] },
   // Approximate, per Cloudflare location. Exact quotas live in D1 inside the mutation.
   "ratelimits": [
     { "name": "RL_JOIN", "namespace_id": "1005", "simple": { "limit": 60, "period": 60 } },
     { "name": "RL_CREDENTIALS", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } },
     { "name": "RL_GUEST", "namespace_id": "1002", "simple": { "limit": 60, "period": 60 } },
     { "name": "RL_MUTATIONS", "namespace_id": "1003", "simple": { "limit": 10, "period": 60 } },
-    { "name": "RL_READS", "namespace_id": "1004", "simple": { "limit": 300, "period": 60 } }
+    { "name": "RL_READS", "namespace_id": "1004", "simple": { "limit": 300, "period": 60 } },
+    // /authorize comes from the patron's own browser; register and token from hosted clients' shared IPs.
+    { "name": "RL_AUTHORIZE", "namespace_id": "1006", "simple": { "limit": 30, "period": 60 } },
+    { "name": "RL_OAUTH", "namespace_id": "1007", "simple": { "limit": 300, "period": 60 } }
   ],
   // Cloudflare Access for /admin. Empty until the landlord sets Access up; /admin answers 503 meanwhile.
-  "vars": { "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" }
+  // PUBLIC_ORIGIN is only for the cron (no request to take an origin from); requests use their own origin.
+  "vars": {
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": "",
+    "PUBLIC_ORIGIN": "https://the-stochastic-parrot.j0nga.workers.dev"
+  }
 }
