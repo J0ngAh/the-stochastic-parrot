@@ -1,3 +1,3 @@
 @AGENTS.md
 
-Checks: none yet (the design is being sparred before any code).
+Checks: `npm run typecheck`, `npm run lint`, `npm test`.
