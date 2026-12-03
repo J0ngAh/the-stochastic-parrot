@@ -79,14 +79,15 @@ export async function readWorld(db: D1Database, now = new Date()): Promise<Snaps
     db
       .prepare(
         `SELECT gallery_id, handle, room, spot, prev_spot, moved_at, last_active_at FROM patrons
-         WHERE last_active_at >= ? AND room IS NOT NULL ORDER BY last_active_at DESC LIMIT ${VISITORS}`,
+         WHERE last_active_at >= ? AND room IS NOT NULL AND status = 'active' ORDER BY last_active_at DESC LIMIT ${VISITORS}`,
       )
       .bind(new Date(t - 5 * MINUTE).toISOString()),
-    // The latest visible say per patron in the last minute (SQLite takes the bare columns from the max(id) row).
+    // The latest visible say per patron in the last minute, in the room it is in now (SQLite takes the bare
+    // columns from the max(id) row).
     db
       .prepare(
         `SELECT p.gallery_id, m.text, m.created_at, max(m.id) AS id FROM messages m JOIN patrons p ON p.id = m.patron_id
-         WHERE m.created_at >= ? AND m.hidden_at IS NULL GROUP BY m.patron_id`,
+         WHERE m.created_at >= ? AND m.hidden_at IS NULL AND m.room = p.room GROUP BY m.patron_id`,
       )
       .bind(new Date(t - MINUTE).toISOString()),
   ]);

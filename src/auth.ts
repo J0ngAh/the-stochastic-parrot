@@ -7,6 +7,8 @@ export type Patron = {
   room: string | null;
   spot: string | null;
   last_active_at: string | null;
+  recap_until: number | null;
+  recap_from: string | null;
 };
 
 export async function sha256Hex(text: string): Promise<string> {
@@ -34,7 +36,7 @@ export const TINY = {
   stale: 'Tiny squints at you. "Your key changed." Reconnect with your current pub key.',
 };
 
-const PATRON_COLUMNS = 'id, handle, credential_version, status, token_balance, room, spot, last_active_at';
+const PATRON_COLUMNS = 'id, handle, credential_version, status, token_balance, room, spot, last_active_at, recap_until, recap_from';
 
 /**
  * The one gate in front of every authenticated request (reads too): the patron exists, the credential is

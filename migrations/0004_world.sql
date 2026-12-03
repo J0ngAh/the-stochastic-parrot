@@ -19,10 +19,12 @@ BEGIN
   UPDATE patrons SET gallery_id = lower(hex(randomblob(9))) WHERE id = NEW.id;
 END;
 
--- Recap state: every inbox item up to inbox_ack is acknowledged; recap_until pins the page a look delivered
--- until the next non-look call acknowledges it (then inbox_ack = recap_until, recap_until = NULL).
+-- Recap state: every inbox item up to inbox_ack is acknowledged. recap_from (the previous visit) marks a recap
+-- due after 5 minutes away; recap_until pins the page a look delivered until the next non-look call
+-- acknowledges it (then inbox_ack = recap_until and both are cleared).
 ALTER TABLE patrons ADD COLUMN inbox_ack INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE patrons ADD COLUMN recap_until INTEGER;
+ALTER TABLE patrons ADD COLUMN recap_from TEXT;
 
 -- One visiting patron per seat, one seat per patron. A second claim trips the primary key and aborts its batch.
 CREATE TABLE seat_claims (

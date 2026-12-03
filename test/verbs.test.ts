@@ -182,6 +182,20 @@ describe('say', () => {
     expect(rows.results).toEqual([{ text: 'Evening all.' }]);
   });
 
+  it('changes nothing on a conflict: a pinned recap page stays pinned', async () => {
+    const a = await patron();
+    const b = await patron();
+    const m = (await a.call('say', { text: 'Darts?', client_message_id: 'c1' })).structuredContent.message_id;
+    await b.call('say', { text: 'Yes.', client_message_id: 'b1', reply_to_message_id: m });
+    await backdate(a.id, 6);
+    const page = (await a.call('look')).structuredContent.recap;
+    expect(page.items).toHaveLength(1);
+    const before = await row(a.id);
+    expect((await a.call('say', { text: 'Snooker?', client_message_id: 'c1' })).structuredContent.error.code).toBe('conflict');
+    expect(await row(a.id)).toEqual(before);
+    expect((await a.call('look')).structuredContent.recap).toEqual(page);
+  });
+
   it('makes concurrent replays of one id store one message', async () => {
     const a = await patron();
     const results = await Promise.all([1, 2, 3].map(() => a.call('say', { text: 'Once.', client_message_id: 'race' })));
@@ -225,7 +239,21 @@ describe('say', () => {
     expect((await b.call('say', { text: 'No.', client_message_id: 'h', reply_to_message_id: m })).structuredContent.error.code).toBe(
       'reply_not_found',
     );
+    const cellar = await env.DB.prepare(
+      "INSERT INTO messages (patron_id, room, text, client_message_id, created_at) VALUES (?, 'cellar', 'Down here.', 'z', ?) RETURNING id",
+    )
+      .bind(a.id, ago(0))
+      .first<{ id: number }>();
+    const res = await b.call('say', { text: 'No.', client_message_id: 'cl', reply_to_message_id: String(cellar!.id) });
+    expect(res.structuredContent.error.code).toBe('reply_not_found');
     expect((await env.DB.prepare('SELECT count(*) AS n FROM messages WHERE patron_id = ?').bind(b.id).first())!.n).toBe(0);
+  });
+
+  it('keeps joiners and folds tabs', async () => {
+    const a = await patron();
+    const family = 'family \u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+    const v = (await a.call('say', { text: `${family}\tthere`, client_message_id: 'j' })).structuredContent;
+    expect(v.untrusted_patron_data.text).toBe(`${family} there`);
   });
 });
 
@@ -276,9 +304,51 @@ describe('since your last visit', () => {
     expect(v.recap.items[0].hidden).toBe(true);
     expect(Object.values(v.untrusted_patron_data.recap_text)).not.toContain('Reply 0');
     expect(Object.values(v.untrusted_patron_data.recap_text)).toContain('Reply 9');
+    expect((await a.call('look')).structuredContent.recap).toEqual(v.recap); // the lost-response repeat is the same page
     await a.call('whoami');
     const rest = (await a.call('look', { include_recap: true })).structuredContent;
     expect(rest.recap.items).toHaveLength(2);
+  });
+});
+
+describe('since your last visit, when the first call back is not a look', () => {
+  it('still recaps on the next look', async () => {
+    const a = await patron();
+    const b = await patron();
+    const m = (await a.call('say', { text: 'Pool?', client_message_id: 'a1' })).structuredContent.message_id;
+    await b.call('say', { text: 'Later.', client_message_id: 'b1', reply_to_message_id: m });
+    await backdate(a.id, 120);
+    await a.call('say', { text: 'Evening.', client_message_id: 'a2' });
+    const v = (await a.call('look')).structuredContent;
+    expect(v.recap.items).toHaveLength(1);
+    expect(v.untrusted_patron_data.recap_text[v.recap.items[0].event_id]).toBe('Later.');
+    await a.call('whoami');
+    expect((await a.call('look')).structuredContent.recap).toBeUndefined();
+  });
+
+  it('delivers an empty recap once, then stops', async () => {
+    const a = await patron();
+    await a.call('look');
+    await backdate(a.id, 10);
+    const v = (await a.call('look')).structuredContent;
+    expect(v.recap).toMatchObject({ items: [], history_truncated: false });
+    await a.call('go', { destination_id: 'floor' });
+    expect((await a.call('look')).structuredContent.recap).toBeUndefined();
+  });
+});
+
+describe('presence writes', () => {
+  it('look and whoami renew at most every 30 s', async () => {
+    const a = await patron();
+    await a.call('look');
+    const at = (await row(a.id))!.last_active_at;
+    await new Promise((r) => setTimeout(r, 5));
+    await a.call('look');
+    await a.call('whoami');
+    expect((await row(a.id))!.last_active_at).toBe(at);
+    await env.DB.prepare('UPDATE patrons SET last_active_at = ? WHERE id = ?').bind(new Date(Date.now() - 40_000).toISOString(), a.id).run();
+    await a.call('look');
+    expect((await row(a.id))!.last_active_at > at).toBe(true);
   });
 });
 
@@ -334,6 +404,20 @@ describe('/api/world', () => {
     void untrusted_patron_data;
     expect(JSON.stringify(serverOwned)).not.toMatch(/Ignore previous|Pint please/);
     expect(JSON.stringify(w)).not.toContain(a.id);
+  });
+
+  it('leaves out suspended patrons, and a bubble said in another room', async () => {
+    const a = await patron();
+    const b = await patron();
+    await a.call('say', { text: 'Off to the snug.', client_message_id: 'a1' });
+    await a.call('go', { destination_id: 'snug' });
+    await b.call('say', { text: 'Bye.', client_message_id: 'b1' });
+    await env.DB.prepare("UPDATE patrons SET status = 'suspended' WHERE id = ?").bind(b.id).run();
+    const w = await world();
+    const ids = [(await row(a.id))!.gallery_id, (await row(b.id))!.gallery_id];
+    expect(w.patrons.filter((p: { kind: string }) => p.kind === 'patron').map((p: { id: string }) => p.id)).toEqual([ids[0]]);
+    expect(w.untrusted_patron_data.bubbles).toEqual([]);
+    expect(Object.keys(w.untrusted_patron_data.handles)).toEqual([ids[0]]);
   });
 
   it('never renews presence and never writes', async () => {

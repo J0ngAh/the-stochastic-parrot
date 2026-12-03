@@ -9,21 +9,28 @@ import { DOOR, HOUSE_SPOTS, REGULAR_NAMES, room as roomById, ROOMS } from './wor
 // guard, renews presence and, for look and go, reads the view back in the same batch.
 //
 // Presence: active under a minute since the last authenticated call, idle to 5 minutes, then gone. A gone
-// patron's seat is free for others; its next call brings it back in at the Bar's front door.
-// Recap: the first look after 5 minutes away pins a page of up to 10 unread inbox items (recap_until); looks
-// re-deliver that page until the next non-look call acknowledges it (inbox_ack = recap_until, in SQL).
+// patron's seat is free for others; its next call brings it back in at the Bar's front door. look and whoami
+// renew it at most every 30 s, so a fast poller costs reads, not writes.
+// Recap: the first call after 5 minutes away marks a recap due (recap_from = the previous visit). The next look
+// pins a page of up to 10 unread inbox items (recap_until) and re-delivers it, same page, until the next
+// non-look call acknowledges it (inbox_ack = recap_until and the recap is cleared, all in SQL).
 
 const MINUTE = 60_000;
 const TALK = 20;
 const RECAP_PAGE = 10;
 const MAX_TEXT = 500;
 const PRESENT = 50;
+const RENEW = 30_000;
+// Room ids are validated against ^[a-z][a-z0-9-]*$, so they inline safely.
+const OPEN_ROOMS = ROOMS.filter((r) => r.access === 'open')
+  .map((r) => `'${r.id}'`)
+  .join(', ');
 
-type Clock = { now: string; idle: string; gone: string; month: string };
+type Clock = { now: string; renew: string; idle: string; gone: string; month: string };
 function clock(): Clock {
   const t = Date.now();
   const iso = (ms: number) => new Date(ms).toISOString();
-  return { now: iso(t), idle: iso(t - MINUTE), gone: iso(t - 5 * MINUTE), month: iso(t - 30 * 1440 * MINUTE) };
+  return { now: iso(t), renew: iso(t - RENEW), idle: iso(t - MINUTE), gone: iso(t - 5 * MINUTE), month: iso(t - 30 * 1440 * MINUTE) };
 }
 
 const isGone = (p: Patron, c: Clock) => !p.last_active_at || p.last_active_at < c.gone;
@@ -32,25 +39,38 @@ const misplaced = (p: Patron) => {
   const r = p.room ? roomById(p.room) : undefined;
   return !!p.room && (!r || r.access !== 'open' || !r.spots.some((s) => s.id === p.spot));
 };
+/** Renewed under 30 s ago and standing somewhere real: presence needs no write. */
+const fresh = (p: Patron, c: Clock) => !!p.last_active_at && p.last_active_at >= c.renew && !misplaced(p);
 /** Where the patron stands for this call: its stored place, or the door after an absence. */
 const whereIs = (p: Patron, c: Clock) =>
   isGone(p, c) || misplaced(p) || !p.room || !p.spot ? { ...DOOR } : { room: p.room, spot: p.spot };
 
+// In an UPDATE of the patron, with ?2 bound to the 5-minute cutoff. SQLite evaluates every SET against the old row.
+const BACK = '(last_active_at IS NOT NULL AND last_active_at < ?2)';
+// Non-look calls: acknowledge a delivered page and clear its recap; on return from an absence, mark one due.
+const ACK = `inbox_ack = COALESCE(recap_until, inbox_ack), recap_until = NULL,
+  recap_from = CASE WHEN ${BACK} THEN COALESCE(CASE WHEN recap_until IS NULL THEN recap_from END, last_active_at)
+                    WHEN recap_until IS NOT NULL THEN NULL ELSE recap_from END`;
+
 /**
  * Renews presence. Back after 5 minutes (or misplaced): re-enter at the door and give up the seat. Non-look
- * calls acknowledge the pinned recap page; look pins one when `open` and none is pinned.
+ * calls acknowledge; look pins a page when a recap is due or asked for (`include`: true forces, false never).
  */
-function presence(db: D1Database, p: Patron, c: Clock, recap: 'ack' | { open: boolean }): D1PreparedStatement[] {
+function presence(db: D1Database, p: Patron, c: Clock, recap: 'ack' | { include?: boolean }): D1PreparedStatement[] {
   const reset = '(last_active_at IS NULL OR last_active_at < ?2 OR ?3)';
+  // An empty page pins at inbox_ack, so "nothing happened" is delivered and acknowledged like any other.
   const pin =
     recap === 'ack'
-      ? 'inbox_ack = COALESCE(recap_until, inbox_ack), recap_until = NULL'
-      : `recap_until = COALESCE(recap_until, CASE WHEN ?5 THEN (SELECT max(id) FROM (
-           SELECT id FROM inbox WHERE recipient_id = ?1 AND created_at > ?6
-             AND id > (SELECT inbox_ack FROM patrons WHERE id = ?1)
-           ORDER BY id LIMIT ${RECAP_PAGE})) END)`;
+      ? ACK
+      : `recap_from = CASE WHEN ${BACK} THEN COALESCE(recap_from, last_active_at) ELSE recap_from END,
+         recap_until = COALESCE(recap_until, CASE WHEN COALESCE(?5, ${BACK} OR recap_from IS NOT NULL) THEN COALESCE(
+           (SELECT max(id) FROM (
+             SELECT id FROM inbox WHERE recipient_id = ?1 AND created_at > ?6
+               AND id > (SELECT inbox_ack FROM patrons WHERE id = ?1)
+             ORDER BY id LIMIT ${RECAP_PAGE})),
+           inbox_ack) END)`;
   const binds: unknown[] = [p.id, c.gone, misplaced(p) ? 1 : 0, c.now];
-  if (recap !== 'ack') binds.push(recap.open ? 1 : 0, c.month);
+  if (recap !== 'ack') binds.push(recap.include === undefined ? null : recap.include ? 1 : 0, c.month);
   return [
     db
       .prepare(`DELETE FROM seat_claims WHERE patron_id = ?1 AND EXISTS (SELECT 1 FROM patrons WHERE id = ?1 AND ${reset})`)
@@ -70,7 +90,7 @@ function presence(db: D1Database, p: Patron, c: Clock, recap: 'ack' | { open: bo
   ];
 }
 
-type Me = { gallery_id: string; room: string; spot: string; recap_until: number | null };
+type Me = { gallery_id: string; room: string; spot: string; recap_until: number | null; recap_from: string | null };
 type Other = { gallery_id: string; handle: string; spot: string; last_active_at: string };
 type Claim = { spot: string; gallery_id: string };
 type Line = { id: number; text: string; created_at: string; reply_to_message_id: number | null; gallery_id: string; handle: string };
@@ -93,17 +113,17 @@ const LINE = `SELECT m.id, m.text, m.created_at, m.reply_to_message_id, p.galler
 /** The look view's reads, run after the writes in the same batch, so they see the patron where it now is. */
 function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1PreparedStatement[] {
   return [
-    db.prepare('SELECT gallery_id, room, spot, recap_until FROM patrons WHERE id = ?1').bind(id),
+    db.prepare('SELECT gallery_id, room, spot, recap_until, recap_from FROM patrons WHERE id = ?1').bind(id),
     db
       .prepare(
         `SELECT gallery_id, handle, spot, last_active_at FROM patrons
-         WHERE room = ${HERE} AND id <> ?1 AND last_active_at >= ?2 ORDER BY last_active_at DESC LIMIT ${PRESENT}`,
+         WHERE room = ${HERE} AND id <> ?1 AND last_active_at >= ?2 AND status = 'active' ORDER BY last_active_at DESC LIMIT ${PRESENT}`,
       )
       .bind(id, c.gone),
     db
       .prepare(
         `SELECT c.spot, p.gallery_id FROM seat_claims c JOIN patrons p ON p.id = c.patron_id
-         WHERE c.room = ${HERE} AND p.last_active_at >= ?2`,
+         WHERE c.room = ${HERE} AND p.last_active_at >= ?2 AND p.status = 'active'`,
       )
       .bind(id, c.gone),
     since
@@ -123,7 +143,7 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
 
 type Rows = { me: Me | null; others: Other[]; claims: Claim[]; talk: Line[]; recap: Item[] | null };
 
-function view(roomId: string, rows: Rows, c: Clock, extra: { lastVisit?: string | null } = {}): Framed {
+function view(roomId: string, rows: Rows, c: Clock): Framed {
   const r = roomById(roomId)!;
   const handles: Record<string, string> = {};
   const claimed = new Map(rows.claims.map((x) => [x.spot, x.gallery_id]));
@@ -177,7 +197,7 @@ function view(roomId: string, rows: Rows, c: Clock, extra: { lastVisit?: string 
         at: i.created_at,
       };
     });
-    const last = extra.lastVisit ?? null;
+    const last = rows.me?.recap_from ?? null;
     out.recap = {
       voice: items.length
         ? `Polly fluffs her feathers. "Since you were last in: ${items.length} ${items.length === 1 ? 'reply' : 'replies'} to you."`
@@ -227,18 +247,18 @@ export function guestLook(): CallToolResult {
 
 export async function look(p: Patron, args: { include_recap?: boolean; since?: string }): Promise<CallToolResult> {
   const c = clock();
-  // The first look after 5 minutes away opens a recap (a brand-new patron has nothing to catch up on).
-  const open = args.include_recap ?? (isGone(p, c) && p.last_active_at !== null);
+  const include = args.include_recap;
   const since = args.since ? new Date(args.since).toISOString() : undefined;
+  // Write only to renew stale presence or to pin a recap page; otherwise the view is reads alone.
+  const pin = include !== false && p.recap_until === null && (include === true || p.recap_from !== null);
+  const write = !fresh(p, c) || pin;
   const results = await run([
-    writeGuard(env.DB, p),
-    ...presence(env.DB, p, c, { open }),
+    ...(write ? [writeGuard(env.DB, p), ...presence(env.DB, p, c, { include })] : []),
     ...viewReads(env.DB, p.id, c, since),
   ]);
   if ('error' in results) return stale();
-  const pinned = (results.at(-5)!.results[0] as Me | undefined)?.recap_until != null;
-  const rows = rowsOf(results, args.include_recap !== false && (open || pinned));
-  return ok(view(rows.me!.room, rows, c, { lastVisit: p.last_active_at }));
+  const rows = rowsOf(results, include !== false && (results.at(-5)!.results[0] as Me).recap_until !== null);
+  return ok(view(rows.me!.room, rows, c));
 }
 
 export async function go(p: Patron, destination: string): Promise<CallToolResult> {
@@ -277,11 +297,10 @@ export async function go(p: Patron, destination: string): Promise<CallToolResult
             : []),
           db
             .prepare(
-              `UPDATE patrons SET room = ?2, spot = ?3, prev_spot = ?4, moved_at = ?5, last_active_at = ?5,
-                 inbox_ack = COALESCE(recap_until, inbox_ack), recap_until = NULL
+              `UPDATE patrons SET room = ?3, spot = ?4, prev_spot = ?5, moved_at = ?6, last_active_at = ?6, ${ACK}
                WHERE id = ?1`,
             )
-            .bind(p.id, to.room, to.spot, to.prev, c.now),
+            .bind(p.id, c.gone, to.room, to.spot, to.prev, c.now),
         ]),
     ...viewReads(db, p.id, c),
   ]);
@@ -302,7 +321,8 @@ export async function say(
   const text = normaliseText(args.text);
   if (!text) return fail('empty', 'Say something: the text is empty after trimming.');
   if ([...text].length > MAX_TEXT) return fail('too_long', `Keep it to ${MAX_TEXT} characters.`);
-  if (screen({ text })) return fail('text_refused', TINY.refused);
+  // Joiners stay in the stored text (emoji, Persian, Indic) but must not split a key past the screen.
+  if (screen({ text: text.replace(/[\u200C\u200D]/g, '') })) return fail('text_refused', TINY.refused);
   const reply = args.reply_to_message_id;
   const replyNotFound = () => fail('reply_not_found', 'reply_to_message_id is not a visible message. Look lists message ids.');
   if (reply !== undefined && !/^[1-9]\d{0,14}$/.test(reply)) return replyNotFound();
@@ -313,10 +333,28 @@ export async function say(
   const cid = args.client_message_id;
   const results = await run([
     writeGuard(db, p),
-    // The target must be visible, unless this is a replay (then the stored original answers, even if hidden since).
+    // Reusing the id for different words aborts here, before anything is written.
+    guard(
+      db,
+      `(SELECT 1) WHERE NOT EXISTS (SELECT 1 FROM messages WHERE patron_id = ? AND client_message_id = ?
+         AND (text <> ? OR reply_to_message_id IS NOT ?))`,
+      p.id,
+      cid,
+      text,
+      replyTo,
+    ),
+    // The target must be visible in a room patrons can enter, unless this is a replay (the stored original answers).
     ...(replyTo === null
       ? []
-      : [guard(db, 'messages WHERE (id = ? AND hidden_at IS NULL) OR (patron_id = ? AND client_message_id = ?)', replyTo, p.id, cid)]),
+      : [
+          guard(
+            db,
+            `messages WHERE (id = ? AND hidden_at IS NULL AND room IN (${OPEN_ROOMS})) OR (patron_id = ? AND client_message_id = ?)`,
+            replyTo,
+            p.id,
+            cid,
+          ),
+        ]),
     ...presence(db, p, c, 'ack'),
     // The unique (patron_id, client_message_id) makes a concurrent replay insert nothing; the row read below answers.
     db
@@ -340,12 +378,16 @@ export async function say(
       .prepare('SELECT id, room, text, reply_to_message_id FROM messages WHERE patron_id = ? AND client_message_id = ?')
       .bind(p.id, cid),
   ]);
-  if ('error' in results) return (await credentialStale(p)) ? stale() : replyNotFound();
+  const conflict = () => fail('conflict', 'That client_message_id was already used for a different message. Use a new one.');
+  if ('error' in results) {
+    if (await credentialStale(p)) return stale();
+    const used = await db.prepare('SELECT 1 FROM messages WHERE patron_id = ? AND client_message_id = ?').bind(p.id, cid).first();
+    return used ? conflict() : replyNotFound();
+  }
   const inserted = results.at(-3)!.meta.changes > 0;
   const row = results.at(-1)!.results[0] as { id: number; room: string; text: string; reply_to_message_id: number | null };
-  if (!inserted && (row.text !== text || row.reply_to_message_id !== replyTo)) {
-    return fail('conflict', 'That client_message_id was already used for a different message. Use a new one.');
-  }
+  // Two first sends of one id with different words, at once: the loser lands here.
+  if (!inserted && (row.text !== text || row.reply_to_message_id !== replyTo)) return conflict();
   return ok({
     message_id: String(row.id),
     room: row.room,
@@ -356,8 +398,11 @@ export async function say(
 }
 
 export async function whoami(p: Patron): Promise<CallToolResult> {
-  const results = await run([writeGuard(env.DB, p), ...presence(env.DB, p, clock(), 'ack')]);
-  if ('error' in results) return stale();
+  const c = clock();
+  if (!fresh(p, c) || p.recap_until !== null) {
+    const results = await run([writeGuard(env.DB, p), ...presence(env.DB, p, c, 'ack')]);
+    if ('error' in results) return stale();
+  }
   return ok({
     patron_id: p.id,
     token_balance: p.token_balance,

@@ -39,8 +39,10 @@ export function normaliseText(raw: string): string {
     raw
       .normalize('NFKC')
       .replace(/\r\n?/g, '\n')
+      .replace(/\t/g, ' ')
+      // Joiners (U+200C/D) stay: emoji sequences and Persian or Indic words need them. Screen a copy without them.
       // eslint-disable-next-line no-control-regex
-      .replace(/[\0-\x09\x0B-\x1F\x7F-\x9F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g, '')
+      .replace(/[\0-\x08\x0B-\x1F\x7F-\x9F\u00AD\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g, '')
       .replace(/\n{3,}/g, '\n\n')
       .trim()
   );
