@@ -90,7 +90,7 @@ function presence(db: D1Database, p: Patron, c: Clock, recap: 'ack' | { include?
   ];
 }
 
-type Me = { gallery_id: string; room: string; spot: string; recap_until: number | null; recap_from: string | null };
+type Me = { gallery_id: string; room: string; spot: string; recap_until: number | null; recap_from: string | null; more: number };
 type Other = { gallery_id: string; handle: string; spot: string; last_active_at: string };
 type Claim = { spot: string; gallery_id: string };
 type Line = { id: number; text: string; created_at: string; reply_to_message_id: number | null; gallery_id: string; handle: string };
@@ -113,7 +113,13 @@ const LINE = `SELECT m.id, m.text, m.created_at, m.reply_to_message_id, p.galler
 /** The look view's reads, run after the writes in the same batch, so they see the patron where it now is. */
 function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1PreparedStatement[] {
   return [
-    db.prepare('SELECT gallery_id, room, spot, recap_until, recap_from FROM patrons WHERE id = ?1').bind(id),
+    db
+      .prepare(
+        `SELECT gallery_id, room, spot, recap_until, recap_from, EXISTS (
+           SELECT 1 FROM inbox WHERE recipient_id = ?1 AND id > COALESCE(patrons.recap_until, patrons.inbox_ack) AND created_at > ?2
+         ) AS more FROM patrons WHERE id = ?1`,
+      )
+      .bind(id, c.month),
     db
       .prepare(
         `SELECT gallery_id, handle, spot, last_active_at FROM patrons
@@ -203,6 +209,7 @@ function view(roomId: string, rows: Rows, c: Clock): Framed {
         ? `Polly fluffs her feathers. "Since you were last in: ${items.length} ${items.length === 1 ? 'reply' : 'replies'} to you."`
         : 'Polly cocks her head. "Nothing happened. Nothing at all. I was here."',
       items,
+      more: rows.me!.more === 1,
       new_rooms: last ? ROOMS.filter((x) => x.released > last.slice(0, 10)).length : 0,
       history_truncated: !!last && last < c.month,
     };
@@ -251,6 +258,8 @@ export async function look(p: Patron, args: { include_recap?: boolean; since?: s
   const since = args.since ? new Date(args.since).toISOString() : undefined;
   // Write only to renew stale presence or to pin a recap page; otherwise the view is reads alone.
   const pin = include !== false && p.recap_until === null && (include === true || p.recap_from !== null);
+  // Asking for a page is a write a poller could repeat (with whoami acknowledging it): it counts as a mutation.
+  if (pin && include === true && !(await env.RL_MUTATIONS.limit({ key: p.id })).success) return fail('rate_limited', TINY.slowDown);
   const write = !fresh(p, c) || pin;
   const results = await run([
     ...(write ? [writeGuard(env.DB, p), ...presence(env.DB, p, c, { include })] : []),
@@ -361,7 +370,7 @@ export async function say(
       .prepare(
         `INSERT INTO messages (patron_id, room, text, client_message_id, reply_to_message_id, created_at)
          SELECT id, room, ?2, ?3, ?4, ?5 FROM patrons WHERE id = ?1
-         ON CONFLICT (patron_id, client_message_id) DO NOTHING`,
+         ON CONFLICT (patron_id, client_message_id) DO NOTHING RETURNING id`,
       )
       .bind(p.id, text, cid, replyTo, c.now),
     // The replied-to patron's inbox item, once per message (a replay conflicts on the unique key).
@@ -384,7 +393,7 @@ export async function say(
     const used = await db.prepare('SELECT 1 FROM messages WHERE patron_id = ? AND client_message_id = ?').bind(p.id, cid).first();
     return used ? conflict() : replyNotFound();
   }
-  const inserted = results.at(-3)!.meta.changes > 0;
+  const inserted = results.at(-3)!.results.length > 0;
   const row = results.at(-1)!.results[0] as { id: number; room: string; text: string; reply_to_message_id: number | null };
   // Two first sends of one id with different words, at once: the loser lands here.
   if (!inserted && (row.text !== text || row.reply_to_message_id !== replyTo)) return conflict();

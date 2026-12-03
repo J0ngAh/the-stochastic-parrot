@@ -277,7 +277,8 @@ describe('since your last visit', () => {
     // The response was lost; meanwhile Cy replies. The same page comes back, without Cy's reply.
     await c.call('say', { text: 'Me too.', client_message_id: 'c1', reply_to_message_id: m });
     const again = (await a.call('look')).structuredContent;
-    expect(again.recap).toEqual(first.recap);
+    expect(first.recap.more).toBe(false);
+    expect(again.recap).toEqual({ ...first.recap, more: true }); // same page; the live flag says more is waiting
 
     await a.call('go', { destination_id: 'floor' });
     expect((await a.call('look')).structuredContent.recap).toBeUndefined();
@@ -300,6 +301,7 @@ describe('since your last visit', () => {
     await backdate(a.id, 31 * 1440);
     const v = (await a.call('look')).structuredContent;
     expect(v.recap.items).toHaveLength(10);
+    expect(v.recap.more).toBe(true);
     expect(v.recap.history_truncated).toBe(true);
     expect(v.recap.items[0].hidden).toBe(true);
     expect(Object.values(v.untrusted_patron_data.recap_text)).not.toContain('Reply 0');
@@ -308,6 +310,7 @@ describe('since your last visit', () => {
     await a.call('whoami');
     const rest = (await a.call('look', { include_recap: true })).structuredContent;
     expect(rest.recap.items).toHaveLength(2);
+    expect(rest.recap.more).toBe(false);
   });
 });
 
@@ -349,6 +352,20 @@ describe('presence writes', () => {
     await env.DB.prepare('UPDATE patrons SET last_active_at = ? WHERE id = ?').bind(new Date(Date.now() - 40_000).toISOString(), a.id).run();
     await a.call('look');
     expect((await row(a.id))!.last_active_at > at).toBe(true);
+  });
+});
+
+describe('asking for recap pages', () => {
+  it('counts against the mutation limit, so look and whoami cannot loop writes', async () => {
+    const a = await patron();
+    await a.call('look');
+    const codes = [];
+    for (let i = 0; i < 11; i++) {
+      codes.push((await a.call('look', { include_recap: true })).structuredContent.error?.code ?? 'ok');
+      await a.call('whoami');
+    }
+    expect(codes.slice(0, 10).every((c) => c === 'ok')).toBe(true);
+    expect(codes[10]).toBe('rate_limited');
   });
 });
 

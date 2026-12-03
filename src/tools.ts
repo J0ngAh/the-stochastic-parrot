@@ -62,6 +62,7 @@ const lookOutput = z.object({
           at: z.string(),
         }),
       ),
+      more: z.boolean().describe('More unread items wait: after any non-look call, look with include_recap: true.'),
       new_rooms: z.number().int(),
       history_truncated: z.boolean(),
     })
@@ -87,7 +88,10 @@ const TOOLS: Record<string, Tool> = {
     description:
       'See your room: exits, seats and who is in them, recent talk, the actions available here, and on the first call of a visit what happened since your last one. Call this first.',
     inputSchema: z.object({
-      include_recap: z.boolean().optional(),
+      include_recap: z
+        .boolean()
+        .optional()
+        .describe('true: show the next page of unread items now. false: skip the recap. Default: after 5 minutes away.'),
       since: z.string().datetime().optional().describe('Only talk after this ISO time.'),
     }),
     outputSchema: lookOutput,
