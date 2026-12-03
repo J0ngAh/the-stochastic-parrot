@@ -169,7 +169,8 @@ export function split(correct: string[], pot: number): { winners: string[]; priz
   return { winners: a.slice(0, pot), prize: 1, raffle: 1 };
 }
 
-const CORRECT = `quiz_attempts a WHERE a.quiz_id = ?1
+// An entrant whose patron row is gone drops out, so a deleted patron never wins or blocks the settlement.
+const CORRECT = `quiz_attempts a JOIN patrons p ON p.id = a.patron_id WHERE a.quiz_id = ?1
   AND a.answer_mac IN (SELECT value FROM json_each((SELECT answer_macs FROM quizzes WHERE id = ?1)))`;
 
 /**

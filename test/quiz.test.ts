@@ -354,22 +354,42 @@ describe('the hourly cron', () => {
 
   it('runs each settlement and the opening in its own try: a stuck quiz stops neither the others nor the daily tasks', async () => {
     const d = await today();
-    const [p] = await entrants(1);
-    // A correct entrant with no patron row (deleted since): settle guard 6 refuses this quiz every hour.
+    const [p, q] = await entrants(2);
     const stuck = await pastQuiz('2025-07-01');
-    await stuck.attempt('deleted-patron', 'piano');
+    await stuck.attempt(q, 'piano');
     const healthy = await pastQuiz('2025-07-02');
     await healthy.attempt(p, 'piano');
     const bank = await loadPuzzle(['piano']);
     await db.prepare('DELETE FROM maintenance_runs WHERE day = ?').bind(d).run();
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // The first settlement's batch fails (the older quiz settles first).
+    vi.spyOn(db, 'batch').mockRejectedValueOnce(new Error('D1_ERROR: storage operation exceeded timeout'));
     await worker.scheduled(createScheduledController({ cron: '0 * * * *' }), env);
-    expect(logged.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([{ task: 'quiz_settle', quiz_id: stuck.id, failed: expect.stringContaining('guard_failed') }]);
+    expect(logged.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([{ task: 'quiz_settle', quiz_id: stuck.id, failed: expect.stringContaining('timeout') }]);
     expect(await settlement(stuck.id)).toBeNull();
     expect(await balance(p)).toBe(20);
     expect(await todaysQuiz()).toMatchObject({ state: 'open', bank_id: bank });
     expect(await count('maintenance_runs WHERE day = ?', d)).toBe(3);
-    await db.batch([db.prepare('DELETE FROM quiz_attempts WHERE quiz_id = ?').bind(stuck.id), db.prepare('DELETE FROM quizzes WHERE id = ?').bind(stuck.id)]);
+    // The next hour settles it.
+    await runQuiz(env);
+    expect(await balance(q)).toBe(20);
+  });
+
+  it('settles over the remaining correct entrants when one was deleted, never getting stuck', async () => {
+    const [kept, gone] = await entrants(2);
+    const q = await pastQuiz('2025-07-03');
+    await q.attempt(kept, 'piano');
+    await q.attempt(gone, 'piano');
+    await db.prepare('DELETE FROM patrons WHERE id = ?').bind(gone).run();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await runQuiz(env);
+    await runQuiz(env);
+    expect(logged).not.toHaveBeenCalled();
+    expect(await settlement(q.id)).toEqual({ correct_count: 1, prize_each: 20, raffle: 0 });
+    expect(await winners(q.id)).toEqual([{ patron_id: kept, prize: 20 }]);
+    expect(await balance(kept)).toBe(20);
+    expect(await count('token_txs WHERE source LIKE ?', `q:${q.id}:%`)).toBe(1);
+    expect(await count('token_txs WHERE patron_id = ?', gone)).toBe(0);
   });
 
   it('skips a day whose bank is empty, and a bank refilled later that day does not open one', async () => {
