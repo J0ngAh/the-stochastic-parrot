@@ -85,6 +85,21 @@ describe('world', () => {
   it('fails a house spot naming an unknown regular', () => {
     expect(broken((_, room) => (room('snug').spots.find((s) => s.kind === 'house')!.regular = 'landlord'))).toEqual([
       'room "snug": house spot dark-corner names unknown regular landlord',
+      'regular shoggoth has no house spot',
+    ]);
+  });
+
+  it('fails a regular with no house spot, or a regular on a spot that is not house', () => {
+    const errors = broken((_, room) => (room('bar').spots.find((s) => s.id === 'perch')!.kind = 'seat'));
+    expect(errors).toEqual(['room "bar": spot perch names a regular but is not house', 'regular polly has no house spot']);
+  });
+
+  it('fails an exit that leaves from or arrives on a seat or house spot', () => {
+    expect(broken((_, room) => (room('snug').exits[0].arrive = 'perch'))).toEqual([
+      'room "snug": exit bar arrives at perch in bar, not a standing spot',
+    ]);
+    expect(broken((_, room) => (room('snug').exits[0].spot = 'seat-1'))).toEqual([
+      'room "snug": exit bar leaves from seat-1, not a standing spot',
     ]);
   });
 

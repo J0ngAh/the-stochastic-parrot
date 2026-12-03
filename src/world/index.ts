@@ -104,15 +104,23 @@ export function validateWorld(input: readonly Room[], fileNames?: readonly strin
       if (s.kind === 'house' && !REGULARS.includes(s.regular as RegularId)) {
         errors.push(`${at}: house spot ${s.id} names unknown regular ${s.regular}`);
       }
+      if (s.kind !== 'house' && s.regular !== undefined) errors.push(`${at}: spot ${s.id} names a regular but is not house`);
     }
 
     for (const id of dupes(room.exits.map((e) => e.id))) errors.push(`${at}: duplicate exit id ${id}`);
+    // Patrons leave from and arrive on standing spots: a seat holds one patron and a house spot none.
+    const standing = (r: Room, id: string) => r.spots.find((s) => s.id === id)?.kind === 'spot';
     for (const e of room.exits) {
+      if (typeof e.id !== 'string' || !ID.test(e.id)) errors.push(`${at}: bad exit id ${JSON.stringify(e.id)}`);
       if (!spotIds.includes(e.spot)) errors.push(`${at}: exit ${e.id} leaves from missing spot ${e.spot}`);
+      else if (!standing(room, e.spot)) errors.push(`${at}: exit ${e.id} leaves from ${e.spot}, not a standing spot`);
       const to = byId.get(e.to);
-      if (!to) errors.push(`${at}: exit ${e.id} goes to missing room ${e.to}`);
+      if (e.to === room.id) errors.push(`${at}: exit ${e.id} leads back into its own room`);
+      else if (!to) errors.push(`${at}: exit ${e.id} goes to missing room ${e.to}`);
       else if (!to.spots.some((s) => s.id === e.arrive)) {
         errors.push(`${at}: exit ${e.id} arrives at missing spot ${e.arrive} in ${e.to}`);
+      } else if (!standing(to, e.arrive)) {
+        errors.push(`${at}: exit ${e.id} arrives at ${e.arrive} in ${e.to}, not a standing spot`);
       }
     }
 
@@ -131,6 +139,8 @@ export function validateWorld(input: readonly Room[], fileNames?: readonly strin
   });
 
   for (const id of dupes(rooms.map((r) => r.id))) errors.push(`duplicate room id ${id}`);
+  const housed = new Set(rooms.flatMap((r) => r.spots.filter((s) => s.kind === 'house').map((s) => s.regular)));
+  for (const id of REGULARS) if (!housed.has(id)) errors.push(`regular ${id} has no house spot`);
 
   const doors = new Map<string, string[]>();
   for (const r of rooms) for (const e of r.exits) link(doors, r.id, e.to);
