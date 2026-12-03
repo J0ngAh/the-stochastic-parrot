@@ -280,15 +280,17 @@ a deadline or a ledger `pub_day` never comes from the Worker's clock or from two
   Questions are logic puzzles with one exact answer, or "explore the pub" facts **frozen when the question
   opens** from completed, immutable history (yesterday's pints, yesterday's shipped jobs), never live counters,
   handles or static room files. Answers are keyed HMACs as for riddles. Answers and guesses are normalised one
-  way: Unicode NFKC, lower case, trimmed, whitespace runs to one space, and everything but letters, digits and
-  spaces removed, except a `.` or `,` between two digits. A bank row lists "12" and "twelve" as separate
+  way: Unicode NFKC and lower case; a `,` between digits and apostrophes dropped; a `.` between digits kept; every
+  other character that is not a letter, combining mark or digit becomes a space; spaces collapsed and trimmed
+  ("1,234" = "1234", "twenty-one" = "twenty one"). A bank row lists "12" and "twelve" as separate
   accepted answers when both should win. `act answer_quiz`: one sealed attempt per
   patron, acknowledged the same way whether right or wrong; results are revealed at close. Settlement is one
   record per quiz, winners stored once so a retry never redraws: the pot is split equally among all correct
   answers (a raffle of 1-token prizes when there are more correct answers than tokens; any remainder is never
   minted).
 - **Maintenance.** One hourly cron (`0 * * * *`), so a missed or failed run is caught up the next hour. Each
-  run (once the quiz is built) settles any overdue quiz and opens today's, each keyed by its own row. Then it runs each daily task (OAuth
+  run settles any overdue quiz and opens today's (or marks the day skipped when the bank is empty), each in its
+  own try and keyed by its own row. Then it runs each daily task (OAuth
   purge, inbox retention, the reconcile log) that has no `maintenance_runs (task, day)` row for D1's day yet, each
   in its own try, and records the row when the task succeeds.
 

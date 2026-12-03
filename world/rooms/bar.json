@@ -85,5 +85,5 @@
     ["bar-end", "taps"],
     ["taps", "perch"]
   ],
-  "mechanics": []
+  "mechanics": ["quiz"]
 }

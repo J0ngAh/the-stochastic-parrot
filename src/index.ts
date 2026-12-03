@@ -1,7 +1,7 @@
 import { handleAdmin } from './admin';
 import { bearerKey, forbidden, gate, TINY, unauthorized, underDailyCap } from './auth';
 import { join, type Outcome, recover, rotate } from './identity';
-import { runDaily } from './maintenance';
+import { runDaily, runQuiz } from './maintenance';
 import { guestMcp, servePatron } from './mcp';
 import { isOAuthPath, oauthProvider } from './oauth';
 import { readWorld } from './snapshot';
@@ -135,6 +135,7 @@ export default {
     return new Response('Not found\n', { status: 404 });
   },
   async scheduled(_controller, env): Promise<void> {
+    await runQuiz(env);
     await runDaily(env);
   },
 } satisfies ExportedHandler<Env>;

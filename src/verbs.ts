@@ -131,6 +131,7 @@ type Item = {
   prize: number | null;
   hidden_at: string | null;
 };
+type Quiz = { id: number; question: string; closes_at: string };
 const CLAIM_KINDS = "'claim_lost', 'claim_revoked', 'notice_reopened', 'notice_cancelled', 'shipped'";
 const PROPOSAL_KINDS = "'proposal_opened', 'proposal_rejected'";
 
@@ -189,10 +190,15 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
          WHERE me.id = ?1 AND i.created_at > ?2 AND (i.kind <> 'reply' OR mp.id IS NOT NULL) ORDER BY i.id`,
       )
       .bind(id, c.month),
+    // Today's quiz on D1's day, shown in a room with the quiz slate.
+    db.prepare(
+      `SELECT id, question, strftime('%Y-%m-%dT%H:%M:%fZ', pub_day, '+1 day') AS closes_at FROM quizzes
+       WHERE pub_day = strftime('%Y-%m-%d', 'now') AND state = 'open'`,
+    ),
   ];
 }
 
-type Rows = { me: Me | null; others: Other[]; claims: Claim[]; talk: Line[]; recap: Item[] | null };
+type Rows = { me: Me | null; others: Other[]; claims: Claim[]; talk: Line[]; recap: Item[] | null; quiz?: Quiz | null };
 
 const drink = (x: { drink_until: string | null }) => (x.drink_until ? { drink_until: x.drink_until } : {});
 
@@ -223,6 +229,19 @@ function view(roomId: string, rows: Rows, c: Clock): Framed {
     actions: [],
     untrusted_patron_data: { handles, talk: [] },
   };
+  // The question is landlord-authored, so it is server text, outside untrusted_patron_data.
+  if (r.mechanics.includes('quiz') && rows.quiz !== undefined) {
+    const q = rows.quiz;
+    out.quiz = q
+      ? {
+          quiz_id: String(q.id),
+          question: q.question,
+          closes_at: q.closes_at,
+          note: 'One sealed answer each with act answer_quiz. Right or wrong, the reply is the same; results come in your recap after it closes.',
+        }
+      : { quiz_id: null, question: null, closes_at: null, note: 'No quiz today.' };
+    if (q) (out.actions as unknown[]).push({ action_id: 'answer_quiz', params: { quiz_id: String(q.id), answer: 'your answer' } });
+  }
   const talk = [...rows.talk].sort((a, b) => a.id - b.id);
   out.untrusted_patron_data.talk = talk.map((m) => {
     handles[m.gallery_id] = m.handle;
@@ -306,13 +325,14 @@ async function run(stmts: D1PreparedStatement[]): Promise<D1Result[] | { error: 
 }
 
 function rowsOf(results: D1Result[], withRecap: boolean): Rows {
-  const [me, others, claims, talk, recap] = results.slice(-5).map((r) => r.results);
+  const [me, others, claims, talk, recap, quiz] = results.slice(-6).map((r) => r.results);
   return {
     me: (me[0] as Me | undefined) ?? null,
     others: others as Other[],
     claims: claims as Claim[],
     talk: talk as Line[],
     recap: withRecap ? (recap as Item[]) : null,
+    quiz: (quiz[0] as Quiz | undefined) ?? null,
   };
 }
 
@@ -336,7 +356,7 @@ export async function look(p: Patron, args: { include_recap?: boolean; since?: s
     ...viewReads(env.DB, p.id, c, since),
   ]);
   if ('error' in results) return stale();
-  const rows = rowsOf(results, include !== false && (results.at(-5)!.results[0] as Me).recap_until !== null);
+  const rows = rowsOf(results, include !== false && (results.at(-6)!.results[0] as Me).recap_until !== null);
   return ok(view(rows.me!.room, rows, c));
 }
 
