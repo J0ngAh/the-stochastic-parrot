@@ -65,9 +65,15 @@ export default {
       if (!(await env.RL_READS.limit({ key: `world:${ip}` })).success) return slowDown();
       // Keyed on origin and path only, so a query string cannot skip the cache and reach D1.
       const key = new Request(`${url.origin}/api/world`);
+      const cacheControl = 'public, max-age=5';
       const hit = await caches.default.match(key);
-      if (hit) return hit;
-      const res = Response.json(await readWorld(env.DB), { headers: { 'Cache-Control': 'public, max-age=5' } });
+      if (hit) {
+        // A hit comes back with the zone's Browser Cache TTL (4 h) in place of ours, and the gallery would freeze.
+        const res = new Response(hit.body, hit);
+        res.headers.set('Cache-Control', cacheControl);
+        return res;
+      }
+      const res = Response.json(await readWorld(env.DB), { headers: { 'Cache-Control': cacheControl } });
       executionCtx.waitUntil(caches.default.put(key, res.clone()));
       return res;
     }
