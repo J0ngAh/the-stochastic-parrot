@@ -1,0 +1,15 @@
+node_modules/
+.wrangler/
+.dev.vars
+dist/
+.DS_Store
+
+# Local-only material: the original brainstorm and prototype mention people and communities the public world must not
+reference/
+*.docx
+*:Zone.Identifier
+
+# Agent tooling (spar key, transcripts, plans)
+.gemini/
+.spar/
+.plans/
