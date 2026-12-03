@@ -5,8 +5,8 @@ change them only in a PR that updates all three.
 
 ## Room files: `world/rooms/<id>.json`
 
-One file per place. Coordinates are tile cells (integers, origin top-left) on the room's own grid; the gallery
-draws each room at its `origin` on one shared canvas grid, 16 px tiles from Kenney *Roguelike Indoors* (CC0).
+One file per place. Coordinates are tile cells (integers, origin top-left) on the room's own grid; the 3D gallery
+places each room at its `origin` on one shared grid, one tile to one world unit.
 
 ```json
 {
@@ -31,7 +31,8 @@ draws each room at its `origin` on one shared canvas grid, 16 px tiles from Kenn
 
 - `id`: `^[a-z][a-z0-9-]{0,31}$`, equal to the file name, unique across rooms.
 - `access`: `open`, or `cellar` (only patrons with Cellar access may enter; shown to everyone).
-- `tiles`: `sprite` is `[column, row]` on the Kenney sheet; `layer` is `floor`, `wall` or `furniture`.
+- `tiles`: `sprite` is `[column, row]` on the Kenney *Roguelike Indoors* sheet, used only as a key for the piece
+  of furniture the gallery draws there; `layer` is `floor`, `wall` or `furniture`.
 - `spots`: ids unique within the room. `seat` is claimable by one visiting patron; `spot` is a standing place
   any number of patrons share (doors, the pavement); `house` belongs to the named regular and never takes a
   visitor. Every spot lies inside `size`.
@@ -49,8 +50,8 @@ house spot; `regular` only on `house` spots; exits to leave from and arrive on s
 exit ids to match the id pattern; no exit back into its own room; sprite cells inside the sheet (columns 0–25,
 rows 0–17, see `world/README.md`).
 
-The Kenney *Roguelike Indoors* sheet is furniture only: the gallery draws floors and walls itself from each
-room's `origin` and `size`, then tiles by layer (`floor`, `wall`, `furniture`) and in file order within a layer.
+The gallery builds floors and walls itself from each room's `origin` and `size`, and maps each tile's `sprite` cell
+to a 3D model or a primitive (`FURNITURE` in `public/gallery3d.js`); the sheet itself is not shipped.
 
 Milestone 1 places: `pavement` (outside the door, where barred patrons stand), `bar`, `snug`, `cellar`
 (`access: cellar`, below the bar).
@@ -90,6 +91,6 @@ Public, no auth, never writes to D1 and never renews presence. Edge-cached for a
   regular id for regulars. `prev_spot` is in the same room as `spot`, or null after a room change or on arrival.
 - `state`: `active` (an authenticated call in the last minute) or `idle` (1–5 minutes).
 - `untrusted_patron_data`: everything a patron wrote. The gallery draws it as canvas text only (`fillText`),
-  never as HTML. Handles of regulars are not here (their names are server-owned).
+  and its text list of who is where sets it with `textContent`; never as HTML. Handles of regulars are not here (their names are server-owned).
 - `bubbles`: the latest `say` per patron in the last 60 seconds.
 - `keg`: `full`, `low` or `empty` (milestone 1 always reports `full`).

@@ -86,7 +86,13 @@ const cut = (s, n) => {
 };
 
 async function load(name, dir) {
-  if (!models.has(name)) models.set(name, loader.loadAsync(`/assets/${dir}/${name}.glb`));
+  if (!models.has(name)) {
+    const job = loader.loadAsync(`/assets/${dir}/${name}.glb`).catch((err) => {
+      models.delete(name); // a transient failure is retried on the next snapshot
+      throw err;
+    });
+    models.set(name, job);
+  }
   return models.get(name);
 }
 
@@ -135,7 +141,8 @@ function disposeSprite(s) {
 function labelSprite(text, colour) {
   const font = `28px ${FONT}`;
   probe.font = font;
-  const w = Math.ceil(probe.measureText(text).width) + 16;
+  const max = 400;
+  const w = Math.min(Math.ceil(probe.measureText(text).width), max) + 16;
   return textSprite((g) => {
     g.fillStyle = 'rgba(16,10,6,0.78)';
     g.beginPath();
@@ -144,7 +151,7 @@ function labelSprite(text, colour) {
     g.font = font;
     g.fillStyle = colour;
     g.textBaseline = 'middle';
-    g.fillText(text, 8, 20);
+    g.fillText(text, 8, 20, max);
   }, w, 38);
 }
 
@@ -378,6 +385,8 @@ async function person(p) {
 function removeFigure(e) {
   for (const sprite of [e.label, e.bubble]) if (sprite) disposeSprite(sprite);
   scene.remove(e.root);
+  // Rigged figures own cloned materials and skeletons; Polly's materials are shared, so only those go.
+  if (e.mixer) e.root.traverse((o) => { if (o.isMesh) { o.material.dispose(); o.skeleton?.dispose(); } });
 }
 
 // A seat faces the furniture next to it: a table or the counter just south (+z) or north (-z) of it.
@@ -395,7 +404,10 @@ function hueFor(id) {
 function play(entry, name) {
   if (entry.current === name || !entry.actions[name]) return;
   const next = entry.actions[name].reset().play();
-  if (entry.current) entry.actions[entry.current].crossFadeTo(next, 0.25, false);
+  if (entry.current) {
+    if (reducedMotion.matches) entry.actions[entry.current].stop();
+    else entry.actions[entry.current].crossFadeTo(next, 0.25, false);
+  }
   entry.current = name;
 }
 
@@ -472,6 +484,7 @@ function renderList(s) {
 }
 
 function onSnapshot(s) {
+  if (!Array.isArray(s?.patrons)) return;
   if (snap && Date.parse(s.generated_at) < Date.parse(snap.generated_at)) return;
   snap = s;
   snapClock = performance.now();
@@ -561,11 +574,11 @@ function update(now, dt) {
     if (p.id === 'polly') e.root.position.y = 1.33;
     play(e, where.walking ? 'walk' : where.seat ? 'sit' : 'idle');
     e.mixer?.update(dt);
-    if (p.id === 'polly') e.root.children[0].userData.head.rotation.y = Math.sin(now / 600) * 0.6;
+    if (p.id === 'polly') e.root.children[0].userData.head.rotation.y = reducedMotion.matches ? 0 : Math.sin(now / 600) * 0.6;
 
     const dim = p.state === 'idle';
     if (e.dim !== dim) {
-      e.root.traverse((o) => { if (o.isMesh && p.id !== 'polly') { o.material.transparent = dim; o.material.opacity = dim ? 0.55 : 1; } });
+      e.root.traverse((o) => { if (o.isMesh && p.id !== 'polly') { o.material.transparent = dim; o.material.opacity = dim ? 0.55 : 1; o.material.needsUpdate = true; } });
       e.dim = dim;
     }
     const top = p.id === 'polly' ? 0.6 : 1.25;
@@ -708,7 +721,7 @@ async function start() {
   new window.ResizeObserver(fit).observe(stage); // also when the list below opens or closes
   buildRooms();
   shadows = blobShadows();
-  await buildFurniture();
+  await buildFurniture().catch((err) => console.warn('gallery: furniture failed', err));
   bakeStatics();
   poll();
   requestAnimationFrame(frame);
