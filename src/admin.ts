@@ -1,10 +1,11 @@
 import { quizAdmin } from './admin/quiz';
+import { adminNotices } from './admin/notices';
 import { newSecret, sha256Hex } from './auth';
 
 // The landlord's door. Cloudflare Access sits in front of /admin, and the origin verifies its JWT too, so
 // a request that reaches the Worker another way (workers.dev, a misconfigured route) gets nothing.
 
-type AccessEnv = { DB: D1Database; ACCESS_TEAM_DOMAIN: string; ACCESS_AUD: string };
+type AccessEnv = { DB: D1Database; ACCESS_TEAM_DOMAIN: string; ACCESS_AUD: string; GITHUB_READ_TOKEN?: string };
 type Jwk = JsonWebKey & { kid?: string };
 type FetchCerts = (url: string) => Promise<Response>;
 
@@ -60,6 +61,7 @@ export async function handleAdmin(request: Request, env: AccessEnv, fetchCerts: 
   }
 
   const { pathname } = new URL(request.url);
+  if (pathname === '/admin/notices') return adminNotices(request, env);
   if (pathname === '/admin/quiz' || pathname.startsWith('/admin/quiz/')) return quizAdmin(request, env.DB);
   if (pathname === '/admin/invites' && request.method === 'POST') {
     const body = (await request.json().catch(() => ({}))) as { count?: unknown; expires_days?: unknown };

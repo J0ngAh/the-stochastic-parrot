@@ -6,6 +6,8 @@ import type { Patron } from '../auth';
 // module, so tools.ts dispatches without knowing them; an id nobody registered is refused `not_open`.
 
 export type Handler<P extends z.ZodObject = z.ZodObject> = {
+  /** A plain read (no receipt): limited by RL_READS, not RL_MUTATIONS. */
+  read?: boolean;
   /** The handler's params, validated before it runs. */
   params: P;
   /** `terms` starts the receipt terms: {tool, action_id} or {tool, kind}. */

@@ -6,8 +6,8 @@ export default defineConfig(async () => ({
     cloudflareTest({
       wrangler: { configPath: './wrangler.jsonc' },
       miniflare: {
-        // QUIZ_KEY: a dummy for tests; production's is a Worker secret.
-        bindings: { TEST_MIGRATIONS: await readD1Migrations('migrations'), QUIZ_KEY: 'test-quiz-key-v1' },
+        // Dummies for tests: GITHUB_READ_TOKEN (the GitHub fetch is stubbed) and QUIZ_KEY; production's are Worker secrets.
+        bindings: { TEST_MIGRATIONS: await readD1Migrations('migrations'), GITHUB_READ_TOKEN: 'test-github-token', QUIZ_KEY: 'test-quiz-key-v1' },
         // Tests only: a database that migration tests build from an older schema.
         d1Databases: { SCRATCH_DB: 'scratch' },
       },

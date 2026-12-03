@@ -67,7 +67,7 @@ describe('/admin', () => {
     ['a same-site but other-origin post', { 'Sec-Fetch-Site': 'same-site' }],
     ['a foreign Origin without fetch metadata', { Origin: 'https://evil.test' }],
   ])('refuses %s, even with a valid Access JWT', async (_, extra) => {
-    for (const path of ['/admin/invites', '/admin/quiz/bank']) {
+    for (const path of ['/admin/invites', '/admin/quiz/bank', '/admin/notices']) {
       const res = await handleAdmin(
         new Request(`https://pub.test${path}`, {
           method: 'POST',
@@ -116,6 +116,15 @@ describe('/admin', () => {
     expect((await mint(await jwt({}, 'k2'))).status).toBe(403);
     const [h, , s] = (await jwt({})).split('.');
     expect((await mint(`${h}.${enc({ iss: `https://${TEAM}`, aud: AUD, exp: Date.now() / 1000 + 600, sub: 'x' })}.${s}`)).status).toBe(403);
+  });
+
+  it('routes /admin/notices behind the same check', async () => {
+    const list = (token: string | null) =>
+      handleAdmin(new Request('https://pub.test/admin/notices', { headers: token ? { 'Cf-Access-Jwt-Assertion': token } : {} }), adminEnv, certs);
+    expect((await list(null)).status).toBe(403);
+    const res = await list(await jwt({}));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ notices: expect.any(Array), untrusted_patron_data: { notices: expect.any(Object) } });
   });
 
   it('validates count and expiry', async () => {

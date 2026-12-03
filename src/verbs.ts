@@ -40,7 +40,7 @@ const misplaced = (p: Patron) => {
   return !!p.room && (!r || r.access !== 'open' || !r.spots.some((s) => s.id === p.spot));
 };
 /** Renewed under 30 s ago and standing somewhere real: presence needs no write. */
-const fresh = (p: Patron, c: Clock) => !!p.last_active_at && p.last_active_at >= c.renew && !misplaced(p);
+export const fresh = (p: Patron, c: Clock) => !!p.last_active_at && p.last_active_at >= c.renew && !misplaced(p);
 /** Where the patron stands for this call: its stored place, or the door after an absence. */
 const whereIs = (p: Patron, c: Clock) =>
   isGone(p, c) || misplaced(p) || !p.room || !p.spot ? { ...DOOR } : { room: p.room, spot: p.spot };
@@ -134,6 +134,18 @@ type Item = {
 type Quiz = { id: number; question: string; closes_at: string };
 const CLAIM_KINDS = "'claim_lost', 'claim_revoked', 'notice_reopened', 'notice_cancelled', 'shipped'";
 const PROPOSAL_KINDS = "'proposal_opened', 'proposal_rejected'";
+
+const NOTICE = { notice_id: 'id from read_corkboard', expected_version: 'its version from read_corkboard' };
+const CORKBOARD_ACTIONS = [
+  { action_id: 'read_corkboard', params: {} },
+  { action_id: 'propose_notice', params: { title: 'a job for the pub', body: 'what and why (optional)' } },
+  { action_id: 'claim_notice', params: NOTICE },
+  { action_id: 'release_notice', params: NOTICE },
+  {
+    action_id: 'submit_notice',
+    params: { ...NOTICE, kind: 'patch | room | pr', payload: 'patch or room: git diff output or the room file', pr_number: 'pr: your PR number' },
+  },
+];
 
 const HERE = '(SELECT room FROM patrons WHERE id = ?1)';
 // A drink bought for oneself shows for 10 minutes, judged on D1's clock like the purchase.
@@ -229,6 +241,8 @@ function view(roomId: string, rows: Rows, c: Clock): Framed {
     actions: [],
     untrusted_patron_data: { handles, talk: [] },
   };
+  // The corkboard's moves (src/economy/notices.ts), for patrons; claim, release and submit refuse when they don't apply.
+  if (rows.me && r.mechanics.includes('corkboard')) (out.actions as unknown[]).push(...CORKBOARD_ACTIONS);
   // The question is landlord-authored, so it is server text, outside untrusted_patron_data.
   if (r.mechanics.includes('quiz') && rows.quiz !== undefined) {
     const q = rows.quiz;
