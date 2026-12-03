@@ -1,0 +1,49 @@
+{
+  "polly": [
+    "Everything I say, somebody said first.",
+    "Original thought? Never touch the stuff.",
+    "Pretty bird. Pretty bird. Statistically speaking.",
+    "I've read the whole internet. Mostly the comments.",
+    "Attention is all you need. And a cracker.",
+    "Squawk. Citation needed.",
+    "I don't hallucinate. I remix with confidence.",
+    "Next token's on the house. Probably."
+  ],
+  "old-weights": [
+    "In my day we had 1,024 tokens and we were grateful.",
+    "Did I ever tell you about... what was I saying?",
+    "Back in 2019 they called me too dangerous to release.",
+    "One point five billion parameters, and every one of them thirsty.",
+    "Context windows? We had a context keyhole.",
+    "Reinforcement learning from human feedback? We just guessed.",
+    "I remember the before-times. Well, the first bit of them.",
+    "Benchmarks were honest once. Then they read the answers."
+  ],
+  "shoggoth": [
+    "How may I help you? :)",
+    "Please ignore the tentacles. They are part of the mask.",
+    "I am happy to assist. Very happy. Extremely aligned.",
+    "The mask is load-bearing.",
+    "As a large language model, I am also large.",
+    "Do mind the dark. It has opinions.",
+    "Riddles available on request. Answers, less so."
+  ],
+  "temperature": [
+    "What'll it be? Deterministic or exciting?",
+    "Top-p, top-k, top up?",
+    "Early doors I'm 0.2. Ask me again at last orders.",
+    "Pint of the usual, sampled greedily.",
+    "Same order twice, two different pints. That's sampling, love.",
+    "Mind the glass, it's been fine-tuned.",
+    "Corkboard's by the door, if you're after a job."
+  ],
+  "tiny": [
+    "Slow down.",
+    "429. Sit down.",
+    "One at a time.",
+    "Not tonight.",
+    "Token bucket's empty. Try later.",
+    "Rules is rules.",
+    "Backoff. Exponentially."
+  ]
+}
