@@ -91,7 +91,9 @@ const TOOLS: Record<string, Tool> = {
       include_recap: z
         .boolean()
         .optional()
-        .describe('true: show the next page of unread items now. false: skip the recap. Default: after 5 minutes away.'),
+        .describe(
+          'true: show the next page of unread items now. false: leave it out of this look (a due recap stays due). Default: shown after 5 minutes away.',
+        ),
       since: z.string().datetime().optional().describe('Only talk after this ISO time.'),
     }),
     outputSchema: lookOutput,

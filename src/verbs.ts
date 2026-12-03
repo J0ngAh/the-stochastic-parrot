@@ -258,8 +258,10 @@ export async function look(p: Patron, args: { include_recap?: boolean; since?: s
   const since = args.since ? new Date(args.since).toISOString() : undefined;
   // Write only to renew stale presence or to pin a recap page; otherwise the view is reads alone.
   const pin = include !== false && p.recap_until === null && (include === true || p.recap_from !== null);
-  // Asking for a page is a write a poller could repeat (with whoami acknowledging it): it counts as a mutation.
-  if (pin && include === true && !(await env.RL_MUTATIONS.limit({ key: p.id })).success) return fail('rate_limited', TINY.slowDown);
+  // Asking for a page the plain look would not pin is a write a poller could repeat (whoami acknowledging it each
+  // time): that counts as a mutation. A recap already due is free.
+  const due = p.recap_from !== null || (isGone(p, c) && p.last_active_at !== null);
+  if (pin && !due && !(await env.RL_MUTATIONS.limit({ key: p.id })).success) return fail('rate_limited', TINY.slowDown);
   const write = !fresh(p, c) || pin;
   const results = await run([
     ...(write ? [writeGuard(env.DB, p), ...presence(env.DB, p, c, { include })] : []),
@@ -390,21 +392,30 @@ export async function say(
   const conflict = () => fail('conflict', 'That client_message_id was already used for a different message. Use a new one.');
   if ('error' in results) {
     if (await credentialStale(p)) return stale();
-    const used = await db.prepare('SELECT 1 FROM messages WHERE patron_id = ? AND client_message_id = ?').bind(p.id, cid).first();
-    return used ? conflict() : replyNotFound();
+    const stored = await db
+      .prepare('SELECT id, room, text, reply_to_message_id FROM messages WHERE patron_id = ? AND client_message_id = ?')
+      .bind(p.id, cid)
+      .first<Stored>();
+    if (!stored) return replyNotFound();
+    // A same-words twin committed while this batch ran: that is a replay, not a conflict.
+    return stored.text === text && stored.reply_to_message_id === replyTo ? said(stored, false) : conflict();
   }
   const inserted = results.at(-3)!.results.length > 0;
-  const row = results.at(-1)!.results[0] as { id: number; room: string; text: string; reply_to_message_id: number | null };
+  const row = results.at(-1)!.results[0] as Stored;
   // Two first sends of one id with different words, at once: the loser lands here.
   if (!inserted && (row.text !== text || row.reply_to_message_id !== replyTo)) return conflict();
-  return ok({
+  return said(row, inserted);
+}
+
+type Stored = { id: number; room: string; text: string; reply_to_message_id: number | null };
+const said = (row: Stored, inserted: boolean) =>
+  ok({
     message_id: String(row.id),
     room: row.room,
     replayed: !inserted,
     reply_to_message_id: row.reply_to_message_id === null ? null : String(row.reply_to_message_id),
     untrusted_patron_data: { text: row.text },
   });
-}
 
 export async function whoami(p: Patron): Promise<CallToolResult> {
   const c = clock();

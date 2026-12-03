@@ -322,6 +322,7 @@ describe('since your last visit, when the first call back is not a look', () => 
     await b.call('say', { text: 'Later.', client_message_id: 'b1', reply_to_message_id: m });
     await backdate(a.id, 120);
     await a.call('say', { text: 'Evening.', client_message_id: 'a2' });
+    expect((await a.call('look', { include_recap: false })).structuredContent.recap).toBeUndefined();
     const v = (await a.call('look')).structuredContent;
     expect(v.recap.items).toHaveLength(1);
     expect(v.untrusted_patron_data.recap_text[v.recap.items[0].event_id]).toBe('Later.');
