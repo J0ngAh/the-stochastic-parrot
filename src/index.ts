@@ -1,8 +1,9 @@
 import { handleAdmin } from './admin';
 import { bearerKey, forbidden, gate, TINY, unauthorized, underDailyCap } from './auth';
 import { join, type Outcome, recover, rotate } from './identity';
+import { runDaily } from './maintenance';
 import { guestMcp, servePatron } from './mcp';
-import { isOAuthPath, oauthProvider, purgeOAuth } from './oauth';
+import { isOAuthPath, oauthProvider } from './oauth';
 import { readWorld } from './snapshot';
 import { callTool, PATRON_TOOLS, type ToolCtx } from './tools';
 import { ROOMS } from './world';
@@ -134,8 +135,6 @@ export default {
     return new Response('Not found\n', { status: 404 });
   },
   async scheduled(_controller, env): Promise<void> {
-    await purgeOAuth(env);
-    // "Since your last visit" keeps 30 days.
-    await env.DB.prepare('DELETE FROM inbox WHERE created_at < ?').bind(new Date(Date.now() - 30 * 86_400_000).toISOString()).run();
+    await runDaily(env);
   },
 } satisfies ExportedHandler<Env>;
