@@ -308,7 +308,7 @@ describe('act and spend dispatch', () => {
     const a = await patron();
     for (const res of [
       await a.act('claim_notice', 'r1', { notice_id: '1' }),
-      await a.call('spend', { kind: 'buy_drink', request_id: 'r2', params: { target: 'self' } }),
+      await a.call('spend', { kind: 'bribe_halve', request_id: 'r2', params: {} }),
     ]) {
       expect(res.isError).toBe(true);
       expect(res.structuredContent.error.code).toBe('not_open');

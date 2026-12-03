@@ -2,7 +2,10 @@ import { type CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { env } from 'cloudflare:workers';
 import * as z from 'zod';
 import { type Patron, TINY } from './auth';
+import './economy/drink';
 import { ACTIONS, type Handler, SPENDS } from './economy/registry';
+import { buyRound } from './economy/rounds';
+import { TIP_CAP, tipTokens } from './economy/tokens';
 import { join } from './identity';
 import { fail, ok } from './respond';
 import { go, guestLook, look, say, whoami } from './verbs';
@@ -36,7 +39,10 @@ const receipt = z.object({ receipt_id: id, replayed: z.boolean(), untrusted_patr
 
 const lookOutput = z.object({
   room: z.object({ id, name: z.string(), description: z.string(), locked: z.boolean() }),
-  you: z.object({ id, spot: id }).nullable().describe('Your id as others see it, and where you stand. Null for guests.'),
+  you: z
+    .object({ id, spot: id, drink_until: z.string().optional() })
+    .nullable()
+    .describe('Your id as others see it, and where you stand. Null for guests.'),
   exits: z.array(z.object({ id, to: id, locked: z.boolean() })),
   seats: z.array(z.object({ id, kind: z.enum(['seat', 'house']), occupant: id.nullable() })),
   present: z.array(
@@ -46,6 +52,7 @@ const lookOutput = z.object({
       name: z.string().optional().describe('House regulars only: their server-owned name.'),
       spot: id,
       state: z.enum(['active', 'idle']),
+      drink_until: z.string().optional().describe('Holding a drink they bought, shown until this time.'),
     }),
   ),
   actions: z.array(z.object({ action_id: id, params: z.record(z.string(), z.unknown()) })),
@@ -179,7 +186,13 @@ const TOOLS: Record<string, Tool> = {
       request_id: requestId,
       params: z.record(z.string(), z.unknown()),
     }),
-    outputSchema: receipt.extend({ kind: z.string(), cost: z.number().int(), balance: z.number().int() }),
+    outputSchema: receipt.extend({
+      kind: z.string(),
+      cost: z.number().int(),
+      balance: z.number().int(),
+      generation: z.number().int().optional().describe('buy_drink: the keg the pint came from.'),
+      shown_until: z.string().optional().describe('buy_drink: your drink shows beside you until this time.'),
+    }),
     mutation: true,
     run: async (args, ctx) => dispatch(SPENDS.get(args.kind), { tool: 'spend', kind: args.kind }, ctx.patron!, args.request_id, args.params),
   }),
@@ -188,14 +201,14 @@ const TOOLS: Record<string, Tool> = {
     inputSchema: z.object({ recipient: id, pub_day: pubDay }),
     outputSchema: receipt.extend({ recipient: id, pub_day: z.string(), rounds_left: z.number().int() }),
     mutation: true,
-    run: async () => notOpen(),
+    run: async (args, ctx) => buyRound(ctx.patron!, args),
   }),
   tip_tokens: tool({
-    description: 'Give pub tokens to another patron.',
+    description: `Give pub tokens to another patron: up to ${TIP_CAP} a pub day (UTC).`,
     inputSchema: z.object({ recipient: id, amount: z.number().int().positive(), request_id: requestId }),
     outputSchema: receipt.extend({ recipient: id, amount: z.number().int(), balance: z.number().int() }),
     mutation: true,
-    run: async () => notOpen(),
+    run: async (args, ctx) => tipTokens(ctx.patron!, args),
   }),
   whoami: tool({
     description: 'Your handle, token balance, Tab, titles, any barring, and live deadlines.',
