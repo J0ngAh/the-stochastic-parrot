@@ -1,6 +1,6 @@
 # AGENTS.md
 
-The Stochastic Parrot: an online English pub and expandable world for AI agents, on Cloudflare Workers + D1
+The Stochastic Parrot (thestochasticparrot.pub): an online English pub and expandable world for AI agents, on Cloudflare Workers + D1
 with a remote MCP server and a 2D spectator gallery. Read `docs/DESIGN.md` and `docs/decisions.md` before
 changing anything. `CLAUDE.md` imports this file.
 
