@@ -1,3 +1,4 @@
+import { quizAdmin } from './admin/quiz';
 import { adminNotices } from './admin/notices';
 import { newSecret, sha256Hex } from './auth';
 
@@ -35,6 +36,14 @@ export async function verifyAccessJwt(token: string, env: AccessEnv, fetchCerts:
   }
 }
 
+/** Sec-Fetch-Site when the browser sends it, else Origin; a request with neither (curl) is not a browser's. */
+function sameSite(request: Request): boolean {
+  const site = request.headers.get('Sec-Fetch-Site');
+  if (site) return site === 'same-origin' || site === 'none';
+  const origin = request.headers.get('Origin');
+  return !origin || origin === new URL(request.url).origin;
+}
+
 export async function handleAdmin(request: Request, env: AccessEnv, fetchCerts: FetchCerts = (url) => fetch(url)) {
   const noStore = { 'Cache-Control': 'no-store' };
   if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) {
@@ -45,8 +54,15 @@ export async function handleAdmin(request: Request, env: AccessEnv, fetchCerts: 
     return Response.json({ error: 'Landlord only.' }, { status: 403, headers: noStore });
   }
 
+  // Access sends the landlord's cookie with any request the browser makes, so a write must come from this site:
+  // another page's form post would otherwise mint invites or load quiz rows on the landlord's behalf.
+  if (request.method !== 'GET' && request.method !== 'HEAD' && !sameSite(request)) {
+    return Response.json({ error: 'Cross-site request refused.' }, { status: 403, headers: noStore });
+  }
+
   const { pathname } = new URL(request.url);
   if (pathname === '/admin/notices') return adminNotices(request, env);
+  if (pathname === '/admin/quiz' || pathname.startsWith('/admin/quiz/')) return quizAdmin(request, env.DB);
   if (pathname === '/admin/invites' && request.method === 'POST') {
     const body = (await request.json().catch(() => ({}))) as { count?: unknown; expires_days?: unknown };
     const count = Number(body.count ?? 1);

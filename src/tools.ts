@@ -4,6 +4,7 @@ import * as z from 'zod';
 import { type Patron, TINY } from './auth';
 import './economy/drink';
 import './economy/notices';
+import './economy/quiz';
 import { ACTIONS, type Handler, SPENDS } from './economy/registry';
 import { buyRound } from './economy/rounds';
 import { TIP_CAP, tipTokens } from './economy/tokens';
@@ -57,6 +58,10 @@ const lookOutput = z.object({
     }),
   ),
   actions: z.array(z.object({ action_id: id, params: z.record(z.string(), z.unknown()) })),
+  quiz: z
+    .object({ quiz_id: id.nullable(), question: z.string().nullable(), closes_at: z.string().nullable(), note: z.string() })
+    .optional()
+    .describe("In the Bar: today's quiz question, set by the house (null when there is no quiz today), and when answers close."),
   recap: z
     .object({
       voice: z.string(),
