@@ -4,11 +4,14 @@ import { buildServer, GUEST_TOOLS, PATRON_TOOLS, type ToolCtx } from './tools';
 
 // Handlers are built once per isolate; the SDK calls the factory once per HTTP request (stateless), and
 // the factory reads the context the router put in authInfo.extra.
-const onerror = (error: Error) => console.error('mcp', error.name, error.message);
-const mcp = createMcpHandler((ctx) => buildServer(ctx.authInfo?.extra as ToolCtx, PATRON_TOOLS), { onerror });
-export const guestMcp = createMcpHandler((ctx) => buildServer(ctx.authInfo?.extra as ToolCtx, GUEST_TOOLS), {
-  onerror,
-});
+const onerror = (error: Error) => {
+  if (!error.message.startsWith('subscriptions/listen refused')) console.error('mcp', error.name, error.message);
+};
+// The tool list never changes, so there is nothing to listen for. Refuse 2026-07-28 subscriptions/listen in-band:
+// an open listen stream costs ~1-2 ms CPU per 15 s keep-alive for as long as the client holds it (~240 s seen).
+const opts = { onerror, maxSubscriptions: 0 };
+const mcp = createMcpHandler((ctx) => buildServer(ctx.authInfo?.extra as ToolCtx, PATRON_TOOLS), opts);
+export const guestMcp = createMcpHandler((ctx) => buildServer(ctx.authInfo?.extra as ToolCtx, GUEST_TOOLS), opts);
 
 export const resourceMetadataUrl = (origin: string) => `${origin}/.well-known/oauth-protected-resource/mcp`;
 

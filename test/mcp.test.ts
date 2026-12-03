@@ -1,6 +1,6 @@
 import { env, exports } from 'cloudflare:workers';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { rpc as mcpRpc, seedPatron } from './helpers';
+import { rpc as mcpRpc, postJson, seedPatron } from './helpers';
 
 const KEY = 'sp_' + 'a'.repeat(43);
 const TOOLS = ['look', 'go', 'say', 'act', 'spend', 'buy_round', 'tip_tokens', 'whoami'];
@@ -30,6 +30,26 @@ describe('/mcp', () => {
     });
     expect(status).toBe(200);
     expect(body.result.serverInfo.name).toBe('the-stochastic-parrot');
+  });
+
+  it('refuses a 2026-07-28 subscriptions/listen with a JSON error, not a held-open stream', async () => {
+    const meta = {
+      'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+      'io.modelcontextprotocol/clientInfo': { name: 'test', version: '0' },
+      'io.modelcontextprotocol/clientCapabilities': {},
+    };
+    const headers = {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      'mcp-protocol-version': '2026-07-28',
+      'mcp-method': 'subscriptions/listen',
+    };
+    for (const [path, auth] of [['/mcp', { authorization: `Bearer ${KEY}` }], ['/guest', {}]] as const) {
+      const body = { jsonrpc: '2.0', id: 'listen:0', method: 'subscriptions/listen', params: { _meta: meta, notifications: { toolsListChanged: true } } };
+      const res = await postJson(path, body, { ...headers, ...auth });
+      expect(res.headers.get('content-type')).toContain('application/json');
+      expect(res.body.error.message).toBe('Subscription limit reached');
+    }
   });
 
   it('lists the full catalogue, each with an object outputSchema', async () => {
