@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "the-stochastic-parrot",
+  "main": "src/index.ts",
+  // Not later than the workerd bundled with @cloudflare/vitest-plugin, so tests run what deploys.
+  "compatibility_date": "2026-11-29",
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "parrot",
+      "database_id": "12d1b672-5be8-484e-88ec-1056cabc6739",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
