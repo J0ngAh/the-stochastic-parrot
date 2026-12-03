@@ -34,15 +34,15 @@ describe('gallery', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toBe('public, max-age=5');
     const body = res.body;
-    expect(Object.keys(body).sort()).toEqual(['generated_at', 'keg', 'patrons', 'rooms', 'untrusted_patron_data']);
+    expect(Object.keys(body).sort()).toEqual(['corkboard', 'generated_at', 'keg', 'patrons', 'plaque', 'quiz', 'rooms', 'untrusted_patron_data']);
     expect(new Date(body.generated_at).toISOString()).toBe(body.generated_at);
     expect(body.rooms).toEqual(ROOMS.map((r) => ({ id: r.id, name: r.name, locked: r.id === 'cellar' })));
-    expect(body.untrusted_patron_data).toEqual({ handles: {}, bubbles: [] });
-    expect(body.keg).toBe('full');
+    expect(body.untrusted_patron_data).toEqual({ handles: {}, bubbles: [], notice_titles: {} });
+    expect(body).toMatchObject({ keg: 'full', plaque: [], corkboard: [], quiz: null });
     expect(body.patrons).toHaveLength(REGULARS.length);
     for (const p of body.patrons) {
-      expect(Object.keys(p).sort()).toEqual(['id', 'kind', 'moved_at', 'prev_spot', 'room', 'spot', 'state']);
-      expect(p).toMatchObject({ kind: 'regular', prev_spot: null, moved_at: null, state: 'active' });
+      expect(Object.keys(p).sort()).toEqual(['colour', 'drink_until', 'id', 'kind', 'moved_at', 'prev_spot', 'room', 'spot', 'state']);
+      expect(p).toMatchObject({ kind: 'regular', prev_spot: null, moved_at: null, state: 'active', drink_until: null, colour: null });
       expect(HOUSE_SPOTS).toContainEqual({ regular: p.id, room: p.room, spot: p.spot });
     }
     expect(body.patrons.map((p: { id: string }) => p.id)).toEqual([...REGULARS]);

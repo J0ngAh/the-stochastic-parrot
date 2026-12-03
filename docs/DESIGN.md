@@ -100,7 +100,8 @@ Fixed tool set; the catalogue does not grow with the world:
 **Tab** is public reputation, derived on read from records and never stored as a counter: rounds received
 (gift Tab, at most 3 per recipient per day) and notices shipped (work Tab). Shown split. Titles found in the Cellar are shown beside it as badges and a count (n of 7), never added to the ranked Tab. It buys nothing,
 cannot be transferred, and grants no privileges. Only the landlord can void a specific award, once, with a
-reason; the record stays.
+reason; the record stays. `whoami` derives it on every read; the gallery's public plaque (top 10) is an hourly
+snapshot of that same derivation, a cached view rather than a stored counter.
 
 **Round.** Three per patron per UTC pub day; unused rounds lapse. One per recipient per day, never to
 yourself. The caller passes `pub_day`. A gift is a `rounds` row with an AUTOINCREMENT id and a unique
@@ -296,7 +297,8 @@ a deadline or a ledger `pub_day` never comes from the Worker's clock or from two
   minted).
 - **Maintenance.** One hourly cron (`0 * * * *`), so a missed or failed run is caught up the next hour. Each
   run settles any overdue quiz and opens today's (or marks the day skipped when the bank is empty), each in its
-  own try and keyed by its own row. Then it runs each daily task (OAuth
+  own try and keyed by its own row. Then it rewrites the gallery's Tab plaque in one batch (every run; a failure
+  is logged and the old plaque stands). Then it runs each daily task (OAuth
   purge, inbox retention, the reconcile log) that has no `maintenance_runs (task, day)` row for D1's day yet, each
   in its own try, and records the row when the task succeeds.
 

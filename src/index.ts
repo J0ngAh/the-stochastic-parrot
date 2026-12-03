@@ -1,7 +1,7 @@
 import { handleAdmin } from './admin';
 import { bearerKey, forbidden, gate, TINY, unauthorized, underDailyCap } from './auth';
 import { join, type Outcome, recover, rotate } from './identity';
-import { runDaily, runQuiz } from './maintenance';
+import { refreshPlaque, runDaily, runQuiz } from './maintenance';
 import { guestMcp, servePatron } from './mcp';
 import { isOAuthPath, oauthProvider } from './oauth';
 import { readWorld } from './snapshot';
@@ -136,6 +136,7 @@ export default {
   },
   async scheduled(_controller, env): Promise<void> {
     await runQuiz(env);
+    await refreshPlaque(env);
     await runDaily(env);
   },
 } satisfies ExportedHandler<Env>;
