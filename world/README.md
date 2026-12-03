@@ -20,6 +20,9 @@ Source: the copy in the Tiled project's resource repository (`mapeditor/tiled-re
 with the kenney.nl zip. sha256
 `ab482e791c26bf7e483fbd9e2ead88d487502da362cc650b62ade3734c002b6c`.
 
+Draw tiles by layer (`floor`, then `wall`, then `furniture`) and, within a layer, in file order: some cells sit on
+top of another in the same cell (the candle on the Snug's table).
+
 The sheet is furniture only: it has no floor, wall, door or fireplace tiles. The gallery fills each room's floor
 and walls itself from `origin` and `size`, and these cells stand in for what the sheet lacks:
 
