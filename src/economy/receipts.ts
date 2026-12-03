@@ -84,7 +84,8 @@ const readReceipt = (db: D1Database, p: Patron, requestId: string) =>
 const settle = (db: D1Database, p: Patron, found: Stored, terms: string): Promise<Result> =>
   found.terms === terms ? replay(db, p, JSON.parse(found.outcome)) : Promise.resolve(REFUSALS.conflict);
 
-const constraintFailure = (error: unknown) => String(error).includes('SQLITE_CONSTRAINT');
+// A constraint no move expects, or broken SQL: a bug to surface, never a retryable refusal.
+const bug = (error: unknown) => /SQLITE_CONSTRAINT|SQLITE_ERROR/.test(String(error));
 
 /**
  * What a failed keyed batch means. `reread` reads the move's own key again: it returns the replay or conflict
@@ -106,7 +107,7 @@ export async function afterFailure(
   if (text.includes('token_balance')) return REFUSALS.insufficient;
   const mapped = how.constraints?.find(([needle]) => text.includes(needle));
   if (mapped) return mapped[1];
-  if (constraintFailure(error)) throw error; // a constraint no move expects: a bug, not a refusal
+  if (bug(error)) throw error;
   // A lost response or a timeout: the batch may or may not have committed. Only the key can tell.
   try {
     return (await how.reread()) ?? REFUSALS.tryAgain;
