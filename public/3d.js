@@ -12,6 +12,7 @@ const SPEED = DEMO ? 1.2 : 4; // tiles per second
 const FONT = 'ui-monospace, Menlo, Consolas, monospace';
 const PX = 96; // text canvas pixels per world unit (one tile)
 const CHAR_SCALE = 1.7; // Kenney mini characters are ~0.67 units tall
+const SEAT_LIFT = 0.35; // the `sit` clip sits on the ground; raise seated figures onto the stool or chair
 
 const REGULARS = {
   polly: { name: 'Polly' },
@@ -29,9 +30,9 @@ const FURNITURE = {
   '0,17': { m: 'kitchenBar', fit: 1 }, '1,17': { m: 'kitchenBar', fit: 1 }, '2,17': { m: 'kitchenBar', fit: 1 },
   '3,17': { m: 'kitchenBar', fit: 1 }, '4,17': { m: 'kitchenBar', fit: 1 }, '5,17': { m: 'kitchenBar', fit: 1 },
   '6,17': { m: 'kitchenBar', fit: 1 },
-  '16,3': { m: 'stoolBar', fit: 0.6 },
+  '16,3': { m: 'stoolBar', fit: 0.45 },
   '0,7': { m: 'loungeChair', fit: 1, turn: 0 },
-  '0,2': { m: 'chair', fit: 0.6, turn: 0 }, '1,2': { m: 'chair', fit: 0.6, turn: 2 },
+  '0,2': { m: 'chair', fit: 0.5, turn: 0 }, '1,2': { m: 'chair', fit: 0.5, turn: 2 },
   '0,11': { m: 'table', fit: 0.95 },
   '4,4': { m: 'table', fit: 2.6, dx: 1 }, '5,4': null, '6,4': null, // the Snug's long table, three cells
   '4,8': { m: 'benchCushion', fit: 0.9, turn: 2 }, '5,8': { m: 'benchCushion', fit: 0.9, turn: 2 },
@@ -411,8 +412,7 @@ function onSnapshot(s) {
   for (const id of [...walks.keys()]) if (!present.has(id)) walks.delete(id);
   for (const [id, e] of people) {
     if (present.has(id)) continue;
-    if (e.label) disposeSprite(e.label);
-    if (e.bubble) disposeSprite(e.bubble);
+    for (const sprite of [e.label, e.bubble]) if (sprite) { scene.remove(sprite); disposeSprite(sprite); }
     scene.remove(e.root);
     people.delete(id);
   }
@@ -478,6 +478,7 @@ function update(now, dt) {
     if (where.walking) e.root.rotation.y = Math.atan2(where.dir.x, where.dir.z);
     else if (where.seat) e.root.rotation.y = seatFacing(room, findSpot(room, p.spot));
     else e.root.rotation.y = 0;
+    if (where.seat) e.root.position.y = SEAT_LIFT;
     if (p.id === 'polly') e.root.position.y = 1.33;
     play(e, where.walking ? 'walk' : where.seat ? 'sit' : 'idle');
     e.mixer?.update(dt);
