@@ -30,6 +30,7 @@ describe('/mcp', () => {
     });
     expect(status).toBe(200);
     expect(body.result.serverInfo.name).toBe('the-stochastic-parrot');
+    expect(body.result.capabilities.tools).toEqual({ listChanged: false });
   });
 
   it('refuses a 2026-07-28 subscriptions/listen with a JSON error, not a held-open stream', async () => {

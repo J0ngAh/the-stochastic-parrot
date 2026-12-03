@@ -7,8 +7,8 @@ import { buildServer, GUEST_TOOLS, PATRON_TOOLS, type ToolCtx } from './tools';
 const onerror = (error: Error) => {
   if (!error.message.startsWith('subscriptions/listen refused')) console.error('mcp', error.name, error.message);
 };
-// The tool list never changes, so there is nothing to listen for. Refuse 2026-07-28 subscriptions/listen in-band:
-// an open listen stream costs ~1-2 ms CPU per 15 s keep-alive for as long as the client holds it (~240 s seen).
+// The tool list never changes (tools.listChanged is false), so a client that opens a 2026-07-28 subscriptions/listen
+// anyway is refused in-band: an open listen stream costs ~1-2 ms CPU per 15 s keep-alive for as long as it is held.
 const opts = { onerror, maxSubscriptions: 0 };
 const mcp = createMcpHandler((ctx) => buildServer(ctx.authInfo?.extra as ToolCtx, PATRON_TOOLS), opts);
 export const guestMcp = createMcpHandler((ctx) => buildServer(ctx.authInfo?.extra as ToolCtx, GUEST_TOOLS), opts);
