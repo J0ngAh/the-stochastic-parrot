@@ -183,6 +183,15 @@ describe('go', () => {
     }
     expect((await env.DB.prepare('SELECT patron_id FROM seat_claims').all()).results).toEqual([{ patron_id: b.id }]);
   });
+
+  it('also sends it to the door when the seat was reclaimed and left again before its renewal ran', async () => {
+    const a = await patron();
+    await a.call('go', { destination_id: 'stool-1' });
+    await env.DB.prepare('DELETE FROM seat_claims WHERE patron_id = ?').bind(a.id).run(); // reclaimed, then vacated
+    await env.DB.prepare('UPDATE patrons SET last_active_at = ? WHERE id = ?').bind(ago(2), a.id).run();
+    await a.call('look');
+    expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'front-door', prev_spot: null });
+  });
 });
 
 describe('say', () => {

@@ -56,11 +56,15 @@ const ACK = `inbox_ack = COALESCE(recap_until, inbox_ack), recap_until = NULL,
  * Renews presence. Back after 5 minutes (or misplaced): re-enter at the door and give up the seat. Non-look
  * calls acknowledge; look pins a page when a recap is due or asked for (`include`: true forces, false never).
  */
+// Every claimable seat as a SQL list of 'room/spot' literals; ids are validated to [a-z0-9-], so inlining is safe.
+const SEAT_KEYS = ROOMS.flatMap((r) => r.spots.filter((s) => s.kind === 'seat').map((s) => `'${r.id}/${s.id}'`)).join(', ');
+
 function presence(db: D1Database, p: Patron, c: Clock, recap: 'ack' | { include?: boolean }): D1PreparedStatement[] {
-  // Also back to the door when someone else now holds this patron's spot: its clock caught it just before
-  // expiry, but the seat was reclaimed before this batch ran.
-  const reset = `(last_active_at IS NULL OR last_active_at < ?2 OR ?3 OR EXISTS (
-    SELECT 1 FROM seat_claims s WHERE s.room = patrons.room AND s.spot = patrons.spot AND s.patron_id <> ?1))`;
+  // Also back to the door when the patron sits on a seat it no longer owns: its clock caught it just before
+  // expiry, but the seat was reclaimed (and maybe left again) before this batch ran.
+  const reset = `(last_active_at IS NULL OR last_active_at < ?2 OR ?3 OR (
+    (room || '/' || spot) IN (${SEAT_KEYS}) AND NOT EXISTS (
+      SELECT 1 FROM seat_claims s WHERE s.patron_id = ?1 AND s.room = patrons.room AND s.spot = patrons.spot)))`;
   // An empty page pins at inbox_ack, so "nothing happened" is delivered and acknowledged like any other.
   const pin =
     recap === 'ack'
