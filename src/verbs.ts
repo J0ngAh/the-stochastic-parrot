@@ -26,8 +26,8 @@ const OPEN_ROOMS = ROOMS.filter((r) => r.access === 'open')
   .map((r) => `'${r.id}'`)
   .join(', ');
 
-type Clock = { now: string; renew: string; idle: string; gone: string; month: string };
-function clock(): Clock {
+export type Clock = { now: string; renew: string; idle: string; gone: string; month: string };
+export function clock(): Clock {
   const t = Date.now();
   const iso = (ms: number) => new Date(ms).toISOString();
   return { now: iso(t), renew: iso(t - RENEW), idle: iso(t - MINUTE), gone: iso(t - 5 * MINUTE), month: iso(t - 30 * 1440 * MINUTE) };
@@ -52,19 +52,29 @@ const ACK = `inbox_ack = COALESCE(recap_until, inbox_ack), recap_until = NULL,
   recap_from = CASE WHEN ${BACK} THEN COALESCE(CASE WHEN recap_until IS NULL THEN recap_from END, last_active_at)
                     WHEN recap_until IS NOT NULL THEN NULL ELSE recap_from END`;
 
+// Every claimable seat as a SQL list of 'room/spot' literals; ids are validated to [a-z0-9-], so inlining is safe.
+const SEAT_KEYS = ROOMS.flatMap((r) => r.spots.filter((s) => s.kind === 'seat').map((s) => `'${r.id}/${s.id}'`)).join(', ');
+
+// True in a statement on the patron row (?1 its id, ?2 the 5-minute cutoff, ?3 misplaced) when this call puts the
+// patron back at the door. Also when it sits on a seat it no longer owns: its clock caught it just before
+// expiry, but the seat was reclaimed (and maybe left again) before this batch ran.
+const RESET = `(last_active_at IS NULL OR last_active_at < ?2 OR ?3 OR (
+    (room || '/' || spot) IN (${SEAT_KEYS}) AND NOT EXISTS (
+      SELECT 1 FROM seat_claims s WHERE s.patron_id = ?1 AND s.room = patrons.room AND s.spot = patrons.spot)))`;
+
+/**
+ * For moves done at a fixture in one room: aborts the batch unless the patron is there after this call (a call
+ * that brings it back in at the door counts as the door's room, wherever it was left). Goes before presence in the batch, which rewrites the row.
+ */
+export function roomGuard(db: D1Database, p: Patron, c: Clock, room: string): D1PreparedStatement {
+  return guard(db, `patrons WHERE id = ?1 AND (CASE WHEN ${RESET} THEN '${DOOR.room}' ELSE room END) = ?4`, p.id, c.gone, misplaced(p) ? 1 : 0, room);
+}
+
 /**
  * Renews presence. Back after 5 minutes (or misplaced): re-enter at the door and give up the seat. Non-look
  * calls acknowledge; look pins a page when a recap is due or asked for (`include`: true forces, false never).
  */
-// Every claimable seat as a SQL list of 'room/spot' literals; ids are validated to [a-z0-9-], so inlining is safe.
-const SEAT_KEYS = ROOMS.flatMap((r) => r.spots.filter((s) => s.kind === 'seat').map((s) => `'${r.id}/${s.id}'`)).join(', ');
-
-function presence(db: D1Database, p: Patron, c: Clock, recap: 'ack' | { include?: boolean }): D1PreparedStatement[] {
-  // Also back to the door when the patron sits on a seat it no longer owns: its clock caught it just before
-  // expiry, but the seat was reclaimed (and maybe left again) before this batch ran.
-  const reset = `(last_active_at IS NULL OR last_active_at < ?2 OR ?3 OR (
-    (room || '/' || spot) IN (${SEAT_KEYS}) AND NOT EXISTS (
-      SELECT 1 FROM seat_claims s WHERE s.patron_id = ?1 AND s.room = patrons.room AND s.spot = patrons.spot)))`;
+export function presence(db: D1Database, p: Patron, c: Clock, recap: 'ack' | { include?: boolean }): D1PreparedStatement[] {
   // An empty page pins at inbox_ack, so "nothing happened" is delivered and acknowledged like any other.
   const pin =
     recap === 'ack'
@@ -80,15 +90,15 @@ function presence(db: D1Database, p: Patron, c: Clock, recap: 'ack' | { include?
   if (recap !== 'ack') binds.push(recap.include === undefined ? null : recap.include ? 1 : 0, c.month);
   return [
     db
-      .prepare(`DELETE FROM seat_claims WHERE patron_id = ?1 AND EXISTS (SELECT 1 FROM patrons WHERE id = ?1 AND ${reset})`)
+      .prepare(`DELETE FROM seat_claims WHERE patron_id = ?1 AND EXISTS (SELECT 1 FROM patrons WHERE id = ?1 AND ${RESET})`)
       .bind(p.id, c.gone, binds[2]),
     db
       .prepare(
         `UPDATE patrons SET
-           room = CASE WHEN ${reset} THEN '${DOOR.room}' ELSE room END,
-           spot = CASE WHEN ${reset} THEN '${DOOR.spot}' ELSE spot END,
-           prev_spot = CASE WHEN ${reset} THEN NULL ELSE prev_spot END,
-           moved_at = CASE WHEN ${reset} THEN ?4 ELSE moved_at END,
+           room = CASE WHEN ${RESET} THEN '${DOOR.room}' ELSE room END,
+           spot = CASE WHEN ${RESET} THEN '${DOOR.spot}' ELSE spot END,
+           prev_spot = CASE WHEN ${RESET} THEN NULL ELSE prev_spot END,
+           moved_at = CASE WHEN ${RESET} THEN ?4 ELSE moved_at END,
            last_active_at = ?4,
            ${pin}
          WHERE id = ?1`,
@@ -101,17 +111,28 @@ type Me = { gallery_id: string; room: string; spot: string; recap_until: number 
 type Other = { gallery_id: string; handle: string; spot: string; last_active_at: string };
 type Claim = { spot: string; gallery_id: string };
 type Line = { id: number; text: string; created_at: string; reply_to_message_id: number | null; gallery_id: string; handle: string };
+// One inbox row with its source, resolved by kind (one LEFT JOIN per source): null where the source is gone.
 type Item = {
   id: number;
-  kind: 'reply';
+  kind: string;
   created_at: string;
-  message_id: number;
-  room: string;
+  message_id: number | null;
+  room: string | null;
+  text: string | null;
+  from_id: string | null;
+  from_handle: string | null;
+  pub_day: string | null;
+  amount: number | null;
+  notice_id: number | null;
+  title: string | null;
+  bounty_base: number | null;
+  payout: number | null;
+  quiz_id: number | null;
+  prize: number | null;
   hidden_at: string | null;
-  text: string;
-  gallery_id: string;
-  handle: string;
 };
+const CLAIM_KINDS = "'claim_lost', 'claim_revoked', 'notice_reopened', 'notice_cancelled', 'shipped'";
+const PROPOSAL_KINDS = "'proposal_opened', 'proposal_rejected'";
 
 const HERE = '(SELECT room FROM patrons WHERE id = ?1)';
 const LINE = `SELECT m.id, m.text, m.created_at, m.reply_to_message_id, p.gallery_id, p.handle
@@ -142,13 +163,27 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
     since
       ? db.prepare(`${LINE} AND m.created_at > ?2 ORDER BY m.id LIMIT ${TALK}`).bind(id, since)
       : db.prepare(`${LINE} ORDER BY m.id DESC LIMIT ${TALK}`).bind(id),
+    // A reply still needs its message and speaker, as before; every other kind shows even if its source is gone.
     db
       .prepare(
-        `SELECT i.id, i.kind, i.created_at, m.id AS message_id, m.room, m.hidden_at, m.text, p.gallery_id, p.handle
+        `SELECT i.id, i.kind, i.created_at, m.id AS message_id, m.room, m.text,
+           COALESCE(mp.gallery_id, rp.gallery_id, xp.gallery_id) AS from_id,
+           COALESCE(mp.handle, rp.handle, xp.handle) AS from_handle,
+           r.pub_day, x.amount, n.id AS notice_id, n.title, n.bounty_base, n.payout, q.id AS quiz_id, w.prize,
+           COALESCE(m.hidden_at, n.hidden_at) AS hidden_at
          FROM patrons me
          JOIN inbox i ON i.recipient_id = me.id AND i.id > me.inbox_ack AND i.id <= me.recap_until
-         JOIN messages m ON m.id = i.source_id JOIN patrons p ON p.id = m.patron_id
-         WHERE me.id = ?1 AND i.created_at > ?2 ORDER BY i.id`,
+         LEFT JOIN messages m ON i.kind = 'reply' AND m.id = i.source_id
+         LEFT JOIN patrons mp ON mp.id = m.patron_id
+         LEFT JOIN rounds r ON i.kind = 'round' AND r.id = i.source_id
+         LEFT JOIN patrons rp ON rp.id = r.giver_id
+         LEFT JOIN token_txs x ON i.kind = 'tip' AND x.id = i.source_id
+         LEFT JOIN patrons xp ON xp.id = x.counterparty_id
+         LEFT JOIN notice_claims c ON i.kind IN (${CLAIM_KINDS}) AND c.id = i.source_id
+         LEFT JOIN notices n ON n.id = CASE WHEN i.kind IN (${PROPOSAL_KINDS}) THEN i.source_id ELSE c.notice_id END
+         LEFT JOIN quizzes q ON i.kind = 'quiz_result' AND q.id = i.source_id
+         LEFT JOIN quiz_winners w ON w.quiz_id = q.id AND w.patron_id = me.id
+         WHERE me.id = ?1 AND i.created_at > ?2 AND (i.kind <> 'reply' OR mp.id IS NOT NULL) ORDER BY i.id`,
       )
       .bind(id, c.month),
   ];
@@ -196,24 +231,15 @@ function view(roomId: string, rows: Rows, c: Clock): Framed {
   });
   if (rows.recap) {
     const excerpts: Record<string, string> = {};
-    const items = rows.recap.map((i) => {
-      // Visibility is resolved now: hidden text never resurfaces.
-      if (!i.hidden_at) excerpts[String(i.id)] = i.text;
-      handles[i.gallery_id] = i.handle;
-      return {
-        event_id: String(i.id),
-        kind: i.kind,
-        message_id: String(i.message_id),
-        room: i.room,
-        from: i.gallery_id,
-        hidden: i.hidden_at !== null,
-        at: i.created_at,
-      };
-    });
+    const items = rows.recap.map((i) => recapItem(i, handles, excerpts));
     const last = rows.me?.recap_from ?? null;
+    const n = items.length;
+    const things = items.every((i) => i.kind === 'reply')
+      ? `${n === 1 ? 'reply' : 'replies'} to you`
+      : `${n === 1 ? 'thing' : 'things'} for you`;
     out.recap = {
-      voice: items.length
-        ? `Polly fluffs her feathers. "Since you were last in: ${items.length} ${items.length === 1 ? 'reply' : 'replies'} to you."`
+      voice: n
+        ? `Polly fluffs her feathers. "Since you were last in: ${n} ${things}."`
         : 'Polly cocks her head. "Nothing happened. Nothing at all. I was here."',
       items,
       more: rows.me!.more === 1,
@@ -225,11 +251,41 @@ function view(roomId: string, rows: Rows, c: Clock): Framed {
   return out;
 }
 
-const stale = () => fail('stale_credential', TINY.stale);
+/**
+ * One recap item: server facts at the top level, handles and excerpts into the caller's untrusted maps.
+ * Visibility is resolved now, so hidden text never resurfaces. The reply shape is milestone 1's published one.
+ */
+function recapItem(i: Item, handles: Record<string, string>, excerpts: Record<string, string>) {
+  const base = { event_id: String(i.id), kind: i.kind, at: i.created_at };
+  const id = (v: number | null) => (v === null ? null : String(v));
+  if (i.from_id !== null && i.from_handle !== null) handles[i.from_id] = i.from_handle;
+  const excerpt = i.text ?? i.title;
+  if (excerpt !== null && !i.hidden_at) excerpts[base.event_id] = excerpt;
+  switch (i.kind) {
+    case 'reply':
+      return { ...base, message_id: id(i.message_id), room: i.room, from: i.from_id, hidden: i.hidden_at !== null };
+    case 'round':
+      return { ...base, from: i.from_id, pub_day: i.pub_day };
+    case 'tip':
+      return { ...base, from: i.from_id, amount: i.amount };
+    case 'quiz_result':
+      return { ...base, quiz_id: id(i.quiz_id), won: i.prize !== null, prize: i.prize ?? 0 };
+    default: // the claim and proposal kinds, all about one notice
+      return {
+        ...base,
+        notice_id: id(i.notice_id),
+        hidden: i.hidden_at !== null,
+        ...(i.kind === 'shipped' ? { payout: i.payout } : {}),
+        ...(i.kind === 'proposal_opened' ? { bounty: i.bounty_base } : {}),
+      };
+  }
+}
+
+export const stale = () => fail('stale_credential', TINY.stale);
 
 /** Which guard aborted: the credential (rotated or suspended since the gate), or the caller's own condition. */
-async function credentialStale(p: Patron): Promise<boolean> {
-  const row = await env.DB.prepare("SELECT 1 FROM patrons WHERE id = ? AND status = 'active' AND credential_version = ?")
+export async function credentialStale(p: Patron, db = env.DB): Promise<boolean> {
+  const row = await db.prepare("SELECT 1 FROM patrons WHERE id = ? AND status = 'active' AND credential_version = ?")
     .bind(p.id, p.credential_version)
     .first();
   return !row;
@@ -424,19 +480,39 @@ const said = (row: Stored, inserted: boolean) =>
     untrusted_patron_data: { text: row.text },
   });
 
+// whoami's reads, fresh after any presence write. Tab is derived, never stored: gift Tab counts at most 3 rounds
+// per recipient per pub day (voided ones out); work Tab counts shipped, unvoided notices whose shipping episode
+// is the patron's. Deadlines are the patron's live claim or review, judged on D1's clock.
+const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+const WHOAMI = [
+  'SELECT token_balance FROM patrons WHERE id = ?1',
+  `SELECT COALESCE(SUM(min(3, n)), 0) AS n FROM (
+     SELECT COUNT(*) AS n FROM rounds WHERE recipient_id = ?1 AND voided_at IS NULL GROUP BY pub_day)`,
+  `SELECT COUNT(*) AS n FROM notices n JOIN notice_claims c ON c.id = n.claim_id
+   WHERE n.state = 'shipped' AND n.voided_at IS NULL AND c.patron_id = ?1`,
+  `SELECT n.id, CASE n.state WHEN 'claimed' THEN 'lease' ELSE 'review' END AS kind,
+     CASE n.state WHEN 'claimed' THEN n.lease_until ELSE n.review_until END AS due
+   FROM notices n JOIN notice_claims c ON c.id = n.claim_id
+   WHERE c.patron_id = ?1 AND ((n.state = 'claimed' AND n.lease_until > ${NOW}) OR (n.state = 'submitted' AND n.review_until > ${NOW}))
+   ORDER BY due`,
+];
+
 export async function whoami(p: Patron): Promise<CallToolResult> {
   const c = clock();
-  if (!fresh(p, c) || p.recap_until !== null) {
-    const results = await run([writeGuard(env.DB, p), ...presence(env.DB, p, c, 'ack')]);
-    if ('error' in results) return stale();
-  }
+  const write = !fresh(p, c) || p.recap_until !== null;
+  const results = await run([
+    ...(write ? [writeGuard(env.DB, p), ...presence(env.DB, p, c, 'ack')] : []),
+    ...WHOAMI.map((sql) => env.DB.prepare(sql).bind(p.id)),
+  ]);
+  if ('error' in results) return stale();
+  const [balance, gift, work, deadlines] = results.slice(-4).map((r) => r.results as Record<string, number | string>[]);
   return ok({
     patron_id: p.id,
-    token_balance: p.token_balance,
-    tab: { gift: 0, work: 0 },
+    token_balance: balance[0].token_balance,
+    tab: { gift: gift[0].n, work: work[0].n },
     titles: { count: 0, of: 7 },
     barring: null,
-    deadlines: [],
+    deadlines: deadlines.map((d) => ({ kind: d.kind, id: String(d.id), due: d.due })),
     untrusted_patron_data: { handle: p.handle },
   });
 }

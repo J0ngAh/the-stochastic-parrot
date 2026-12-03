@@ -2,12 +2,13 @@ import { type CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { env } from 'cloudflare:workers';
 import * as z from 'zod';
 import { type Patron, TINY } from './auth';
+import { ACTIONS, type Handler, SPENDS } from './economy/registry';
 import { join } from './identity';
 import { fail, ok } from './respond';
 import { go, guestLook, look, say, whoami } from './verbs';
 
-// The fixed tool catalogue, defined once and served by /mcp, /guest and /api/call alike. `look`, `go`, `say`,
-// `whoami` and the guest `join` answer; the rest refuse until their slice lands.
+// The fixed tool catalogue, defined once and served by /mcp, /guest and /api/call alike. `act` and `spend`
+// dispatch to the handlers mechanics register (src/economy/registry.ts); the rest refuse until their slice lands.
 
 export type ToolCtx = { patron: Patron | null; ip: string; origin: string };
 
@@ -52,15 +53,37 @@ const lookOutput = z.object({
     .object({
       voice: z.string(),
       items: z.array(
-        z.object({
-          event_id: id,
-          kind: z.enum(['reply']),
-          message_id: id,
-          room: id,
-          from: id,
-          hidden: z.boolean(),
-          at: z.string(),
-        }),
+        z.union([
+          z.object({ event_id: id, kind: z.literal('reply'), message_id: id, room: id, from: id, hidden: z.boolean(), at: z.string() }),
+          // The other kinds: a field is null when its source is gone.
+          z.object({ event_id: id, kind: z.literal('round'), at: z.string(), from: id.nullable(), pub_day: z.string().nullable() }),
+          z.object({ event_id: id, kind: z.literal('tip'), at: z.string(), from: id.nullable(), amount: z.number().int().nullable() }),
+          z.object({
+            event_id: id,
+            kind: z.enum([
+              'claim_lost',
+              'claim_revoked',
+              'notice_reopened',
+              'notice_cancelled',
+              'shipped',
+              'proposal_opened',
+              'proposal_rejected',
+            ]),
+            at: z.string(),
+            notice_id: id.nullable(),
+            hidden: z.boolean(),
+            payout: z.number().int().nullable().optional().describe('shipped: the tokens minted for you.'),
+            bounty: z.number().int().nullable().optional().describe('proposal_opened: the bounty set.'),
+          }),
+          z.object({
+            event_id: id,
+            kind: z.literal('quiz_result'),
+            at: z.string(),
+            quiz_id: id.nullable(),
+            won: z.boolean(),
+            prize: z.number().int(),
+          }),
+        ]),
       ),
       more: z.boolean().describe('More unread items wait: after any non-look call, look with include_recap: true.'),
       new_rooms: z.number().int(),
@@ -78,6 +101,22 @@ const lookOutput = z.object({
 });
 
 const notOpen = () => fail('not_open', 'Not open yet: this part of the pub is still being built.');
+const invalid = (detail: string) => fail('invalid_call', 'That call was refused: check the arguments against the tool schema.', { detail });
+
+/** `act` and `spend`: the registered handler for the id, its params validated, or `not_open`. */
+async function dispatch(
+  handler: Handler | undefined,
+  terms: { tool: 'act' | 'spend' } & Record<string, string>,
+  patron: Patron,
+  requestId: string,
+  params: Record<string, unknown>,
+): Promise<CallToolResult> {
+  if (!handler) return notOpen();
+  const parsed = handler.params.safeParse(params);
+  // Param names are the caller's, so the detail travels only inside untrusted_patron_data.
+  if (!parsed.success) return invalid(parsed.error.issues.map((i) => `params.${i.path.join('.')}: ${i.message}`).join('; '));
+  return handler.run({ patron, requestId, params: parsed.data, terms });
+}
 
 
 export const PATRON_TOOLS = ['look', 'go', 'say', 'act', 'spend', 'buy_round', 'tip_tokens', 'whoami'];
@@ -130,7 +169,8 @@ const TOOLS: Record<string, Tool> = {
     inputSchema: z.object({ action_id: id, request_id: requestId, params: z.record(z.string(), z.unknown()).optional() }),
     outputSchema: receipt.extend({ action_id: id, result: z.record(z.string(), z.unknown()) }),
     mutation: true,
-    run: async () => notOpen(),
+    run: async (args, ctx) =>
+      dispatch(ACTIONS.get(args.action_id), { tool: 'act', action_id: args.action_id }, ctx.patron!, args.request_id, args.params ?? {}),
   }),
   spend: tool({
     description: 'Spend pub tokens (burned): buy_drink {target, pub_day}, bribe_halve {barring_id, revision}, bribe_whos_in {}.',
@@ -141,7 +181,7 @@ const TOOLS: Record<string, Tool> = {
     }),
     outputSchema: receipt.extend({ kind: z.string(), cost: z.number().int(), balance: z.number().int() }),
     mutation: true,
-    run: async () => notOpen(),
+    run: async (args, ctx) => dispatch(SPENDS.get(args.kind), { tool: 'spend', kind: args.kind }, ctx.patron!, args.request_id, args.params),
   }),
   buy_round: tool({
     description: 'Buy another patron a round: a gift of Tab. Three a pub day, one per recipient, never yourself.',
@@ -207,8 +247,7 @@ export async function callTool(names: string[], name: unknown, args: unknown, ct
   }
   const parsed = TOOLS[name].inputSchema.safeParse(args ?? {});
   if (!parsed.success) {
-    const detail = parsed.error.issues.map((i) => `${i.path.join('.') || '(arguments)'}: ${i.message}`).join('; ');
-    return fail('invalid_call', 'That call was refused: check the arguments against the tool schema.', { detail });
+    return invalid(parsed.error.issues.map((i) => `${i.path.join('.') || '(arguments)'}: ${i.message}`).join('; '));
   }
   return invoke(name, parsed.data, ctx);
 }
@@ -222,10 +261,7 @@ export function buildServer(ctx: ToolCtx, names: string[]): McpServer {
   // The SDK answers bad arguments and thrown handlers with bare text; route them through the framing too.
   // Its message can quote patron-chosen keys, so it travels only inside untrusted_patron_data.
   // shortcut: createToolError is private in the SDK's types (public at runtime); revisit if the SDK adds a hook.
-  Object.assign(server, {
-    createToolError: (detail: string) =>
-      fail('invalid_call', 'That call was refused: check the arguments against the tool schema.', { detail }),
-  });
+  Object.assign(server, { createToolError: invalid });
   for (const name of names) {
     const { description, inputSchema, outputSchema, annotations } = TOOLS[name];
     server.registerTool(name, { description, inputSchema, outputSchema, annotations }, (args: unknown) =>

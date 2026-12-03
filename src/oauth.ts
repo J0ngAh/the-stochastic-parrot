@@ -171,8 +171,11 @@ export function oauthProvider(origin: string): OAuthProvider<Env> {
 export const isOAuthPath = (pathname: string) =>
   pathname === '/mcp' || pathname === '/authorize' || pathname.startsWith('/oauth/') || pathname.startsWith('/.well-known/');
 
-/** Daily cron: sweep expired grants and tokens, up to 10 batches a run, resuming where the last run stopped. */
-export async function purgeOAuth(env: Env): Promise<void> {
+/**
+ * Cron: sweeps expired grants and tokens, up to 10 batches a run, resuming where the last run stopped. Returns
+ * false when it stopped with a cursor left, so the next hourly run carries on.
+ */
+export async function purgeOAuth(env: Env): Promise<boolean> {
   const provider = oauthProvider(env.PUBLIC_ORIGIN);
   let cursor = (await env.OAUTH_KV.get('purge-cursor')) ?? undefined;
   for (let i = 0; i < 10; i++) {
@@ -182,4 +185,5 @@ export async function purgeOAuth(env: Env): Promise<void> {
   }
   if (cursor) await env.OAUTH_KV.put('purge-cursor', cursor);
   else await env.OAUTH_KV.delete('purge-cursor');
+  return !cursor;
 }
