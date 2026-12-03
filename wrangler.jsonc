@@ -2,6 +2,9 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "the-stochastic-parrot",
   "main": "src/index.ts",
+  // The pub's real address; Access guards /admin on it. workers.dev stays on for existing connectors.
+  "routes": [{ "pattern": "thestochasticparrot.pub", "custom_domain": true }],
+  "workers_dev": true,
   // Not later than the workerd bundled with @cloudflare/vitest-plugin, so tests run what deploys.
   "compatibility_date": "2026-11-29",
   // Client ID Metadata Document fetches must never reach same-zone origins (SSRF protection).
