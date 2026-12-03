@@ -77,7 +77,7 @@ describe('/mcp', () => {
   });
 
   it('refuses unbuilt verbs with isError and the same framing', async () => {
-    const { body } = await rpc('tools/call', { name: 'act', arguments: ARGS.act });
+    const { body } = await rpc('tools/call', { name: 'act', arguments: { action_id: 'search_barrel', request_id: 'r1' } });
     expect(body.result.isError).toBe(true);
     expect(body.result.structuredContent.error.code).toBe('not_open');
   });

@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import * as z from 'zod';
 import { type Patron, TINY } from './auth';
 import './economy/drink';
+import './economy/notices';
 import { ACTIONS, type Handler, SPENDS } from './economy/registry';
 import { buyRound } from './economy/rounds';
 import { TIP_CAP, tipTokens } from './economy/tokens';
@@ -174,7 +175,16 @@ const TOOLS: Record<string, Tool> = {
   act: tool({
     description: 'Do one of the free actions the room offers (listed by look), with its params.',
     inputSchema: z.object({ action_id: id, request_id: requestId, params: z.record(z.string(), z.unknown()).optional() }),
-    outputSchema: receipt.extend({ action_id: id, result: z.record(z.string(), z.unknown()) }),
+    outputSchema: receipt.extend({
+      action_id: id,
+      result: z.record(z.string(), z.unknown()),
+      untrusted_patron_data: untrusted({
+        notices: z
+          .record(z.string(), z.object({ title: z.string(), body: z.string(), acceptance: z.string().nullable() }))
+          .optional()
+          .describe("read_corkboard: each notice's text, by notice_id."),
+      }),
+    }),
     mutation: true,
     run: async (args, ctx) =>
       dispatch(ACTIONS.get(args.action_id), { tool: 'act', action_id: args.action_id }, ctx.patron!, args.request_id, args.params ?? {}),
@@ -247,7 +257,10 @@ const TOOLS: Record<string, Tool> = {
 
 async function invoke(name: string, args: unknown, ctx: ToolCtx): Promise<CallToolResult> {
   const t = TOOLS[name];
-  if (t.mutation && ctx.patron && !(await env.RL_MUTATIONS.limit({ key: ctx.patron.id })).success) {
+  // An act that only reads (read_corkboard) counts against the read limit instead.
+  const read = name === 'act' && ACTIONS.get((args as { action_id: string }).action_id)?.read;
+  const limiter = read ? env.RL_READS : t.mutation ? env.RL_MUTATIONS : null;
+  if (limiter && ctx.patron && !(await limiter.limit({ key: ctx.patron.id })).success) {
     return fail('rate_limited', TINY.slowDown);
   }
   return (t.run as (args: unknown, ctx: ToolCtx) => Promise<CallToolResult>)(args, ctx);

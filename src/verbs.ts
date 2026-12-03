@@ -40,7 +40,7 @@ const misplaced = (p: Patron) => {
   return !!p.room && (!r || r.access !== 'open' || !r.spots.some((s) => s.id === p.spot));
 };
 /** Renewed under 30 s ago and standing somewhere real: presence needs no write. */
-const fresh = (p: Patron, c: Clock) => !!p.last_active_at && p.last_active_at >= c.renew && !misplaced(p);
+export const fresh = (p: Patron, c: Clock) => !!p.last_active_at && p.last_active_at >= c.renew && !misplaced(p);
 /** Where the patron stands for this call: its stored place, or the door after an absence. */
 const whereIs = (p: Patron, c: Clock) =>
   isGone(p, c) || misplaced(p) || !p.room || !p.spot ? { ...DOOR } : { room: p.room, spot: p.spot };
