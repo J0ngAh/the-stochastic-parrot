@@ -50,6 +50,7 @@ export const REFUSALS = {
   },
   insufficient: { code: 'insufficient_tokens', message: 'Not enough pub tokens for that.' },
   unknownPatron: { code: 'unknown_patron', message: 'No such patron.' },
+  wrongDay: { code: 'wrong_day', message: "pub_day must be today's UTC date (YYYY-MM-DD) for a new move." },
 } satisfies Record<string, Refusal>;
 
 /** Canonical JSON: object keys sorted at every depth, undefined dropped, so equal terms compare as equal text. */

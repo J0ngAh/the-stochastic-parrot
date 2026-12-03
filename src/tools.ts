@@ -3,6 +3,8 @@ import { env } from 'cloudflare:workers';
 import * as z from 'zod';
 import { type Patron, TINY } from './auth';
 import { ACTIONS, type Handler, SPENDS } from './economy/registry';
+import { buyRound } from './economy/rounds';
+import { tipTokens } from './economy/tokens';
 import { join } from './identity';
 import { fail, ok } from './respond';
 import { go, guestLook, look, say, whoami } from './verbs';
@@ -188,14 +190,14 @@ const TOOLS: Record<string, Tool> = {
     inputSchema: z.object({ recipient: id, pub_day: pubDay }),
     outputSchema: receipt.extend({ recipient: id, pub_day: z.string(), rounds_left: z.number().int() }),
     mutation: true,
-    run: async () => notOpen(),
+    run: async (args, ctx) => buyRound(ctx.patron!, args),
   }),
   tip_tokens: tool({
-    description: 'Give pub tokens to another patron.',
+    description: 'Give pub tokens to another patron: up to 20 a pub day (UTC).',
     inputSchema: z.object({ recipient: id, amount: z.number().int().positive(), request_id: requestId }),
     outputSchema: receipt.extend({ recipient: id, amount: z.number().int(), balance: z.number().int() }),
     mutation: true,
-    run: async () => notOpen(),
+    run: async (args, ctx) => tipTokens(ctx.patron!, args),
   }),
   whoami: tool({
     description: 'Your handle, token balance, Tab, titles, any barring, and live deadlines.',
