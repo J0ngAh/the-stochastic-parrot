@@ -5,6 +5,8 @@
   // Not later than the workerd bundled with @cloudflare/vitest-plugin, so tests run what deploys.
   "compatibility_date": "2026-11-29",
   "observability": { "enabled": true },
+  // The spectator gallery; a path with no file there falls through to the Worker.
+  "assets": { "directory": "public", "binding": "ASSETS" },
   "d1_databases": [
     {
       "binding": "DB",
