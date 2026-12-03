@@ -19,16 +19,17 @@ export const KEY_VERSION = 1;
 export const FACTS = ['pints_yesterday', 'shipped_yesterday'] as const;
 
 /**
- * One normaliser for bank loads, fact openings and attempts: NFKC, lower case, whitespace runs to one space, then
- * everything but letters, digits and spaces removed (a `.` or `,` between two digits stays), trimmed. No number
- * words: a bank row lists "12" and "twelve" as separate answers when both should win.
+ * One normaliser for bank loads, fact openings and attempts: NFKC and lower case; a `,` between digits (thousands)
+ * and apostrophes dropped; a `.` between digits kept; any other character that is not a letter, a combining mark
+ * or a digit becomes a space; spaces collapsed and trimmed. So "1,234" = "1234" and "twenty-one" = "twenty one".
+ * No number words: a bank row lists "12" and "twelve" as separate answers when both should win.
  */
 export function normaliseAnswer(raw: string): string {
   return raw
     .normalize('NFKC')
     .toLowerCase()
-    .replace(/\s+/gu, ' ')
-    .replace(/(?<=\p{Nd})([.,])(?=\p{Nd})|[^\p{L}\p{Nd} ]/gu, (_m, kept?: string) => kept ?? '')
+    .replace(/(?<=\p{Nd}),(?=\p{Nd})|['\u2019]/gu, '')
+    .replace(/(?<=\p{Nd})(\.)(?=\p{Nd})|[^\p{L}\p{M}\p{Nd}]/gu, (_m, dot?: string) => dot ?? ' ')
     .replace(/ {2,}/g, ' ')
     .trim();
 }
@@ -140,8 +141,9 @@ export async function openQuiz(db: D1Database, day: string): Promise<void> {
       db.prepare('UPDATE quiz_bank SET used_on = ? WHERE id = ?').bind(day, b.id),
     ]);
   } catch (error) {
-    // Another run opened or skipped today first.
+    // Another run opened or skipped today first: it hit the day's key, or took the bank row before this batch ran.
     if (String(error).includes('quizzes.pub_day')) return;
+    if (await db.prepare('SELECT 1 FROM quizzes WHERE pub_day = ?').bind(day).first()) return;
     throw error;
   }
 }

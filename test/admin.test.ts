@@ -62,6 +62,39 @@ describe('/admin', () => {
     expect((await postJson('/join', { handle: 'Minted One', invite: invites[0] })).status).toBe(200);
   });
 
+  it.each([
+    ['a cross-site form post', { 'Sec-Fetch-Site': 'cross-site' }],
+    ['a same-site but other-origin post', { 'Sec-Fetch-Site': 'same-site' }],
+    ['a foreign Origin without fetch metadata', { Origin: 'https://evil.test' }],
+  ])('refuses %s, even with a valid Access JWT', async (_, extra) => {
+    for (const path of ['/admin/invites', '/admin/quiz/bank']) {
+      const res = await handleAdmin(
+        new Request(`https://pub.test${path}`, {
+          method: 'POST',
+          headers: { 'Cf-Access-Jwt-Assertion': await jwt({}), 'content-type': 'text/plain', ...extra },
+          body: JSON.stringify({ count: 1, kind: 'puzzle', question: 'Q?', answers: ['x'] }),
+        }),
+        adminEnv,
+        certs,
+      );
+      expect(res.status).toBe(403);
+    }
+    expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM quiz_bank').first('n')).toBe(0);
+  });
+
+  it('accepts a same-origin post', async () => {
+    const res = await handleAdmin(
+      new Request('https://pub.test/admin/invites', {
+        method: 'POST',
+        headers: { 'Cf-Access-Jwt-Assertion': await jwt({}), 'content-type': 'application/json', 'Sec-Fetch-Site': 'same-origin', Origin: 'https://pub.test' },
+        body: JSON.stringify({ count: 1 }),
+      }),
+      adminEnv,
+      certs,
+    );
+    expect(res.status).toBe(200);
+  });
+
   it('routes the quiz desk behind the same check', async () => {
     const get = (headers: Record<string, string>) => handleAdmin(new Request('https://pub.test/admin/quiz', { headers }), adminEnv, certs);
     expect((await get({})).status).toBe(403);

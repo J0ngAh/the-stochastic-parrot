@@ -86,20 +86,23 @@ beforeEach(clearToday);
 afterEach(() => vi.restoreAllMocks());
 
 describe('the normaliser', () => {
-  it('folds width and case, collapses spaces, and keeps only letters, digits and a separator between digits', () => {
+  it('folds width and case, drops thousands separators, turns punctuation into spaces, and keeps a decimal point', () => {
     const cases: [string, string][] = [
       ['  Twelve  ', 'twelve'],
       ['ＰＩＡＮＯ', 'piano'], // NFKC: full-width letters
       ['①②', '12'],
       ['New \t York\n City', 'new york city'],
       ['Paris !', 'paris'],
-      ["O'Brien-Smith", 'obriensmith'],
+      ["O'Brien-Smith", 'obrien smith'],
+      ['twenty-one', 'twenty one'],
       ['3.14', '3.14'],
-      ['1,000', '1,000'],
+      ['1,000', '1000'],
+      ['1,234,567', '1234567'],
       ['3. 14', '3 14'],
       ['end.', 'end'],
       ['.5', '5'],
-      ['a.b', 'ab'],
+      ['a.b', 'a b'],
+      ['नमस्ते', 'नमस्ते'], // combining marks kept
       ['Ünïcödé Straße', 'ünïcödé straße'],
       ['!!!', ''],
     ];

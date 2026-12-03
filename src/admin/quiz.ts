@@ -50,10 +50,12 @@ async function load(db: D1Database, body: Record<string, unknown>): Promise<Resp
     .bind(question, KEY_VERSION)
     .first<{ id: number }>())!;
   const macs = await Promise.all(answers.map((a) => answerMac(id, a, KEY_VERSION)));
-  await db.batch([
+  const updated = await db.batch([
     guard(db, 'quiz_bank WHERE id = ? AND ready = 0', id),
     db.prepare('UPDATE quiz_bank SET answer_macs = ?, ready = 1 WHERE id = ?').bind(JSON.stringify(macs), id),
-  ]);
+  ]).catch(() => null);
+  // The loading row was deleted from the list while its MACs were computed.
+  if (!updated) return json({ error: 'That row was deleted while it loaded. Load it again.' }, 409);
   return json({ id, kind: 'puzzle', answers: macs.length, state: 'ready' });
 }
 
