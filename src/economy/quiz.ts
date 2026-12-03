@@ -85,7 +85,7 @@ registerAction('answer_quiz', {
       ],
       // Sealed: the same reply whether the answer was right or wrong.
       outcome: {
-        sql: "json_object('quiz_id', ?, 'sealed', json('true'), 'results_after', (SELECT date(pub_day, '+1 day') FROM quizzes WHERE id = ?))",
+        sql: "json_object('quiz_id', ?, 'sealed', 1, 'results_after', (SELECT date(pub_day, '+1 day') FROM quizzes WHERE id = ?))",
         binds: [String(quiz.id), quiz.id],
       },
       explain: async () => {

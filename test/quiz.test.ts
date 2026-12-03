@@ -195,7 +195,7 @@ describe('answer_quiz', () => {
       replayed: false,
       untrusted_patron_data: {},
       action_id: 'answer_quiz',
-      result: { quiz_id: id, sealed: true, results_after: dayBefore(await today(), -1) },
+      result: { quiz_id: id, sealed: 1, results_after: dayBefore(await today(), -1) },
     });
   });
 
@@ -350,6 +350,26 @@ describe('the hourly cron', () => {
     expect(await balance(p)).toBe(40);
     expect(await todaysQuiz()).toMatchObject({ state: 'open', bank_id: bank, pot: 20 });
     expect((await db.prepare('SELECT used_on FROM quiz_bank WHERE id = ?').bind(bank).first())!.used_on).toBe(d);
+  });
+
+  it('runs each settlement and the opening in its own try: a stuck quiz stops neither the others nor the daily tasks', async () => {
+    const d = await today();
+    const [p] = await entrants(1);
+    // A correct entrant with no patron row (deleted since): settle guard 6 refuses this quiz every hour.
+    const stuck = await pastQuiz('2025-07-01');
+    await stuck.attempt('deleted-patron', 'piano');
+    const healthy = await pastQuiz('2025-07-02');
+    await healthy.attempt(p, 'piano');
+    const bank = await loadPuzzle(['piano']);
+    await db.prepare('DELETE FROM maintenance_runs WHERE day = ?').bind(d).run();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await worker.scheduled(createScheduledController({ cron: '0 * * * *' }), env);
+    expect(logged.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([{ task: 'quiz_settle', quiz_id: stuck.id, failed: expect.stringContaining('guard_failed') }]);
+    expect(await settlement(stuck.id)).toBeNull();
+    expect(await balance(p)).toBe(20);
+    expect(await todaysQuiz()).toMatchObject({ state: 'open', bank_id: bank });
+    expect(await count('maintenance_runs WHERE day = ?', d)).toBe(3);
+    await db.batch([db.prepare('DELETE FROM quiz_attempts WHERE quiz_id = ?').bind(stuck.id), db.prepare('DELETE FROM quizzes WHERE id = ?').bind(stuck.id)]);
   });
 
   it('skips a day whose bank is empty, and a bank refilled later that day does not open one', async () => {

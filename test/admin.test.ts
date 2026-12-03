@@ -62,6 +62,14 @@ describe('/admin', () => {
     expect((await postJson('/join', { handle: 'Minted One', invite: invites[0] })).status).toBe(200);
   });
 
+  it('routes the quiz desk behind the same check', async () => {
+    const get = (headers: Record<string, string>) => handleAdmin(new Request('https://pub.test/admin/quiz', { headers }), adminEnv, certs);
+    expect((await get({})).status).toBe(403);
+    const res = await get({ 'Cf-Access-Jwt-Assertion': await jwt({}) });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ bank: expect.any(Array), quizzes: expect.any(Array) });
+  });
+
   it.each([
     ['a wrong audience', { aud: ['someone-else'] }],
     ['an expired token', { exp: Date.now() / 1000 - 5 }],
