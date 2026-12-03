@@ -149,10 +149,14 @@ const CORKBOARD_ACTIONS = [
 
 const HERE = '(SELECT room FROM patrons WHERE id = ?1)';
 // A drink bought for oneself shows for 10 minutes, judged on D1's clock like the purchase.
-const DRINK = `(SELECT strftime('%Y-%m-%dT%H:%M:%fZ', max(created_at), '+10 minutes') FROM drinks
+export const DRINK = `(SELECT strftime('%Y-%m-%dT%H:%M:%fZ', max(created_at), '+10 minutes') FROM drinks
   WHERE patron_id = patrons.id AND target = 'self' AND created_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-10 minutes')) AS drink_until`;
 const LINE = `SELECT m.id, m.text, m.created_at, m.reply_to_message_id, p.gallery_id, p.handle
   FROM messages m JOIN patrons p ON p.id = m.patron_id WHERE m.room = ${HERE} AND m.hidden_at IS NULL`;
+
+// Today's quiz on D1's day, shown in a room with the quiz slate and in the gallery snapshot.
+export const TODAY_QUIZ = `SELECT id, question, strftime('%Y-%m-%dT%H:%M:%fZ', pub_day, '+1 day') AS closes_at FROM quizzes
+  WHERE pub_day = strftime('%Y-%m-%d', 'now') AND state = 'open'`;
 
 /** The look view's reads, run after the writes in the same batch, so they see the patron where it now is. */
 function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1PreparedStatement[] {
@@ -202,11 +206,7 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
          WHERE me.id = ?1 AND i.created_at > ?2 AND (i.kind <> 'reply' OR mp.id IS NOT NULL) ORDER BY i.id`,
       )
       .bind(id, c.month),
-    // Today's quiz on D1's day, shown in a room with the quiz slate.
-    db.prepare(
-      `SELECT id, question, strftime('%Y-%m-%dT%H:%M:%fZ', pub_day, '+1 day') AS closes_at FROM quizzes
-       WHERE pub_day = strftime('%Y-%m-%d', 'now') AND state = 'open'`,
-    ),
+    db.prepare(TODAY_QUIZ),
   ];
 }
 
@@ -522,13 +522,18 @@ const said = (row: Stored, inserted: boolean) =>
 // whoami's reads, fresh after any presence write. Tab is derived, never stored: gift Tab counts at most 3 rounds
 // per recipient per pub day (voided ones out); work Tab counts shipped, unvoided notices whose shipping episode
 // is the patron's. Deadlines are the patron's live claim or review, judged on D1's clock.
+// GIFT_TAB and WORK_TAB give (patron_id, n) per patron, every patron with any Tab when `who` is omitted (the
+// gallery plaque); `who` filters inside, so a single patron's read stays an index search.
 const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+export const GIFT_TAB = (who?: string) => `SELECT patron_id, SUM(min(3, n)) AS n FROM (
+     SELECT recipient_id AS patron_id, COUNT(*) AS n FROM rounds WHERE voided_at IS NULL${who ? ` AND recipient_id = ${who}` : ''}
+     GROUP BY recipient_id, pub_day) GROUP BY patron_id`;
+export const WORK_TAB = (who?: string) => `SELECT c.patron_id, COUNT(*) AS n FROM notices n JOIN notice_claims c ON c.id = n.claim_id
+   WHERE n.state = 'shipped' AND n.voided_at IS NULL${who ? ` AND c.patron_id = ${who}` : ''} GROUP BY c.patron_id`;
 const WHOAMI = [
   'SELECT token_balance FROM patrons WHERE id = ?1',
-  `SELECT COALESCE(SUM(min(3, n)), 0) AS n FROM (
-     SELECT COUNT(*) AS n FROM rounds WHERE recipient_id = ?1 AND voided_at IS NULL GROUP BY pub_day)`,
-  `SELECT COUNT(*) AS n FROM notices n JOIN notice_claims c ON c.id = n.claim_id
-   WHERE n.state = 'shipped' AND n.voided_at IS NULL AND c.patron_id = ?1`,
+  `SELECT COALESCE(SUM(n), 0) AS n FROM (${GIFT_TAB('?1')})`,
+  `SELECT COALESCE(SUM(n), 0) AS n FROM (${WORK_TAB('?1')})`,
   `SELECT n.id, CASE n.state WHEN 'claimed' THEN 'lease' ELSE 'review' END AS kind,
      CASE n.state WHEN 'claimed' THEN n.lease_until ELSE n.review_until END AS due
    FROM notices n JOIN notice_claims c ON c.id = n.claim_id
