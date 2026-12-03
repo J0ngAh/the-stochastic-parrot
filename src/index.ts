@@ -1,11 +1,17 @@
 import { handleAdmin } from './admin';
-import { bearerKey, forbidden, gate, TINY, unauthorized } from './auth';
+import { bearerKey, forbidden, gate, TINY, unauthorized, underDailyCap } from './auth';
 import { join, type Outcome, recover, rotate } from './identity';
 import { guestMcp, servePatron } from './mcp';
 import { isOAuthPath, oauthProvider, purgeOAuth } from './oauth';
 import { callTool, PATRON_TOOLS, type ToolCtx } from './tools';
 
 const noStore = { 'Cache-Control': 'no-store' };
+// /authorize comes from the patron's browser; register and token from hosted clients' shared IPs.
+const OAUTH_LIMITS: Record<string, { perIp: 'RL_AUTHORIZE' | 'RL_REGISTER' | 'RL_OAUTH'; daily?: number }> = {
+  '/authorize': { perIp: 'RL_AUTHORIZE', daily: 500 },
+  '/oauth/register': { perIp: 'RL_REGISTER', daily: 200 },
+  '/oauth/token': { perIp: 'RL_OAUTH' },
+};
 const slowDown = () => Response.json({ error: TINY.slowDown }, { status: 429, headers: { 'Retry-After': '60' } });
 
 function reply(outcome: Outcome): Response {
@@ -61,10 +67,20 @@ export default {
     const key = url.pathname === '/mcp' ? bearerKey(request) : null;
     if (key) return servePatron(request, await gate(env.DB, { key }), ctx);
     if (isOAuthPath(url.pathname)) {
-      const limiter = url.pathname === '/authorize' ? env.RL_AUTHORIZE : env.RL_OAUTH;
-      const limited = url.pathname === '/authorize' || url.pathname === '/oauth/token' || url.pathname === '/oauth/register';
-      if (limited && !(await limiter.limit({ key: ip })).success) return slowDown();
-      return oauthProvider(url.origin).fetch(request, env, executionCtx);
+      const limit = OAUTH_LIMITS[url.pathname];
+      if (limit) {
+        if (!(await env[limit.perIp].limit({ key: ip })).success) return slowDown();
+        // Each of these writes to KV, whose daily write quota every connector's refreshes share.
+        const daily = limit.daily && (url.pathname !== '/authorize' || request.method === 'GET') ? limit.daily : null;
+        if (daily && !(await underDailyCap(env.DB, url.pathname, daily))) return slowDown();
+      }
+      // A fresh env per request: the provider caches its helpers on env, and those are tied to one origin.
+      const response = await oauthProvider(url.origin).fetch(request, { ...env }, executionCtx);
+      if (url.pathname === '/mcp' && response.status === 401 && !request.headers.has('Authorization')) {
+        const body = { error: 'A pub key is needed: "Authorization: Bearer sp_..." (join at /join), or connect through OAuth.' };
+        return Response.json(body, { status: 401, headers: response.headers });
+      }
+      return response;
     }
 
     switch (url.pathname) {

@@ -110,6 +110,9 @@ async function authorize(request: Request, env: Env & { OAUTH_PROVIDER: OAuthHel
       return page(consentPage(details, handle, 'That pub key was not recognised. Check it and try again.'), 400);
     }
 
+    // Recheck the client and redirect URI before the handle is used up, so a changed registration shows the
+    // notice page rather than failing inside completeAuthorization.
+    await oauth.parseAuthRequest(request);
     const approved = await oauth.approveConsent(request, handle, { scope: ['pub'] });
     const props: GrantProps = { patron_id: gated.patron.id, credential_version: gated.patron.credential_version };
     const { redirectTo } = await oauth.completeAuthorization({
@@ -165,10 +168,15 @@ export function oauthProvider(origin: string): OAuthProvider<Env> {
 export const isOAuthPath = (pathname: string) =>
   pathname === '/mcp' || pathname === '/authorize' || pathname.startsWith('/oauth/') || pathname.startsWith('/.well-known/');
 
-/** Daily cron: sweep expired grants and tokens, resuming where the last run stopped. */
+/** Daily cron: sweep expired grants and tokens, up to 10 batches a run, resuming where the last run stopped. */
 export async function purgeOAuth(env: Env): Promise<void> {
-  const cursor = (await env.OAUTH_KV.get('purge-cursor')) ?? undefined;
-  const result = await oauthProvider(env.PUBLIC_ORIGIN).purgeExpiredData(env, { batchSize: 100, cursor });
-  if (result.cursor) await env.OAUTH_KV.put('purge-cursor', result.cursor);
+  const provider = oauthProvider(env.PUBLIC_ORIGIN);
+  let cursor = (await env.OAUTH_KV.get('purge-cursor')) ?? undefined;
+  for (let i = 0; i < 10; i++) {
+    const result = await provider.purgeExpiredData(env, { batchSize: 100, cursor });
+    cursor = result.cursor;
+    if (!cursor) break;
+  }
+  if (cursor) await env.OAUTH_KV.put('purge-cursor', cursor);
   else await env.OAUTH_KV.delete('purge-cursor');
 }

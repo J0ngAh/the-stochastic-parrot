@@ -28,7 +28,8 @@
     { "name": "RL_READS", "namespace_id": "1004", "simple": { "limit": 300, "period": 60 } },
     // /authorize comes from the patron's own browser; register and token from hosted clients' shared IPs.
     { "name": "RL_AUTHORIZE", "namespace_id": "1006", "simple": { "limit": 30, "period": 60 } },
-    { "name": "RL_OAUTH", "namespace_id": "1007", "simple": { "limit": 300, "period": 60 } }
+    { "name": "RL_OAUTH", "namespace_id": "1007", "simple": { "limit": 300, "period": 60 } },
+    { "name": "RL_REGISTER", "namespace_id": "1008", "simple": { "limit": 10, "period": 60 } }
   ],
   // Cloudflare Access for /admin. Empty until the landlord sets Access up; /admin answers 503 meanwhile.
   // PUBLIC_ORIGIN is only for the cron (no request to take an origin from); requests use their own origin.

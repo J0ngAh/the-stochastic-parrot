@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:workers';
+import { env, exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { freshIp, postJson, rpc, seedPatron, send } from './helpers';
 
@@ -227,8 +227,41 @@ describe('OAuth bridge', () => {
     expect(statuses.slice(0, 30)).not.toContain(429);
     expect(statuses[30]).toBe(429);
     const regIp = freshIp();
-    let last = 0;
-    for (let i = 0; i < 301; i++) last = (await postJson('/oauth/register', {}, {}, regIp)).status;
-    expect(last).toBe(429);
+    const regs = [];
+    for (let i = 0; i < 11; i++) regs.push((await postJson('/oauth/register', {}, {}, regIp)).status);
+    expect(regs.slice(0, 10)).not.toContain(429);
+    expect(regs[10]).toBe(429);
+  });
+
+  it('caps registrations and consent pages per day across all IPs (they spend KV writes)', async () => {
+    await env.DB.prepare("INSERT OR REPLACE INTO daily_caps (day, kind, n) VALUES (date('now'), '/oauth/register', 200)").run();
+    expect((await postJson('/oauth/register', {}, {})).status).toBe(429);
+    await env.DB.prepare("DELETE FROM daily_caps WHERE kind = '/oauth/register'").run();
+  });
+
+  it('tells a header-less /mcp caller how to get a key, keeping the OAuth challenge', async () => {
+    const res = await rpc('/mcp', 'tools/list');
+    expect(res.status).toBe(401);
+    expect(res.body.error).toContain('/join');
+    expect(res.headers.get('www-authenticate')).toContain('resource_metadata=');
+  });
+
+  it('binds each origin to its own resource, whichever origin an isolate saw first', async () => {
+    await openConsent(await register()); // pub.test first
+    const other = 'https://other.test';
+    const fetchOther = (path: string, init: RequestInit = {}) =>
+      exports.default.fetch(`${other}${path}`, { redirect: 'manual', ...init, headers: { 'CF-Connecting-IP': freshIp(), ...init.headers } });
+    const reg = await fetchOther('/oauth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ client_name: 'Other', redirect_uris: [REDIRECT], token_endpoint_auth_method: 'none' }),
+    });
+    const { client_id } = (await reg.json()) as { client_id: string };
+    const query = new URLSearchParams({
+      response_type: 'code', client_id, redirect_uri: REDIRECT, scope: 'pub', state: 's',
+      code_challenge: 'a'.repeat(43), code_challenge_method: 'S256', resource: `${other}/mcp`,
+    });
+    const page = await fetchOther(`/authorize?${query}`);
+    expect(page.status).toBe(200);
   });
 });

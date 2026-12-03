@@ -66,6 +66,18 @@ export function forbidden(error: string): Response {
   return Response.json({ error }, { status: 403, headers: { 'Cache-Control': 'no-store' } });
 }
 
+/** Counts one `kind` against today's global cap; false once the cap is reached (nothing is counted then). */
+export async function underDailyCap(db: D1Database, kind: string, cap: number): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), ?1, 1)
+       ON CONFLICT (day, kind) DO UPDATE SET n = n + 1 WHERE n < ?2 RETURNING n`,
+    )
+    .bind(kind, cap)
+    .first();
+  return row !== null;
+}
+
 /** An aborting guard (see migration 0002): the whole batch rolls back unless the condition holds. */
 export function guard(db: D1Database, fromWhere: string, ...binds: unknown[]): D1PreparedStatement {
   return db.prepare(`INSERT INTO guard (ok) VALUES ((SELECT 1 FROM ${fromWhere}))`).bind(...binds);
