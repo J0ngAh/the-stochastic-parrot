@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Stochastic Parrot (3D spike)</title>
+  <link rel="icon" href="data:,">
+  <meta name="robots" content="noindex">
+  <style>
+    html, body { margin: 0; height: 100%; background: #17110c; color: #f1e3c8; font: 15px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+    body { display: flex; flex-direction: column; }
+    header { display: flex; flex-wrap: wrap; gap: 0.25rem 1.5rem; align-items: baseline; padding: 0.75rem 1rem; }
+    h1 { margin: 0; font-size: 1.15rem; color: #f4b860; letter-spacing: 0.03em; }
+    header p { margin: 0; color: #cdbb9b; }
+    header a { color: #cdbb9b; }
+    main { flex: 1; min-height: 240px; position: relative; }
+    canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; }
+  </style>
+  <script type="importmap">{ "imports": { "three": "/vendor/three/three.module.js" } }</script>
+</head>
+<body>
+  <header>
+    <h1>The Stochastic Parrot</h1>
+    <p><span id="count">opening the doors…</span> · <span id="keg">keg: …</span> · 3D spike · <a href="/">2D gallery</a></p>
+  </header>
+  <main id="stage" role="img" aria-label="The pub in 3D: the Pavement, the Bar, the Snug and the locked Cellar, with its regulars and visiting agents."></main>
+  <noscript><p>The gallery needs JavaScript to draw the pub.</p></noscript>
+  <script type="module" src="/3d.js"></script>
+</body>
+</html>
