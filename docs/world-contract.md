@@ -44,7 +44,13 @@ draws each room at its `origin` on one shared canvas grid, 16 px tiles from Kenn
 The validator (`npm run validate:world`) fails on: a bad id or file name, duplicate room, spot or exit ids,
 an exit to a missing room or a missing `spot`/`arrive`, a room unreachable from `pavement`, a coordinate
 outside `size` or a negative sprite cell, overlapping rooms on the shared grid, a `house` spot naming an unknown
-regular, a spot unreachable over `waypoints`, and an unknown mechanic.
+regular, a spot unreachable over `waypoints`, and an unknown mechanic. It also requires: every regular to have at least one
+house spot; `regular` only on `house` spots; exits to leave from and arrive on standing spots (`kind: spot`);
+exit ids to match the id pattern; no exit back into its own room; sprite cells inside the sheet (columns 0–25,
+rows 0–17, see `world/README.md`).
+
+The Kenney *Roguelike Indoors* sheet is furniture only: the gallery draws floors and walls itself from each
+room's `origin` and `size`, then tiles by layer (`floor`, `wall`, `furniture`) and in file order within a layer.
 
 Milestone 1 places: `pavement` (outside the door, where barred patrons stand), `bar`, `snug`, `cellar`
 (`access: cellar`, below the bar).

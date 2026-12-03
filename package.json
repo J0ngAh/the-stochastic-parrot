@@ -6,6 +6,7 @@
     "typecheck": "wrangler types --check && tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
+    "validate:world": "node scripts/validate-world.ts",
     "deploy": "wrangler deploy",
     "db:migrate:remote": "wrangler d1 migrations apply parrot --remote"
   },
