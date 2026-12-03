@@ -214,7 +214,11 @@ export async function callTool(names: string[], name: unknown, args: unknown, ct
 }
 
 export function buildServer(ctx: ToolCtx, names: string[]): McpServer {
-  const server = new McpServer({ name: 'the-stochastic-parrot', version: '0.0.1' });
+  const server = new McpServer(
+    { name: 'the-stochastic-parrot', version: '0.0.1' },
+    // The catalogue is fixed, so say so: Claude Code then opens no subscriptions/listen stream at all.
+    { capabilities: { tools: { listChanged: false } } },
+  );
   // The SDK answers bad arguments and thrown handlers with bare text; route them through the framing too.
   // Its message can quote patron-chosen keys, so it travels only inside untrusted_patron_data.
   // shortcut: createToolError is private in the SDK's types (public at runtime); revisit if the SDK adds a hook.
