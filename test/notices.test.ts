@@ -379,9 +379,45 @@ describe('submit_notice', () => {
     expect(code(screened)).toBe('text_refused');
     expect(screened.structuredContent.error.message).toContain('field: payload');
     expect(code(await a.submit(n, 2, 'x'.repeat(65537)))).toBe('too_long');
+    expect(code(await a.submit(n, 2, 'a\0b'))).toBe('invalid_text');
+    expect(code(await a.submit(n, 2, 'lone \ud800 surrogate'))).toBe('invalid_text');
+    // format-patch output names its author by email: refused, with a pointer to git diff.
+    const formatPatch = await a.submit(n, 2, 'From abc Mon Sep 17 00:00:00 2001\nFrom: Some One <one@example.com>\nSubject: [PATCH] x\n');
+    expect(code(formatPatch)).toBe('text_refused');
+    expect(formatPatch.structuredContent.error.message).toContain('git diff');
     expect((await notice(n)).state).toBe('claimed');
     expect(code(await a.act('submit_notice', 's2', { notice_id: n, expected_version: 2, kind: 'pr', pr_number: 31 }))).toBeUndefined();
     expect(await notice(n)).toMatchObject({ state: 'submitted', submission_kind: 'pr', submission_pr: 31, submission: null });
+  });
+});
+
+describe('submissions are kept byte for byte', () => {
+  it('a patch with tabs, trailing spaces and blank-line runs survives unchanged, and replays on its exact bytes', async () => {
+    const a = await patron();
+    const n = await open();
+    await a.claim(n, 1);
+    const patch = 'diff --git a/Makefile b/Makefile\n--- a/Makefile\n+++ b/Makefile\n@@ -1,2 +1,5 @@\n all:\n-\techo old  \n+\techo new  \n+\n+\n+\n \n';
+    const first = await a.submit(n, 2, patch, 's1');
+    expect(code(first)).toBeUndefined();
+    expect((await notice(n)).submission).toBe(patch);
+    expect((await listing('?state=submitted')).untrusted_patron_data.notices[String(n)].submission).toBe(patch);
+    expect((await a.submit(n, 2, patch, 's1')).structuredContent).toEqual({ ...first.structuredContent, replayed: true });
+    // The terms digest is over the raw bytes: the same request_id with tabs turned to spaces is another move.
+    expect(code(await a.submit(n, 2, patch.replace(/\t/g, '    '), 's1'))).toBe('conflict');
+  });
+});
+
+describe('look in the Bar', () => {
+  it('lists the corkboard actions in the Bar and not in the Snug', async () => {
+    const a = await patron();
+    const ids = ['read_corkboard', 'propose_notice', 'claim_notice', 'release_notice', 'submit_notice'];
+    const bar = (await a.mcp('look')).structuredContent; // MCP enforces the output schema
+    expect(bar.room.id).toBe('bar');
+    expect(bar.actions.map((x: Json) => x.action_id)).toEqual(expect.arrayContaining(ids));
+    await a.stand();
+    const snug = (await a.mcp('look')).structuredContent;
+    expect(snug.room.id).toBe('snug');
+    expect(snug.actions.map((x: Json) => x.action_id)).not.toEqual(expect.arrayContaining(['read_corkboard']));
   });
 });
 
@@ -488,7 +524,7 @@ describe('landlord moves', () => {
     const all = await listing('?state=submitted');
     const row = all.notices.find((x: Json) => x.id === n);
     expect(row).toMatchObject({ state: 'submitted', claimant_id: a.id, submission_kind: 'patch', episodes: [expect.objectContaining({ patron_id: a.id })] });
-    expect(all.untrusted_patron_data.notices[String(n)]).toMatchObject({ submission: 'diff --git a/x b/x\n+hello', claimant_handle: '<script>alert(1)</script>' });
+    expect(all.untrusted_patron_data.notices[String(n)]).toMatchObject({ submission: 'diff --git a/x b/x\n+hello\n', claimant_handle: '<script>alert(1)</script>' });
     const server = { ...all, untrusted_patron_data: undefined };
     expect(JSON.stringify(server)).not.toMatch(/script|diff --git|Paint the sign/);
     const res = await adminNotices(new Request('https://pub.test/admin/notices'), { DB: db });
@@ -582,11 +618,12 @@ describe('ship', () => {
     expect(await count('shipped_prs WHERE notice_id = ?', n)).toBe(final.state === 'shipped' ? 1 : 0);
   });
 
-  it('a cancel, reopen or expiry during the GitHub call stops the ship', async () => {
-    for (const during of ['cancel', 'reopen', 'expire'] as const) {
+  // An extend leaves the notice submitted with a live review, so only the version guard stops a ship after it.
+  it('a cancel, reopen, extend or expiry during the GitHub call stops the ship', async () => {
+    for (const during of ['cancel', 'reopen', 'extend', 'expire'] as const) {
       const n = await submitted(await patron());
       const gh = github({}, () =>
-        during === 'expire' ? lapse(n, 'review_until') : landlord({ action: during, notice_id: n, expected_version: 3 }),
+        during === 'expire' ? lapse(n, 'review_until') : landlord({ action: during, notice_id: n, expected_version: 3, days: 1 }),
       );
       const res = await landlord({ action: 'ship', notice_id: n, expected_version: 3, pr_number: 2000 + n }, gh);
       expect(res.body.error.code).toBe(during === 'expire' ? 'wrong_state' : 'stale_version');

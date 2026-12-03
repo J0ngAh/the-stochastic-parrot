@@ -60,6 +60,22 @@ function clean(fields: Record<string, string>, maxBytes: number, optional: strin
   return out;
 }
 const failed = (x: Record<string, string> | CallToolResult): x is CallToolResult => 'isError' in x;
+
+/**
+ * A patch or room file, kept byte for byte so it still applies: refused when empty, not well-formed text or
+ * holding NUL, over 64 KB (UTF-8), or when the raw text or its normalised copy trips the screen.
+ */
+function work(raw: string): CallToolResult | null {
+  if (!raw.isWellFormed() || raw.includes('\0')) return fail('invalid_text', 'The payload must be UTF-8 text with no NUL bytes.');
+  if (!raw.trim()) return fail('empty', 'payload is empty.');
+  if (new TextEncoder().encode(raw).length > SUBMISSION_BYTES) return fail('too_long', `Keep it to ${SUBMISSION_BYTES / 1024} KB (UTF-8).`);
+  if (screen({ payload: raw }) || screen({ payload: normaliseText(raw).replace(/[\u200C\u200D]/g, '') })) {
+    // git format-patch output carries its author's email in the From: line.
+    const hint = ' For a patch, send `git diff` output, not `git format-patch`.';
+    return fail('text_refused', TINY.refused.replace('field: text', 'field: payload') + hint);
+  }
+  return null;
+}
 const digest = (value: unknown) => sha256Hex(canonical(value));
 
 /** True when the patron is at the corkboard (or comes back in at the door, which is in the Bar). */
@@ -364,12 +380,9 @@ registerAction('submit_notice', {
     if (pr ? params.pr_number === undefined || params.payload !== undefined : params.payload === undefined || params.pr_number !== undefined) {
       return fail('invalid_call', 'patch and room take a payload; pr takes a pr_number. Send exactly one.');
     }
-    let payload: string | null = null;
-    if (!pr) {
-      const text = clean({ payload: params.payload! }, SUBMISSION_BYTES);
-      if (failed(text)) return text;
-      payload = text.payload;
-    }
+    const payload = pr ? null : params.payload!;
+    const refused = payload === null ? null : work(payload);
+    if (refused) return refused;
     const db = env.DB;
     const t = receiptTime(p, requestId);
     const result = await runMove(db, p, requestId, {
