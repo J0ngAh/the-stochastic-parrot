@@ -545,6 +545,8 @@ function update(now, dt) {
     const e = people.get(p.id);
     const room = findRoom(p.room);
     const where = e && room && position(p, room, now);
+    // A room or spot this page doesn't know: not drawn at the scene's origin.
+    if (e) for (const o of [e.root, e.label, e.bubble]) if (o) o.visible = Boolean(where);
     if (!where) continue;
     const key = `${p.room}/${p.spot}`;
     const n = crowd.get(key) ?? 0;
