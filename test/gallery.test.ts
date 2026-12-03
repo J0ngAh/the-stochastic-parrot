@@ -6,8 +6,9 @@ import { route } from '../public/path.js';
 import { HOUSE_SPOTS, REGULARS, ROOMS } from '../src/world';
 import { send } from './helpers';
 
-// Every page source the gallery ships, as text, read at build time (workerd has no file system).
-const sources = import.meta.glob('../public/**/*.{js,html}', { query: '?raw', import: 'default', eager: true }) as Record<
+// Every page source the gallery ships, as text, read at build time (workerd has no file system). Vendored
+// three.js is not ours and is left out.
+const sources = import.meta.glob(['../public/**/*.{js,html}', '!../public/vendor/**'], { query: '?raw', import: 'default', eager: true }) as Record<
   string,
   string
 >;
@@ -17,7 +18,8 @@ describe('gallery', () => {
     const res = await send('/');
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('text/html');
-    expect(res.raw).toContain('<canvas id="pub"');
+    expect(res.raw).toContain('<main id="stage"');
+    expect(res.raw).toContain('src="/gallery3d.js"');
     expect(res.raw).not.toContain('opens soon');
   });
 
@@ -64,7 +66,8 @@ describe('gallery', () => {
 
   it('never hands text to the HTML parser in public/', () => {
     const files = Object.keys(sources);
-    expect(files.length).toBeGreaterThanOrEqual(3);
+    expect(files).toEqual(expect.arrayContaining(['../public/index.html', '../public/gallery3d.js', '../public/path.js']));
+    expect(files.some((f) => f.includes('/vendor/'))).toBe(false);
     const banned = /\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write(ln)?)\b/;
     const hits = files.filter((f) => banned.test(sources[f]));
     expect(hits).toEqual([]);
