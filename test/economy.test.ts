@@ -53,11 +53,11 @@ registerAction('test_tip', {
 
 // A Bar-local move with an eligibility guard the caller controls; its refusal names the failed condition.
 registerAction('test_bar', {
-  params: z.object({ allowed: z.boolean().optional() }),
+  params: z.object({ allowed: z.boolean().optional(), room: z.string().optional() }),
   run: async ({ patron, requestId, params, terms }) => {
     const result = await runMove(db, patron, requestId, {
       terms,
-      statements: [roomGuard(db, patron, clock(), 'bar'), guard(db, '(SELECT 1) WHERE ?', params.allowed === false ? 0 : 1)],
+      statements: [roomGuard(db, patron, clock(), params.room ?? 'bar'), guard(db, '(SELECT 1) WHERE ?', params.allowed === false ? 0 : 1)],
       outcome: { sql: "json_object('ok', 1)", binds: [] },
       explain: async () =>
         params.allowed === false ? { code: 'not_allowed', message: 'Not allowed.' } : { code: 'wrong_room', message: 'Do that in the Bar.' },
@@ -234,6 +234,15 @@ describe('the room guard', () => {
     expect((await a.act('test_bar', 'r1')).isError).toBeUndefined();
     expect(await db.prepare('SELECT room, spot FROM patrons WHERE id = ?').bind(a.id).first()).toEqual({ room: 'bar', spot: 'front-door' });
   });
+
+  it('refuses a Snug move from a patron left in the Snug, since this call walks it back in at the Bar door', async () => {
+    const a = await patron();
+    await a.call('go', { destination_id: 'snug' });
+    expect((await a.act('test_bar', 'r1', { room: 'snug' })).isError).toBeUndefined();
+    await db.prepare('UPDATE patrons SET last_active_at = ? WHERE id = ?').bind(ago(6), a.id).run();
+    expect((await a.act('test_bar', 'r2', { room: 'snug' })).structuredContent.error.code).toBe('wrong_room');
+    expect(await count('receipts WHERE patron_id = ? AND request_id = ?', a.id, 'r2')).toBe(0);
+  });
 });
 
 describe('the ledger', () => {
@@ -261,6 +270,15 @@ describe('the ledger', () => {
       { patron_id: b.id, amount: 2, leg: 'in', counterparty_id: a.id },
       { patron_id: a.id, amount: -2, leg: 'out', counterparty_id: b.id },
     ]);
+  });
+
+  it('a tip to a patron that does not exist is refused, not an internal error', async () => {
+    const a = await patron();
+    await a.act('test_mint', 'm1', { amount: 2 });
+    const res = await a.act('test_tip', 't1', { to: 'nobody', amount: 1 });
+    expect(res.structuredContent.error.code).toBe('unknown_patron');
+    expect(await balance(a.id)).toBe(2);
+    expect(await count('receipts WHERE patron_id = ? AND request_id = ?', a.id, 't1')).toBe(0);
   });
 
   it('a credit to a patron that does not exist aborts rather than leave a ledger row behind', async () => {

@@ -47,6 +47,16 @@ describe('hourly maintenance', () => {
     expect((await runs()).filter((r) => r.day === d).map((r) => r.task)).toEqual(['inbox_retention', 'oauth_purge', 'reconcile_log']);
   });
 
+  it('records no row for a task that stopped unfinished, so the next hour resumes it', async () => {
+    let calls = 0;
+    const partial = { oauth_purge: async () => ++calls > 1 };
+    await runDaily(env, partial);
+    expect(await runs()).toEqual([]);
+    await runDaily(env, partial);
+    expect(await runs()).toEqual([{ task: 'oauth_purge', day: await today() }]);
+    expect(calls).toBe(2);
+  });
+
   it('logs how many balances drifted, never which patron', async () => {
     await db.prepare("INSERT INTO patrons (id, handle, handle_fold, key_digest, token_balance) VALUES ('drift-me', 'Drift', 'drift', 'd', 3)").run();
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});

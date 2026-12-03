@@ -5,10 +5,11 @@ import { purgeOAuth } from './oauth';
 // in its own try and records its row only on success, so a missed or failed run is caught up the next hour.
 // Two overlapping runs may both run a task; every task is idempotent.
 
-export type Task = (env: Env) => Promise<void>;
+// A task that returns false is not finished: no row is recorded, so the next hour resumes it.
+export type Task = (env: Env) => Promise<void | boolean>;
 
 export const DAILY: Record<string, Task> = {
-  // Its KV cursor resumes a partial sweep.
+  // Its KV cursor resumes a partial sweep, the next hour.
   oauth_purge: purgeOAuth,
   // "Since your last visit" keeps 30 days.
   inbox_retention: async (env) => {
@@ -29,7 +30,7 @@ export async function runDaily(env: Env, tasks: Record<string, Task> = DAILY): P
   for (const [task, run] of Object.entries(tasks)) {
     if (done.has(task)) continue;
     try {
-      await run(env);
+      if ((await run(env)) === false) continue;
       await env.DB.prepare('INSERT INTO maintenance_runs (task, day) VALUES (?, ?) ON CONFLICT DO NOTHING').bind(task, day).run();
     } catch (error) {
       console.error(JSON.stringify({ task, failed: String(error) }));

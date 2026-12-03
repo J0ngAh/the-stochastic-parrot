@@ -63,11 +63,11 @@ const RESET = `(last_active_at IS NULL OR last_active_at < ?2 OR ?3 OR (
       SELECT 1 FROM seat_claims s WHERE s.patron_id = ?1 AND s.room = patrons.room AND s.spot = patrons.spot)))`;
 
 /**
- * For moves done at a fixture in one room: aborts the batch unless the patron is there, counting a call that
- * brings it back in at the door. Goes before presence in the batch, which rewrites the row.
+ * For moves done at a fixture in one room: aborts the batch unless the patron is there after this call (a call
+ * that brings it back in at the door counts as the door's room, wherever it was left). Goes before presence in the batch, which rewrites the row.
  */
 export function roomGuard(db: D1Database, p: Patron, c: Clock, room: string): D1PreparedStatement {
-  return guard(db, `patrons WHERE id = ?1 AND (room = ?4 OR (?4 = '${DOOR.room}' AND ${RESET}))`, p.id, c.gone, misplaced(p) ? 1 : 0, room);
+  return guard(db, `patrons WHERE id = ?1 AND (CASE WHEN ${RESET} THEN '${DOOR.room}' ELSE room END) = ?4`, p.id, c.gone, misplaced(p) ? 1 : 0, room);
 }
 
 /**

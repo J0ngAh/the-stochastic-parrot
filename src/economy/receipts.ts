@@ -49,6 +49,7 @@ export const REFUSALS = {
     message: 'That move may or may not have gone through. Send it again with the same request_id to find out.',
   },
   insufficient: { code: 'insufficient_tokens', message: 'Not enough pub tokens for that.' },
+  unknownPatron: { code: 'unknown_patron', message: 'No such patron.' },
 } satisfies Record<string, Refusal>;
 
 /** Canonical JSON: object keys sorted at every depth, undefined dropped, so equal terms compare as equal text. */
@@ -105,6 +106,8 @@ export async function afterFailure(
   // A concurrent twin committed first: its row answers.
   if (text.includes(how.key)) return (await how.reread()) ?? REFUSALS.tryAgain;
   if (text.includes('token_balance')) return REFUSALS.insufficient;
+  // A ledger leg whose patron does not exist (ledger.ts resolves the id by subquery into a NOT NULL column).
+  if (text.includes('token_txs.patron_id')) return REFUSALS.unknownPatron;
   const mapped = how.constraints?.find(([needle]) => text.includes(needle));
   if (mapped) return mapped[1];
   if (bug(error)) throw error;
