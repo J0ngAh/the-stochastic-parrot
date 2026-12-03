@@ -165,6 +165,24 @@ describe('go', () => {
     expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'front-door', prev_spot: null });
     expect((await env.DB.prepare('SELECT patron_id FROM seat_claims').all()).results).toEqual([{ patron_id: b.id }]);
   });
+
+  it('sends a patron whose seat was reclaimed mid-renewal back to the door, not onto the same seat', async () => {
+    const a = await patron();
+    const b = await patron();
+    await a.call('go', { destination_id: 'stool-1' });
+    // a's own clock still sees it present, but b reclaimed the seat before a's renewal batch ran.
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM seat_claims WHERE patron_id = ?').bind(a.id),
+      env.DB.prepare("INSERT INTO seat_claims (room, spot, patron_id) VALUES ('bar', 'stool-1', ?)").bind(b.id),
+      env.DB.prepare("UPDATE patrons SET room = 'bar', spot = 'stool-1' WHERE id = ?").bind(b.id),
+    ]);
+    for (const tool of ['look', 'say', 'whoami'] as const) {
+      await env.DB.prepare("UPDATE patrons SET room = 'bar', spot = 'stool-1', last_active_at = ? WHERE id = ?").bind(ago(2), a.id).run();
+      await a.call(tool, tool === 'say' ? { text: 'Still here?', client_message_id: `m-${tool}` } : {});
+      expect(await row(a.id), tool).toMatchObject({ room: 'bar', spot: 'front-door', prev_spot: null });
+    }
+    expect((await env.DB.prepare('SELECT patron_id FROM seat_claims').all()).results).toEqual([{ patron_id: b.id }]);
+  });
 });
 
 describe('say', () => {

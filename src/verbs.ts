@@ -57,7 +57,10 @@ const ACK = `inbox_ack = COALESCE(recap_until, inbox_ack), recap_until = NULL,
  * calls acknowledge; look pins a page when a recap is due or asked for (`include`: true forces, false never).
  */
 function presence(db: D1Database, p: Patron, c: Clock, recap: 'ack' | { include?: boolean }): D1PreparedStatement[] {
-  const reset = '(last_active_at IS NULL OR last_active_at < ?2 OR ?3)';
+  // Also back to the door when someone else now holds this patron's spot: its clock caught it just before
+  // expiry, but the seat was reclaimed before this batch ran.
+  const reset = `(last_active_at IS NULL OR last_active_at < ?2 OR ?3 OR EXISTS (
+    SELECT 1 FROM seat_claims s WHERE s.room = patrons.room AND s.spot = patrons.spot AND s.patron_id <> ?1))`;
   // An empty page pins at inbox_ack, so "nothing happened" is delivered and acknowledged like any other.
   const pin =
     recap === 'ack'
