@@ -107,8 +107,8 @@ export function presence(db: D1Database, p: Patron, c: Clock, recap: 'ack' | { i
   ];
 }
 
-type Me = { gallery_id: string; room: string; spot: string; recap_until: number | null; recap_from: string | null; more: number };
-type Other = { gallery_id: string; handle: string; spot: string; last_active_at: string };
+type Me = { gallery_id: string; room: string; spot: string; recap_until: number | null; recap_from: string | null; more: number; drink_until: string | null };
+type Other = { gallery_id: string; handle: string; spot: string; last_active_at: string; drink_until: string | null };
 type Claim = { spot: string; gallery_id: string };
 type Line = { id: number; text: string; created_at: string; reply_to_message_id: number | null; gallery_id: string; handle: string };
 // One inbox row with its source, resolved by kind (one LEFT JOIN per source): null where the source is gone.
@@ -135,6 +135,9 @@ const CLAIM_KINDS = "'claim_lost', 'claim_revoked', 'notice_reopened', 'notice_c
 const PROPOSAL_KINDS = "'proposal_opened', 'proposal_rejected'";
 
 const HERE = '(SELECT room FROM patrons WHERE id = ?1)';
+// A drink bought for oneself shows for 10 minutes, judged on D1's clock like the purchase.
+const DRINK = `(SELECT strftime('%Y-%m-%dT%H:%M:%fZ', max(created_at), '+10 minutes') FROM drinks
+  WHERE patron_id = patrons.id AND target = 'self' AND created_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-10 minutes')) AS drink_until`;
 const LINE = `SELECT m.id, m.text, m.created_at, m.reply_to_message_id, p.gallery_id, p.handle
   FROM messages m JOIN patrons p ON p.id = m.patron_id WHERE m.room = ${HERE} AND m.hidden_at IS NULL`;
 
@@ -143,14 +146,14 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
   return [
     db
       .prepare(
-        `SELECT gallery_id, room, spot, recap_until, recap_from, EXISTS (
+        `SELECT gallery_id, room, spot, recap_until, recap_from, ${DRINK}, EXISTS (
            SELECT 1 FROM inbox WHERE recipient_id = ?1 AND id > COALESCE(patrons.recap_until, patrons.inbox_ack) AND created_at > ?2
          ) AS more FROM patrons WHERE id = ?1`,
       )
       .bind(id, c.month),
     db
       .prepare(
-        `SELECT gallery_id, handle, spot, last_active_at FROM patrons
+        `SELECT gallery_id, handle, spot, last_active_at, ${DRINK} FROM patrons
          WHERE room = ${HERE} AND id <> ?1 AND last_active_at >= ?2 AND status = 'active' ORDER BY last_active_at DESC LIMIT ${PRESENT}`,
       )
       .bind(id, c.gone),
@@ -191,13 +194,15 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
 
 type Rows = { me: Me | null; others: Other[]; claims: Claim[]; talk: Line[]; recap: Item[] | null };
 
+const drink = (x: { drink_until: string | null }) => (x.drink_until ? { drink_until: x.drink_until } : {});
+
 function view(roomId: string, rows: Rows, c: Clock): Framed {
   const r = roomById(roomId)!;
   const handles: Record<string, string> = {};
   const claimed = new Map(rows.claims.map((x) => [x.spot, x.gallery_id]));
   const out: Framed = {
     room: { id: r.id, name: r.name, description: r.description, locked: r.access !== 'open' },
-    you: rows.me ? { id: rows.me.gallery_id, spot: rows.me.spot } : null,
+    you: rows.me ? { id: rows.me.gallery_id, spot: rows.me.spot, ...drink(rows.me) } : null,
     exits: r.exits.map((e) => ({ id: e.id, to: e.to, locked: roomById(e.to)!.access !== 'open' })),
     seats: r.spots
       .filter((s) => s.kind !== 'spot')
@@ -212,7 +217,7 @@ function view(roomId: string, rows: Rows, c: Clock): Framed {
       })),
       ...rows.others.map((o) => {
         handles[o.gallery_id] = o.handle;
-        return { id: o.gallery_id, kind: 'patron', spot: o.spot, state: o.last_active_at >= c.idle ? 'active' : 'idle' };
+        return { id: o.gallery_id, kind: 'patron', spot: o.spot, state: o.last_active_at >= c.idle ? 'active' : 'idle', ...drink(o) };
       }),
     ],
     actions: [],
