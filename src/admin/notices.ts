@@ -110,7 +110,8 @@ async function githubCheck(fetchGitHub: Fetch, token: string | undefined, repo: 
       },
     });
     if (!res.ok) return failed(`GitHub answered ${res.status}`);
-    pull = await res.json();
+    pull = await res.json<Pull>().catch(() => undefined) ?? null;
+    if (!pull) return failed('GitHub sent an unreadable answer');
   } catch {
     return failed('GitHub could not be reached');
   }
@@ -276,7 +277,7 @@ async function create(db: D1Database, b: Body): Promise<Response> {
   // shortcut: no idempotency key on create; a rare duplicate is cancelled by hand. Add a form key if it ever happens.
   const title = text(b.title);
   const body = text(b.body, '');
-  if (!title || body === undefined || body === null) return refuse('invalid', 'title (text) is needed; body is text.');
+  if (!title?.trim() || body === undefined || body === null) return refuse('invalid', 'title (text) is needed; body is text.');
   const t = terms(b);
   if (t instanceof Response) return t;
   try {
@@ -362,7 +363,7 @@ async function approveReclaim(db: D1Database, e: number): Promise<Response> {
 
 type Listed = Record<string, unknown> & { id: number; title: string; body: string; acceptance: string | null; submission: string | null };
 
-/** Every notice (newest first, `?state=` to filter, e.g. submitted), its episodes, and its text as JSON data. */
+/** Every notice (newest first, `?state=` filters on the effective state, e.g. submitted), its episodes, and its text as JSON data. */
 async function list(db: D1Database, url: URL): Promise<Response> {
   const state = url.searchParams.get('state');
   const [notices, episodes] = await db.batch([
@@ -371,14 +372,14 @@ async function list(db: D1Database, url: URL): Promise<Response> {
         `SELECT ${SERVER}, n.title, n.body, n.acceptance, n.submission, pp.handle AS proposer_handle, cp.handle AS claimant_handle
          FROM notices n LEFT JOIN notice_claims c ON c.id = n.claim_id
          LEFT JOIN patrons pp ON pp.id = n.proposer_id LEFT JOIN patrons cp ON cp.id = c.patron_id
-         WHERE ?1 IS NULL OR n.state = ?1 ORDER BY n.id DESC LIMIT 100`,
+         WHERE ?1 IS NULL OR ${eff(NOW, 'n.')} = ?1 ORDER BY n.id DESC LIMIT 100`,
       )
       .bind(state),
     db
       .prepare(
         `SELECT c.id, c.notice_id, c.patron_id, c.claimed_at, c.ended_at, c.end_reason, a.created_at AS approved_at, a.consumed_at
          FROM notice_claims c LEFT JOIN reclaim_approvals a ON a.episode_id = c.id
-         WHERE c.notice_id IN (SELECT id FROM notices WHERE ?1 IS NULL OR state = ?1 ORDER BY id DESC LIMIT 100) ORDER BY c.id`,
+         WHERE c.notice_id IN (SELECT id FROM notices WHERE ?1 IS NULL OR ${eff(NOW, '')} = ?1 ORDER BY id DESC LIMIT 100) ORDER BY c.id`,
       )
       .bind(state),
   ]);

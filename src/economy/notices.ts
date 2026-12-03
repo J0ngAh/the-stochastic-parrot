@@ -67,6 +67,11 @@ const failed = (x: Record<string, string> | CallToolResult): x is CallToolResult
  */
 function work(raw: string): CallToolResult | null {
   if (!raw.isWellFormed() || raw.includes('\0')) return fail('invalid_text', 'The payload must be UTF-8 text with no NUL bytes.');
+  // Trojan Source: bidi overrides and isolates make reviewed code differ from what runs; other controls hide text.
+  // eslint-disable-next-line no-control-regex -- matching control characters is the point
+  if (/[\u0001-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/u.test(raw)) {
+    return fail('invalid_text', 'The payload may not hold control characters (other than tab and newlines) or bidi overrides.');
+  }
   if (!raw.trim()) return fail('empty', 'payload is empty.');
   if (new TextEncoder().encode(raw).length > SUBMISSION_BYTES) return fail('too_long', `Keep it to ${SUBMISSION_BYTES / 1024} KB (UTF-8).`);
   if (screen({ payload: raw }) || screen({ payload: normaliseText(raw).replace(/[\u200C\u200D]/g, '') })) {
@@ -155,7 +160,7 @@ registerAction('read_corkboard', {
     }
     const texts: Record<string, { title: string; body: string; acceptance: string | null }> = {};
     const notices = rows.map((r) => {
-      texts[String(r.id)] = { title: r.title, body: r.body, acceptance: r.acceptance };
+      if (!r.hidden) texts[String(r.id)] = { title: r.title, body: r.body, acceptance: r.acceptance };
       return {
         notice_id: String(r.id),
         state: r.eff,
@@ -168,6 +173,7 @@ registerAction('read_corkboard', {
         lease_until: r.eff === 'claimed' ? r.lease_until : null,
         review_until: r.eff === 'submitted' ? r.review_until : null,
         yours: r.holder === p.id && (r.eff === 'claimed' || r.eff === 'submitted'),
+        hidden: !!r.hidden,
       };
     });
     return ok({ receipt_id: requestId, replayed: false, action_id: terms.action_id, result: { notices }, untrusted_patron_data: { notices: texts } });
@@ -186,17 +192,25 @@ type Board = {
   lease_until: string | null;
   review_until: string | null;
   holder: string | null;
+  hidden: number;
   title: string;
   body: string;
   acceptance: string | null;
 };
-// Live and open notices that are not hidden, plus the caller's own proposals (?1).
+// Live and open notices that are not hidden, plus the caller's own proposals (?1; a rejection shows for 7 days). A
+// hidden notice the caller still holds stays listed, so it can release or submit, with its text withheld. The
+// caller's own items first, then live notices, newest first, so old notices never push a new one off the board.
 const CORKBOARD = `SELECT * FROM (
     SELECT n.id, ${eff(NOW, 'n.')} AS eff, n.state, n.proposer_id, n.version, n.bounty_base, n.max_payout, n.repo, n.issue,
-      n.target_branch, n.lease_until, n.review_until, c.patron_id AS holder, n.title, n.body, n.acceptance
-    FROM notices n LEFT JOIN notice_claims c ON c.id = n.claim_id WHERE n.hidden_at IS NULL)
-  WHERE eff IN ('open', 'claimed', 'submitted') OR (proposer_id = ?1 AND state IN ('proposed', 'rejected'))
-  ORDER BY id LIMIT 50`;
+      n.target_branch, n.lease_until, n.review_until, c.patron_id AS holder, n.hidden_at IS NOT NULL AS hidden,
+      n.updated_at, n.title, n.body, n.acceptance
+    FROM notices n LEFT JOIN notice_claims c ON c.id = n.claim_id
+    WHERE n.hidden_at IS NULL OR (c.patron_id = ?1 AND c.ended_at IS NULL))
+  WHERE eff IN ('open', 'claimed', 'submitted') OR (proposer_id = ?1 AND NOT hidden AND (state = 'proposed'
+    OR (state = 'rejected' AND updated_at > strftime(${ISO}, 'now', '-7 days'))))
+  ORDER BY CASE WHEN (holder = ?1 AND eff IN ('claimed', 'submitted')) OR (proposer_id = ?1 AND state IN ('proposed', 'rejected')) THEN 0
+                WHEN eff IN ('open', 'claimed', 'submitted') THEN 1 ELSE 2 END, id DESC
+  LIMIT 50`;
 
 registerAction('propose_notice', {
   // Schema bounds are loose (characters); clean() judges the normalised text in bytes and answers too_long.

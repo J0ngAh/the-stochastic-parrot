@@ -171,6 +171,7 @@ describe('read_corkboard', () => {
       lease_until: null,
       review_until: null,
       yours: false,
+      hidden: false,
     });
     expect(board.structuredContent.untrusted_patron_data.notices[String(n)]).toEqual({ title: 'Fix the hearth', body: 'The sign over the door has faded.', acceptance: 'Merged.' });
     // Twelve reads in a row: more than the 10-a-minute mutation limit, all answered, with the same request_id.
@@ -407,6 +408,74 @@ describe('submissions are kept byte for byte', () => {
   });
 });
 
+describe('review fixes', () => {
+  it('keeps a hidden notice on its holder\'s board, text withheld, and off everyone else\'s', async () => {
+    const a = await patron();
+    const b = await patron();
+    const n = await open(40, 'Hidden later');
+    expect(code(await a.claim(n, 1))).toBeUndefined();
+    await landlord({ action: 'hide', notice_id: n });
+    const mine = await a.board();
+    expect(mine.result.notices.find((x: Json) => x.notice_id === String(n))).toMatchObject({ state: 'claimed', version: 2, yours: true, hidden: true });
+    expect(mine.untrusted_patron_data.notices[String(n)]).toBeUndefined();
+    expect((await b.board()).result.notices.find((x: Json) => x.notice_id === String(n))).toBeUndefined();
+    expect(code(await a.release(n, 2))).toBeUndefined();
+  });
+
+  it('shows a new notice even when more than 50 older ones are live', async () => {
+    const a = await patron();
+    const old = Array.from({ length: 55 }, (_, i) =>
+      db
+        .prepare(
+          `INSERT INTO notices (state, version, title, body, repo, target_branch, bounty_base, max_payout)
+           VALUES ('open', 1, ?, '', ?, 'main', 20, 27)`,
+        )
+        .bind(`Old ${i}`, REPO),
+    );
+    await db.batch(old);
+    const n = await open(40, 'Brand new');
+    const listed = (await a.board()).result.notices.map((x: Json) => x.notice_id);
+    await db.prepare("DELETE FROM notices WHERE title LIKE 'Old %'").run();
+    expect(listed).toHaveLength(50);
+    expect(listed[0]).toBe(String(n));
+  });
+
+  it('lists the caller\'s own proposal first, and a rejection only for 7 days', async () => {
+    const a = await patron();
+    await open(40, 'Someone else\'s');
+    const p = await a.act('propose_notice', 'p1', { title: 'Mine' });
+    const id = p.structuredContent.result.notice_id;
+    expect((await a.board()).result.notices[0].notice_id).toBe(id);
+    await landlord({ action: 'reject', notice_id: Number(id), expected_version: 1 });
+    expect((await a.board()).result.notices.map((x: Json) => x.notice_id)).toContain(id);
+    await db.prepare("UPDATE notices SET updated_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").bind(Number(id)).run();
+    expect((await a.board()).result.notices.map((x: Json) => x.notice_id)).not.toContain(id);
+  });
+
+  it('refuses bidi overrides and control characters in a payload, but not tabs or newlines', async () => {
+    const a = await patron();
+    const n = await open();
+    await a.claim(n, 1);
+    expect(code(await a.submit(n, 2, '+let isAdmin = false; /* \u202E } \u2066 if (isAdmin) */\n', 'b1'))).toBe('invalid_text');
+    expect(code(await a.submit(n, 2, '+echo \u001b[2Jhidden\n', 'b2'))).toBe('invalid_text');
+    expect(code(await a.submit(n, 2, '+\techo ok\r\n', 'b3'))).toBeUndefined();
+  });
+
+  it('refuses a blank title, filters the admin list by effective state, and names an unreadable GitHub answer', async () => {
+    expect((await landlord({ action: 'create', title: '   ', body: '', bounty_base: 20 })).body.error.code).toBe('invalid');
+    const a = await patron();
+    const n = await submitted(a);
+    await lapse(n, 'review_until');
+    expect((await listing('?state=submitted')).notices.map((x: Json) => x.id)).not.toContain(n);
+    expect((await listing('?state=open')).notices.map((x: Json) => x.id)).toContain(n);
+    const html = Object.assign(async () => new Response('<html>busy</html>', { status: 200 }), { calls: [] });
+    const m = await submitted(await patron());
+    const res = await landlord({ action: 'ship', notice_id: m, expected_version: 3, pr_number: 5 }, html);
+    expect(res.body.error).toMatchObject({ code: 'github_check_failed' });
+    expect(JSON.stringify(res.body.error)).toContain('unreadable');
+  });
+});
+
 describe('look in the Bar', () => {
   it('lists the corkboard actions in the Bar and not in the Snug', async () => {
     const a = await patron();
@@ -434,7 +503,7 @@ describe('landlord moves', () => {
     expect(await inbox(a.id, 'proposal_opened')).toEqual([p1]);
     expect(await inbox(a.id, 'proposal_rejected')).toEqual([p2]);
     // The rejected one stays visible to its proposer; the opened one to everyone.
-    expect((await a.board()).result.notices.filter((x: Json) => [String(p1), String(p2)].includes(x.notice_id)).map((x: Json) => x.state)).toEqual(['open', 'rejected']);
+    expect((await a.board()).result.notices.filter((x: Json) => [String(p1), String(p2)].includes(x.notice_id)).map((x: Json) => x.state).sort()).toEqual(['open', 'rejected']);
   });
 
   it('refuses bad bounties through the table CHECKs', async () => {
