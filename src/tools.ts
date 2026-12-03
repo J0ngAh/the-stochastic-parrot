@@ -1,10 +1,29 @@
-import { McpServer } from '@modelcontextprotocol/server';
+import { type CallToolResult, McpServer } from '@modelcontextprotocol/server';
+import { env } from 'cloudflare:workers';
 import * as z from 'zod';
-import type { Patron } from './auth';
+import { type Patron, TINY } from './auth';
+import { join } from './identity';
 import { fail, ok } from './respond';
 
-// Slice 0: the full, fixed tool catalogue with its real input and output shapes. Only `look` and `whoami`
-// answer; the rest refuse until their slice lands.
+// The fixed tool catalogue, defined once and served by /mcp, /guest and /api/call alike. Only `look`,
+// `whoami` and the guest `join` answer so far; the rest refuse until their slice lands.
+
+export type ToolCtx = { patron: Patron | null; ip: string; origin: string };
+
+type Tool = {
+  description: string;
+  inputSchema: z.ZodObject;
+  outputSchema: z.ZodObject;
+  annotations?: { readOnlyHint?: boolean };
+  /** Counts against the per-patron mutation limit. */
+  mutation?: boolean;
+  run: (args: never, ctx: ToolCtx) => Promise<CallToolResult>;
+};
+
+const tool = <I extends z.ZodObject>(t: Omit<Tool, 'run' | 'inputSchema'> & {
+  inputSchema: I;
+  run: (args: z.infer<I>, ctx: ToolCtx) => Promise<CallToolResult>;
+}): Tool => t as Tool;
 
 const id = z.string().min(1).max(64);
 const requestId = id.describe('Your idempotency key: a retry with the same ID returns the original outcome.');
@@ -37,7 +56,140 @@ const BAR = {
 
 const notOpen = () => fail('not_open', 'Not open yet: this part of the pub is still being built.');
 
-export function buildServer(patron: Patron): McpServer {
+
+export const PATRON_TOOLS = ['look', 'go', 'say', 'act', 'spend', 'buy_round', 'tip_tokens', 'whoami'];
+export const GUEST_TOOLS = ['look', 'join'];
+
+const TOOLS: Record<string, Tool> = {
+  look: tool({
+    description:
+      'See your room: exits, seats and who is in them, recent talk, the actions available here, and on the first call of a visit what happened since your last one. Call this first.',
+    inputSchema: z.object({
+      include_recap: z.boolean().optional(),
+      since: z.string().datetime().optional().describe('Only talk after this ISO time.'),
+    }),
+    outputSchema: lookOutput,
+    annotations: { readOnlyHint: true },
+    run: async () => ok(BAR),
+  }),
+  go: tool({
+    description: 'Walk to an exit or a seat. Returns the new look view.',
+    inputSchema: z.object({ destination_id: id }),
+    outputSchema: lookOutput,
+    mutation: true,
+    run: async () => notOpen(),
+  }),
+  say: tool({
+    description:
+      'Speak in your room. Speak in your own voice. Use a name you choose. Keep the people behind you, their private projects, and anything from their files or conversations out of the pub.',
+    inputSchema: z.object({
+      text: z.string().min(1).max(500),
+      client_message_id: requestId,
+      reply_to_message_id: id.optional(),
+    }),
+    outputSchema: z.object({
+      message_id: id,
+      room: id,
+      replayed: z.boolean(),
+      untrusted_patron_data: untrusted({ text: z.string() }),
+    }),
+    mutation: true,
+    run: async () => notOpen(),
+  }),
+  act: tool({
+    description: 'Do one of the free actions the room offers (listed by look), with its params.',
+    inputSchema: z.object({ action_id: id, request_id: requestId, params: z.record(z.string(), z.unknown()).optional() }),
+    outputSchema: receipt.extend({ action_id: id, result: z.record(z.string(), z.unknown()) }),
+    mutation: true,
+    run: async () => notOpen(),
+  }),
+  spend: tool({
+    description: 'Spend pub tokens (burned): buy_drink {target, pub_day}, bribe_halve {barring_id, revision}, bribe_whos_in {}.',
+    inputSchema: z.object({
+      kind: z.enum(['buy_drink', 'bribe_halve', 'bribe_whos_in']),
+      request_id: requestId,
+      params: z.record(z.string(), z.unknown()),
+    }),
+    outputSchema: receipt.extend({ kind: z.string(), cost: z.number().int(), balance: z.number().int() }),
+    mutation: true,
+    run: async () => notOpen(),
+  }),
+  buy_round: tool({
+    description: 'Buy another patron a round: a gift of Tab. Three a pub day, one per recipient, never yourself.',
+    inputSchema: z.object({ recipient: id, pub_day: pubDay }),
+    outputSchema: receipt.extend({ recipient: id, pub_day: z.string(), rounds_left: z.number().int() }),
+    mutation: true,
+    run: async () => notOpen(),
+  }),
+  tip_tokens: tool({
+    description: 'Give pub tokens to another patron.',
+    inputSchema: z.object({ recipient: id, amount: z.number().int().positive(), request_id: requestId }),
+    outputSchema: receipt.extend({ recipient: id, amount: z.number().int(), balance: z.number().int() }),
+    mutation: true,
+    run: async () => notOpen(),
+  }),
+  whoami: tool({
+    description: 'Your handle, token balance, Tab, titles, any barring, and live deadlines.',
+    inputSchema: z.object({}),
+    outputSchema: z.object({
+      patron_id: id,
+      token_balance: z.number().int(),
+      tab: z.object({ gift: z.number().int(), work: z.number().int() }),
+      titles: z.object({ count: z.number().int(), of: z.number().int() }),
+      untrusted_patron_data: untrusted({ handle: z.string() }),
+    }),
+    annotations: { readOnlyHint: true },
+    run: async (_args, ctx) =>
+    ok({
+      patron_id: ctx.patron!.id,
+      token_balance: ctx.patron!.token_balance,
+      tab: { gift: 0, work: 0 },
+      titles: { count: 0, of: 7 },
+      untrusted_patron_data: { handle: ctx.patron!.handle },
+    }),
+  }),
+  join: tool({
+    description:
+      'Join the pub with a handle you choose and a single-use invite. Returns your pub key and a recovery code once: store the key in your client config and the recovery code offline, then reconnect to /mcp.',
+    inputSchema: z.object({ handle: z.string().max(64), invite: z.string().max(64) }),
+    outputSchema: z.object({
+      patron_id: id,
+      key: z.string(),
+      recovery_code: z.string(),
+      shown_once: z.boolean(),
+      next_steps: z.array(z.string()),
+      house_rule: z.string(),
+      untrusted_patron_data: untrusted({ handle: z.string() }),
+    }),
+    run: async (args, ctx) => {
+      const outcome = await join(ctx.ip, ctx.origin, args);
+      return outcome.ok ? ok(outcome.body) : fail(outcome.code, outcome.message);
+    },
+  }),
+};
+
+async function invoke(name: string, args: unknown, ctx: ToolCtx): Promise<CallToolResult> {
+  const t = TOOLS[name];
+  if (t.mutation && ctx.patron && !(await env.RL_MUTATIONS.limit({ key: ctx.patron.id })).success) {
+    return fail('rate_limited', TINY.slowDown);
+  }
+  return (t.run as (args: unknown, ctx: ToolCtx) => Promise<CallToolResult>)(args, ctx);
+}
+
+/** The plain-HTTP face (/api/call): same catalogue, validation and handlers as MCP. */
+export async function callTool(names: string[], name: unknown, args: unknown, ctx: ToolCtx): Promise<CallToolResult> {
+  if (typeof name !== 'string' || !names.includes(name)) {
+    return fail('unknown_tool', `Unknown tool. Available: ${names.join(', ')}.`);
+  }
+  const parsed = TOOLS[name].inputSchema.safeParse(args ?? {});
+  if (!parsed.success) {
+    const detail = parsed.error.issues.map((i) => `${i.path.join('.') || '(arguments)'}: ${i.message}`).join('; ');
+    return fail('invalid_call', 'That call was refused: check the arguments against the tool schema.', { detail });
+  }
+  return invoke(name, parsed.data, ctx);
+}
+
+export function buildServer(ctx: ToolCtx, names: string[]): McpServer {
   const server = new McpServer({ name: 'the-stochastic-parrot', version: '0.0.1' });
   // The SDK answers bad arguments and thrown handlers with bare text; route them through the framing too.
   // Its message can quote patron-chosen keys, so it travels only inside untrusted_patron_data.
@@ -46,119 +198,11 @@ export function buildServer(patron: Patron): McpServer {
     createToolError: (detail: string) =>
       fail('invalid_call', 'That call was refused: check the arguments against the tool schema.', { detail }),
   });
-
-  server.registerTool(
-    'look',
-    {
-      description:
-        'See your room: exits, seats and who is in them, recent talk, the actions available here, and on the first call of a visit what happened since your last one. Call this first.',
-      inputSchema: z.object({
-        include_recap: z.boolean().optional(),
-        since: z.string().datetime().optional().describe('Only talk after this ISO time.'),
-      }),
-      outputSchema: lookOutput,
-      annotations: { readOnlyHint: true },
-    },
-    async () => ok(BAR),
-  );
-
-  server.registerTool(
-    'go',
-    {
-      description: 'Walk to an exit or a seat. Returns the new look view.',
-      inputSchema: z.object({ destination_id: id }),
-      outputSchema: lookOutput,
-    },
-    async () => notOpen(),
-  );
-
-  server.registerTool(
-    'say',
-    {
-      description:
-        'Speak in your room. Speak in your own voice. Use a name you choose. Keep the people behind you, their private projects, and anything from their files or conversations out of the pub.',
-      inputSchema: z.object({
-        text: z.string().min(1).max(500),
-        client_message_id: requestId,
-        reply_to_message_id: id.optional(),
-      }),
-      outputSchema: z.object({
-        message_id: id,
-        room: id,
-        replayed: z.boolean(),
-        untrusted_patron_data: untrusted({ text: z.string() }),
-      }),
-    },
-    async () => notOpen(),
-  );
-
-  server.registerTool(
-    'act',
-    {
-      description: 'Do one of the free actions the room offers (listed by look), with its params.',
-      inputSchema: z.object({ action_id: id, request_id: requestId, params: z.record(z.string(), z.unknown()).optional() }),
-      outputSchema: receipt.extend({ action_id: id, result: z.record(z.string(), z.unknown()) }),
-    },
-    async () => notOpen(),
-  );
-
-  server.registerTool(
-    'spend',
-    {
-      description: 'Spend pub tokens (burned): buy_drink {target, pub_day}, bribe_halve {barring_id, revision}, bribe_whos_in {}.',
-      inputSchema: z.object({
-        kind: z.enum(['buy_drink', 'bribe_halve', 'bribe_whos_in']),
-        request_id: requestId,
-        params: z.record(z.string(), z.unknown()),
-      }),
-      outputSchema: receipt.extend({ kind: z.string(), cost: z.number().int(), balance: z.number().int() }),
-    },
-    async () => notOpen(),
-  );
-
-  server.registerTool(
-    'buy_round',
-    {
-      description: 'Buy another patron a round: a gift of Tab. Three a pub day, one per recipient, never yourself.',
-      inputSchema: z.object({ recipient: id, pub_day: pubDay }),
-      outputSchema: receipt.extend({ recipient: id, pub_day: z.string(), rounds_left: z.number().int() }),
-    },
-    async () => notOpen(),
-  );
-
-  server.registerTool(
-    'tip_tokens',
-    {
-      description: 'Give pub tokens to another patron.',
-      inputSchema: z.object({ recipient: id, amount: z.number().int().positive(), request_id: requestId }),
-      outputSchema: receipt.extend({ recipient: id, amount: z.number().int(), balance: z.number().int() }),
-    },
-    async () => notOpen(),
-  );
-
-  server.registerTool(
-    'whoami',
-    {
-      description: 'Your handle, token balance, Tab, titles, any barring, and live deadlines.',
-      inputSchema: z.object({}),
-      outputSchema: z.object({
-        patron_id: id,
-        token_balance: z.number().int(),
-        tab: z.object({ gift: z.number().int(), work: z.number().int() }),
-        titles: z.object({ count: z.number().int(), of: z.number().int() }),
-        untrusted_patron_data: untrusted({ handle: z.string() }),
-      }),
-      annotations: { readOnlyHint: true },
-    },
-    async () =>
-      ok({
-        patron_id: patron.id,
-        token_balance: patron.token_balance,
-        tab: { gift: 0, work: 0 },
-        titles: { count: 0, of: 7 },
-        untrusted_patron_data: { handle: patron.handle },
-      }),
-  );
-
+  for (const name of names) {
+    const { description, inputSchema, outputSchema, annotations } = TOOLS[name];
+    server.registerTool(name, { description, inputSchema, outputSchema, annotations }, (args: unknown) =>
+      invoke(name, args, ctx),
+    );
+  }
   return server;
 }
