@@ -59,17 +59,20 @@ export default {
     const ctx = { ip, origin: url.origin };
     // The asset layer answers / before the Worker in dev and production; this keeps the Worker's / the same.
     if (url.pathname === '/') return env.ASSETS.fetch(request);
+    // The gallery's public reads carry no keys, so they answer over plain http too, like the page itself.
+    if (url.pathname === '/api/world') {
+      return Response.json(worldSnapshot(), { headers: { 'Cache-Control': 'public, max-age=5' } });
+    }
+    if (url.pathname === '/world/rooms.json') {
+      // Unversioned URL and rooms change on deploy: an hour, not immutable.
+      return Response.json(ROOMS, { headers: { 'Cache-Control': 'public, max-age=3600' } });
+    }
     // Keys and codes travel in headers and bodies: never accept them in the clear.
     const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1'; // wrangler dev
     if (url.protocol !== 'https:' && !local) return Response.json({ error: 'Use HTTPS.' }, { status: 400 });
     const post = request.method === 'POST';
 
     switch (url.pathname) {
-      case '/api/world':
-        return Response.json(worldSnapshot(), { headers: { 'Cache-Control': 'public, max-age=5' } });
-      case '/world/rooms.json':
-        // Unversioned URL and rooms change on deploy: an hour, not immutable.
-        return Response.json(ROOMS, { headers: { 'Cache-Control': 'public, max-age=3600' } });
       case '/mcp': {
         if (!(await env.RL_READS.limit({ key: ip })).success) return slowDown();
         const key = bearerKey(request);

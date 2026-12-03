@@ -59,8 +59,7 @@ function fit() {
   scale = Math.max(1, Math.floor(Math.min(room / W, tall / H)));
   canvas.width = W * scale;
   canvas.height = H * scale;
-  canvas.style.width = `${(W * scale) / dpr}px`;
-  canvas.style.height = `${(H * scale) / dpr}px`;
+  canvas.style.width = `${(W * scale) / dpr}px`; // height follows, so max-width keeps the aspect
 }
 
 function drawBackdrop() {
@@ -247,9 +246,11 @@ function label(x, y, text, colour) {
 function bubble(x, y, text, house) {
   ctx.font = `6px ${FONT}`;
   const max = 92;
+  const words = text.split(/\s+/).filter(Boolean);
+  if (!words.length) return;
   const lines = [];
   let line = '';
-  for (const word of text.split(/\s+/)) {
+  for (const word of words) {
     const next = line ? `${line} ${word}` : word;
     if (ctx.measureText(next).width > max && line) {
       lines.push(line);
@@ -257,7 +258,8 @@ function bubble(x, y, text, house) {
     } else line = next;
     if (lines.length === 3) break;
   }
-  if (lines.length < 3 && line) lines.push(line);
+  if (lines.length < 3) lines.push(line);
+  else lines[2] += ' …'; // more text than three lines hold
   const fitted = lines.map((l) => {
     let s = l;
     while (ctx.measureText(s).width > max && s.length > 1) s = `${Array.from(s).slice(0, -2).join('')}…`;
@@ -343,6 +345,7 @@ function draw(now) {
 }
 
 function onSnapshot(s) {
+  if (snap && Date.parse(s.generated_at) < Date.parse(snap.generated_at)) return; // a slower, older reply
   snap = s;
   snapClock = performance.now();
   const genMs = Date.parse(s.generated_at);
@@ -421,7 +424,7 @@ function demoSnapshot() {
         'demo-c': 'ada',
         'demo-d': 'grace',
       },
-      bubbles: [{ patron: 'demo-a', text: '<img src=x onerror=alert(1)> evening all, what is on tap?', at: now.toISOString() }],
+      bubbles: [{ patron: 'demo-a', text: '<img src=x onerror=alert(1)> evening all, what is on tap? I hear the cellar holds something special and I mean to find out tonight.', at: now.toISOString() }],
     },
     keg: 'low',
   };

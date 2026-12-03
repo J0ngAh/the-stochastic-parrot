@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
 import { route } from '../public/path.js';
@@ -45,6 +46,12 @@ describe('gallery', () => {
       expect(HOUSE_SPOTS).toContainEqual({ regular: p.id, room: p.room, spot: p.spot });
     }
     expect(body.patrons.map((p: { id: string }) => p.id)).toEqual([...REGULARS]);
+  });
+
+  it('answers the gallery reads over plain http, like the page itself', async () => {
+    for (const path of ['/api/world', '/world/rooms.json']) {
+      expect((await exports.default.fetch(`http://pub.test${path}`)).status).toBe(200);
+    }
   });
 
   it('ships barks for every regular and no other key', () => {
