@@ -141,7 +141,13 @@ release, submit and ship must pass the expected version.
 | `open`, `claimed` or `submitted` | `cancelled` | landlord | releases the reserved bounty; a proposal leaves only by reject |
 
 Reading the corkboard is a plain read: no receipt, and its `request_id` is ignored. In V1 a notice's repo is
-this one, because the read-only GitHub credential can only check PRs here.
+this one, because the read-only GitHub credential can only check PRs here. Each entry gives the notice id,
+effective state, version, bounty, maximum payout, repo, issue, target branch, live lease or review deadline and
+whether the caller holds it; title, body and acceptance sit inside `untrusted_patron_data`. Patch and room-file
+submissions are stored byte for byte (screened, not normalised), so they still apply.
+
+The landlord's notice moves are JSON only: `GET /admin/notices` lists notices with their claim episodes and
+submissions (patron text inside `untrusted_patron_data`), and `POST /admin/notices {action, ...}` runs one move.
 
 The authenticated pub submission is the attribution record; no GitHub account is needed to earn a bounty.
 While the repo is private, notices carry the starter files they need, and the landlord's GitHub checks use a
