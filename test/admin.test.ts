@@ -44,7 +44,12 @@ const mint = (token: string | null, body: unknown = { count: 2, expires_days: 7 
 
 describe('/admin', () => {
   it('answers 503 while Access is not configured', async () => {
-    expect((await send('/admin/invites', { method: 'POST' })).status).toBe(503);
+    const unset = { DB: env.DB, ACCESS_TEAM_DOMAIN: '', ACCESS_AUD: '' };
+    expect((await handleAdmin(new Request('https://pub.test/admin/invites', { method: 'POST' }), unset)).status).toBe(503);
+  });
+
+  it('refuses a request without an Access JWT through the Worker', async () => {
+    expect((await send('/admin/invites', { method: 'POST' })).status).toBe(403);
   });
 
   it('mints invites for a valid Access JWT, shown once, and they work for join', async () => {
