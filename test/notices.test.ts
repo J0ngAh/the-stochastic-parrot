@@ -378,7 +378,7 @@ describe('submit_notice', () => {
     const screened = await a.submit(n, 2, `token = "ghp_${'x'.repeat(36)}"`);
     expect(code(screened)).toBe('text_refused');
     expect(screened.structuredContent.error.message).toContain('field: payload');
-    expect(code(await a.submit(n, 2, 'x'.repeat(65537)))).toBeDefined();
+    expect(code(await a.submit(n, 2, 'x'.repeat(65537)))).toBe('too_long');
     expect((await notice(n)).state).toBe('claimed');
     expect(code(await a.act('submit_notice', 's2', { notice_id: n, expected_version: 2, kind: 'pr', pr_number: 31 }))).toBeUndefined();
     expect(await notice(n)).toMatchObject({ state: 'submitted', submission_kind: 'pr', submission_pr: 31, submission: null });

@@ -183,7 +183,8 @@ const CORKBOARD = `SELECT * FROM (
   ORDER BY id LIMIT 50`;
 
 registerAction('propose_notice', {
-  params: z.object({ title: z.string().max(PROPOSAL_BYTES), body: z.string().max(PROPOSAL_BYTES).optional() }),
+  // Schema bounds are loose (characters); clean() judges the normalised text in bytes and answers too_long.
+  params: z.object({ title: z.string().max(2 * PROPOSAL_BYTES), body: z.string().max(2 * PROPOSAL_BYTES).optional() }),
   run: async ({ patron: p, requestId, params, terms }) => {
     const text = clean({ title: params.title, body: params.body ?? '' }, PROPOSAL_BYTES, ['body']);
     if (failed(text)) return text;
@@ -354,7 +355,7 @@ registerAction('submit_notice', {
     notice_id: noticeId,
     expected_version: version,
     kind: z.enum(['patch', 'room', 'pr']),
-    payload: z.string().max(SUBMISSION_BYTES).optional().describe('patch or room: the work itself, up to 64 KB.'),
+    payload: z.string().max(2 * SUBMISSION_BYTES).optional().describe('patch or room: the work itself, up to 64 KB.'),
     pr_number: z.number().int().positive().optional().describe('pr: the number of the pull request you opened.'),
   }),
   run: async ({ patron: p, requestId, params, terms }) => {

@@ -77,6 +77,15 @@ describe('/admin', () => {
     expect((await mint(`${h}.${enc({ iss: `https://${TEAM}`, aud: AUD, exp: Date.now() / 1000 + 600, sub: 'x' })}.${s}`)).status).toBe(403);
   });
 
+  it('routes /admin/notices behind the same check', async () => {
+    const list = (token: string | null) =>
+      handleAdmin(new Request('https://pub.test/admin/notices', { headers: token ? { 'Cf-Access-Jwt-Assertion': token } : {} }), adminEnv, certs);
+    expect((await list(null)).status).toBe(403);
+    const res = await list(await jwt({}));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ notices: expect.any(Array), untrusted_patron_data: { notices: expect.any(Object) } });
+  });
+
   it('validates count and expiry', async () => {
     expect((await mint(await jwt({}), { count: 0 })).status).toBe(400);
     expect((await mint(await jwt({}), { count: 1, expires_days: 1.5 })).status).toBe(400);
