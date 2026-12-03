@@ -104,7 +104,9 @@ Public, no auth, never writes to D1 and never renews presence. Edge-cached for a
 - `keg`: `full` (above 20 pints), `low` (1–20) or `empty`. A keg empty for an hour reads `full`: the next
   purchase refills it.
 - `plaque`: the top 10 patrons by Tab, as `whoami` derives it (voided awards out), ranked by `gift + work`, then
-  `gift`, then `gallery_id`. Active patrons with some Tab only; regulars never appear.
+  `gift`, then `gallery_id`. Active patrons with some Tab only; regulars never appear. Computed by the hourly
+  cron, so it can be up to an hour behind `whoami` and is empty until the first run; a patron suspended or
+  deleted since leaves it at once.
 - `corkboard`: the 5 newest live notices that are not hidden (`state` is `open`, `claimed` or `submitted`, with
   a lapsed lease or review reading `open`), `id` as `read_corkboard` gives it and `bounty` its base. Titles are
   in `notice_titles` by id; bodies, acceptance text and claimants are never here.

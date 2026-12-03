@@ -1,6 +1,7 @@
 import { env, exports } from 'cloudflare:workers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gate, type Patron, TINY } from '../src/auth';
+import { refreshPlaque } from '../src/maintenance';
 import { colourOf, PATRON_COLOURS } from '../src/snapshot';
 import { callTool, PATRON_TOOLS } from '../src/tools';
 import { DOOR, REGULAR_NAMES, spot } from '../src/world';
@@ -501,7 +502,7 @@ describe('/api/world: keg, drinks, colours, plaque, corkboard, quiz', () => {
   const db = env.DB;
   beforeEach(async () => {
     await db.batch([
-      ...['rounds', 'notices', 'notice_claims', 'quizzes', 'drinks'].map((t) => db.prepare(`DELETE FROM ${t}`)),
+      ...['rounds', 'notices', 'notice_claims', 'quizzes', 'drinks', 'plaque'].map((t) => db.prepare(`DELETE FROM ${t}`)),
       db.prepare('UPDATE keg SET pints = 40, emptied_at = NULL WHERE id = 1'),
     ]);
   });
@@ -607,6 +608,9 @@ describe('/api/world: keg, drinks, colours, plaque, corkboard, quiz', () => {
     await gifts('polly', '2026-12-01', 3);
     await gifts('deleted-patron', '2026-12-01', 3);
 
+    expect((await world()).plaque).toEqual([]); // empty until the first refresh
+    await refreshPlaque(env);
+    expect((await db.prepare('SELECT patron_id FROM plaque ORDER BY rank').all()).results).toEqual([a.id, b.id, c.id].map((patron_id) => ({ patron_id })));
     const w = await world();
     const [ga, gb, gc] = [await gid(a.id), await gid(b.id), await gid(c.id)];
     expect(w.plaque).toEqual([
@@ -628,9 +632,23 @@ describe('/api/world: keg, drinks, colours, plaque, corkboard, quiz', () => {
     const s = await patron();
     await gifts(s.id, '2026-12-01', 3);
     await db.prepare("UPDATE patrons SET status = 'suspended' WHERE id = ?").bind(s.id).run();
+    await refreshPlaque(env);
     const w = await world();
     const ids = await Promise.all(ten.map((p) => gid(p.id)));
     expect(w.plaque.map((r: { gallery_id: string }) => r.gallery_id)).toEqual([...ids].sort());
+  });
+
+  it('drops a patron suspended or deleted after the refresh at once, and refills on the next', async () => {
+    const [a, b, c] = await Promise.all([patron(), patron(), patron()]);
+    await gifts(a.id, '2026-12-01', 3);
+    await gifts(b.id, '2026-12-01', 2);
+    await gifts(c.id, '2026-12-01', 1);
+    await refreshPlaque(env);
+    await db.prepare('DELETE FROM patrons WHERE id = ?').bind(a.id).run();
+    await db.prepare("UPDATE patrons SET status = 'suspended' WHERE id = ?").bind(b.id).run();
+    const w = await world();
+    expect(w.plaque).toEqual([{ gallery_id: await gid(c.id), gift: 1, work: 0 }]);
+    expect(Object.keys(w.untrusted_patron_data.handles)).toEqual([await gid(c.id)]);
   });
 
   it('pins the five newest public notices, titles only in untrusted data, nothing private', async () => {

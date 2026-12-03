@@ -3,7 +3,7 @@
 // the public corkboard and today's quiz. One D1 batch of reads; it never writes (so it never renews anyone's
 // presence, and a due keg refill or a lapsed lease is only read as the next move would see it).
 import { eff, ISO } from './economy/notices';
-import { DRINK, GIFT_TAB, TODAY_QUIZ, WORK_TAB } from './verbs';
+import { DRINK, TODAY_QUIZ } from './verbs';
 import { HOUSE_SPOTS, REGULARS, ROOMS, spot } from './world';
 
 export type SnapshotPatron = {
@@ -52,7 +52,6 @@ type Reads = { visitors: Visitor[]; said: Bubble[]; keg: Keg; plaque: Ranked[]; 
 
 const MINUTE = 60_000;
 const VISITORS = 200;
-const PLAQUE = 10;
 const CORKBOARD = 5;
 const NOW = `strftime(${ISO}, 'now')`;
 
@@ -141,14 +140,10 @@ export async function readWorld(db: D1Database, now = new Date()): Promise<Snaps
       )
       .bind(new Date(t - MINUTE).toISOString()),
     db.prepare(`SELECT pints, pints = 0 AND emptied_at <= strftime(${ISO}, 'now', '-1 hour') AS due FROM keg WHERE id = 1`),
-    // Tab as whoami derives it, for every patron with any; suspended patrons are left off, regulars have no row.
+    // The hourly plaque (refreshPlaque); the join drops a patron suspended or deleted since, at once.
     db.prepare(
-      `SELECT p.gallery_id, p.handle, t.gift, t.work FROM (
-         SELECT patron_id, SUM(gift) AS gift, SUM(work) AS work FROM (
-           SELECT patron_id, n AS gift, 0 AS work FROM (${GIFT_TAB()})
-           UNION ALL SELECT patron_id, 0, n FROM (${WORK_TAB()}))
-         GROUP BY patron_id) t JOIN patrons p ON p.id = t.patron_id
-       WHERE p.status = 'active' ORDER BY t.gift + t.work DESC, t.gift DESC, p.gallery_id LIMIT ${PLAQUE}`,
+      `SELECT p.gallery_id, p.handle, k.gift, k.work FROM plaque k JOIN patrons p ON p.id = k.patron_id
+       WHERE p.status = 'active' ORDER BY k.rank`,
     ),
     // read_corkboard's public view: live notices, unhidden, newest first. The stored-state test lets notices_state
     // narrow the read; eff only turns a lapsed claim or review back to open.

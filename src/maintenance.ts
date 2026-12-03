@@ -1,6 +1,7 @@
 import { reconcile } from './economy/ledger';
 import { openQuiz, settleQuiz } from './economy/quiz';
 import { purgeOAuth } from './oauth';
+import { GIFT_TAB, WORK_TAB } from './verbs';
 
 const today = async (env: Env) => (await env.DB.prepare("SELECT strftime('%Y-%m-%d', 'now') AS day").first<{ day: string }>())!.day;
 
@@ -27,6 +28,32 @@ export async function runQuiz(env: Env): Promise<void> {
     }
   } catch (error) {
     console.error(JSON.stringify({ task: 'quiz', failed: String(error) }));
+  }
+}
+
+/**
+ * The gallery's Tab plaque, every hourly run: the top 10 active patrons by Tab, as whoami derives it, ranked by
+ * gift + work, then gift, then gallery id. One batch, so the snapshot never sees it half-written. A failure is
+ * logged and the old plaque stands until the next hour.
+ */
+export async function refreshPlaque(env: Env): Promise<void> {
+  try {
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM plaque'),
+      env.DB.prepare(
+        `INSERT INTO plaque (rank, patron_id, gift, work, computed_at)
+         SELECT row_number() OVER (ORDER BY t.gift + t.work DESC, t.gift DESC, p.gallery_id), t.patron_id, t.gift, t.work,
+           strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         FROM (
+           SELECT patron_id, SUM(gift) AS gift, SUM(work) AS work FROM (
+             SELECT patron_id, n AS gift, 0 AS work FROM (${GIFT_TAB()})
+             UNION ALL SELECT patron_id, 0, n FROM (${WORK_TAB()}))
+           GROUP BY patron_id) t JOIN patrons p ON p.id = t.patron_id
+         WHERE p.status = 'active' ORDER BY 1 LIMIT 10`,
+      ),
+    ]);
+  } catch (error) {
+    console.error(JSON.stringify({ task: 'plaque', failed: String(error) }));
   }
 }
 

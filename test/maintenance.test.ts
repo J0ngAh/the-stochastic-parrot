@@ -57,6 +57,35 @@ describe('hourly maintenance', () => {
     expect(calls).toBe(2);
   });
 
+  it('refreshes the plaque every hour, and a failed refresh stops nothing else', async () => {
+    const plaque = async () => (await db.prepare('SELECT patron_id, gift, work FROM plaque ORDER BY rank').all()).results;
+    const hour = () => worker.scheduled(createScheduledController({ cron: '0 * * * *' }), env);
+    const gift = (giver: string) => db.prepare("INSERT INTO rounds (giver_id, pub_day, recipient_id) VALUES (?, '2026-12-01', 'pl')").bind(giver).run();
+    await db.batch(['rounds', 'plaque'].map((t) => db.prepare(`DELETE FROM ${t}`)));
+    await db.prepare("INSERT INTO patrons (id, handle, handle_fold, key_digest) VALUES ('pl', 'pl', 'pl', 'd-pl')").run();
+    await gift('g1');
+    await hour();
+    expect(await plaque()).toEqual([{ patron_id: 'pl', gift: 1, work: 0 }]);
+    await gift('g2');
+    await hour(); // not a once-a-day task: the next hour refreshes again
+    expect(await plaque()).toEqual([{ patron_id: 'pl', gift: 2, work: 0 }]);
+    expect((await runs()).map((r) => r.task)).not.toContain('plaque');
+
+    await db.prepare('DELETE FROM maintenance_runs').run();
+    await oldInbox();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await db.prepare('ALTER TABLE plaque RENAME TO plaque_away').run();
+    try {
+      await hour();
+    } finally {
+      await db.prepare('ALTER TABLE plaque_away RENAME TO plaque').run();
+    }
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('"task":"plaque"'));
+    expect(await runs()).toHaveLength(3);
+    expect(await inboxCount()).toBe(0);
+    expect(await plaque()).toEqual([{ patron_id: 'pl', gift: 2, work: 0 }]); // the old plaque stands
+  });
+
   it('logs how many balances drifted, never which patron', async () => {
     await db.prepare("INSERT INTO patrons (id, handle, handle_fold, key_digest, token_balance) VALUES ('drift-me', 'Drift', 'drift', 'd', 3)").run();
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
