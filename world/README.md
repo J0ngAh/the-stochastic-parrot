@@ -7,8 +7,8 @@ imported. To add a room: add the file, add its import and its name to `ROOM_FILE
 ## Sprite sheet
 
 Room tiles still name their furniture by a cell on this sheet, but the gallery no longer draws it: the 3D gallery
-(`public/gallery3d.js`, `FURNITURE`) maps each cell to a Kenney *Furniture Kit* model or a primitive, so the sheet is
-not shipped. Its layout is kept here because the validator checks cells against it.
+(`public/gallery3d.js`, `FURNITURE`) maps each cell to a prop in `public/assets/props/` or a primitive, so the sheet
+is not shipped. Its layout is kept here because the validator checks cells against it.
 
 | | |
 |---|---|
@@ -39,5 +39,5 @@ and walls itself from `origin` and `size`, and these cells stand in for what the
 | Polly's perch (a brass candlestick) | `[17, 6]` |
 | Bar stools | `[16, 3]` |
 | Keg, cellar barrels | `[22, 4]`; water barrel `[21, 4]` |
-| Ladder to the Cellar | `[21, 8..11]` |
+| Stairs to the Cellar (a ladder on the sheet) | `[21, 8..11]` |
 | Doors | none: doors are standing spots on the room's edge |

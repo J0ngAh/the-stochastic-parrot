@@ -37,7 +37,9 @@ const SEAT_TOP = { '16,3': 0.38, '0,2': 0.32, '1,2': 0.32, '0,7': 0.32 };
 const BULB = 5; // Temperature's thermometer bulb, in her palette
 const WALL = 0.14; // wall thickness, centred on the room's edge
 const PERCH_TOP = 1.3; // Polly's model stands on the brass stand behind the bar
-const SHELF = [0.95, 1.4]; // heights of the back shelves
+const SHELF = [0.8, 1.15]; // heights of the back shelves (the Cellar's racks too, so they stay under the Bar's floor)
+// Rooms sunk below the street, by how far: the Cellar, seen through the cut-away front of the Bar's floor.
+const SUNK = { cellar: 1.2 };
 const FLOORS = { pavement: 'cobbles', bar: 'flags', snug: 'boards', cellar: 'cellar' };
 const OAK = 0x2e1c0f; // posts, beams, knee walls
 const PLASTER = 0xd9c6a0;
@@ -66,7 +68,7 @@ const FURNITURE = {
   '14,14': { p: 'hearth' }, '15,14': null,
   '20,6': { p: 'bracket', m: 'candle', at: [[0, 1.3, -0.3]] },
   '16,6': { m: 'candle', at: [[0, 0.55, 0]] },
-  '21,8': { p: 'ladder' }, '21,9': { p: 'ladder' }, '21,10': { p: 'ladder' }, '21,11': { p: 'ladder' },
+  '21,8': null, '21,9': null, '21,10': { p: 'stairs' }, '21,11': null, // the Bar's floor is cut away above the stairs
 };
 
 const stage = document.getElementById('stage');
@@ -96,7 +98,8 @@ let HT = 0;
 const P = (x, z) => new THREE.Vector3(x - WT / 2, 0, z - HT / 2); // tile coords -> scene
 const findRoom = (id) => rooms.find((r) => r.id === id);
 const findSpot = (room, id) => room?.spots.find((s) => s.id === id);
-const at = (room, s) => P(room.origin.x + s.x + 0.5, room.origin.y + s.y + 0.5);
+const floorY = (room) => -(SUNK[room.id] ?? 0);
+const at = (room, s) => P(room.origin.x + s.x + 0.5, room.origin.y + s.y + 0.5).setY(floorY(room));
 
 async function load(name, dir) {
   if (!models.has(name)) {
@@ -334,21 +337,21 @@ function buildRooms() {
     for (let i = 0; i < uv.count; i++) uv.setXY(i, (uv.getX(i) * r.size.w) / 2, (uv.getY(i) * r.size.h) / 2); // one texture per 2×2 tiles
     const floor = new THREE.Mesh(geo, floorMat(FLOORS[r.id] ?? FLOORS.bar));
     floor.rotation.x = -Math.PI / 2;
-    floor.position.copy(P(r.origin.x + r.size.w / 2, r.origin.y + r.size.h / 2));
+    floor.position.copy(P(r.origin.x + r.size.w / 2, r.origin.y + r.size.h / 2)).setY(floorY(r));
     statics.add(floor);
     if (r.id !== 'pavement') walls(r);
     else statics.add(box(0.22, 0.1, r.size.h, 0x6d6860, P(r.origin.x + 0.11, 0).x, 0.05, P(0, r.origin.y + r.size.h / 2).z)); // the kerb
     const name = labelSprite(r.name, 'rgba(241,227,200,0.9)');
     name.center.set(0, 0);
-    name.position.copy(P(r.origin.x + 0.2, r.origin.y + r.size.h - 0.2)).setY(0.05);
+    name.position.copy(P(r.origin.x + 0.2, r.origin.y + r.size.h - 0.2)).setY(floorY(r) + 0.05);
     scene.add(name);
     if (r.access === 'cellar') {
       const lid = new THREE.Mesh(new THREE.PlaneGeometry(r.size.w, r.size.h), new THREE.MeshBasicMaterial({ color: 0x08060a, transparent: true, opacity: 0.45 }));
       lid.rotation.x = -Math.PI / 2;
-      lid.position.copy(P(r.origin.x + r.size.w / 2, r.origin.y + r.size.h / 2)).setY(1.2);
+      lid.position.copy(P(r.origin.x + r.size.w / 2, r.origin.y + r.size.h / 2)).setY(0.01); // at street level, over the pit
       scene.add(lid);
       const note = labelSprite('Locked: Cellar access only', '#e8d49a');
-      note.position.copy(P(r.origin.x + r.size.w / 2, r.origin.y + r.size.h / 2)).setY(1.3);
+      note.position.copy(P(r.origin.x + r.size.w / 2, r.origin.y + r.size.h / 2)).setY(0.3);
       scene.add(note);
     }
   }
@@ -365,7 +368,7 @@ function walls(r) {
   const edge = (n, cellAt, place) => {
     let start = -1;
     for (let i = 0; i <= n; i++) {
-      const solid = i < n && !doors.has(cellAt(i));
+      const solid = i < n && cellAt(i) !== null && !doors.has(cellAt(i));
       if (solid && start < 0) start = i;
       if (!solid && start >= 0) {
         place(start, i);
@@ -378,13 +381,20 @@ function walls(r) {
   const t = WALL;
   const X = (i) => P(ox + i, 0).x;
   const Z = (j) => P(0, oy + j).z;
-  // Only the building's back wall stands tall; a room with another room north of it gets a low wall.
-  const tall = oy === 0 ? 2.2 : 0.35;
+  // Only the building's back wall stands tall; a room with another room north of it gets a low wall. A sunk room's
+  // walls are stone, its back wall up to the street, and the room above it has no wall on that edge: a cut-away.
+  const base = floorY(r);
+  const sunk = -base;
+  const low = sunk ? mat(0x4a4540) : wallMat;
+  const lowBox = (bw, bd, x, z) => statics.add(box(bw, 0.35, bd, low, x, base + 0.175, z));
+  const over = (i) => rooms.some((o) => SUNK[o.id] && o.origin.y === oy + h && ox + i >= o.origin.x && ox + i < o.origin.x + o.size.w);
+  const timbered = oy === 0;
+  const tall = timbered ? 2.2 : sunk || 0.35;
   edge(w, (i) => `${i},0`, (a, b) => {
-    statics.add(box(b - a, tall, t, tall > 1 ? plaster : wallMat, X((a + b) / 2), tall / 2, Z(0)));
-    if (tall > 1) for (const y of [0.15, 1.1, 2.12]) statics.add(box(b - a, y > 2 ? 0.16 : 0.2, t + 0.02, wallMat, X((a + b) / 2), y, Z(0))); // sill, rail, plate
+    statics.add(box(b - a, tall, t, timbered ? plaster : low, X((a + b) / 2), base + tall / 2, Z(0)));
+    if (timbered) for (const y of [0.15, 1.1, 2.12]) statics.add(box(b - a, y > 2 ? 0.16 : 0.2, t + 0.02, wallMat, X((a + b) / 2), y, Z(0))); // sill, rail, plate
   });
-  if (tall > 1) {
+  if (timbered) {
     // Posts at the corners and every two tiles, kept off the hung boards and the hearth.
     const clear = [...Object.values(BOARDS).filter(([id, , z]) => id === r.id && z === 0).map(([, x, , bw]) => [x - bw / 2, x + bw / 2]),
       ...r.tiles.filter((c) => FURNITURE[c.sprite.join(',')]?.p === 'hearth').map((c) => [c.x, c.x + 2])];
@@ -393,9 +403,9 @@ function walls(r) {
       statics.add(box(0.16, 2.2, t + 0.02, wallMat, X(i), 1.1, Z(0)));
     }
   }
-  edge(w, (i) => `${i},${h - 1}`, (a, b) => statics.add(box(b - a, 0.35, t, wallMat, X((a + b) / 2), 0.175, Z(h))));
-  edge(h, (j) => `0,${j}`, (a, b) => statics.add(box(t, 0.35, b - a, wallMat, X(0), 0.175, Z((a + b) / 2))));
-  edge(h, (j) => `${w - 1},${j}`, (a, b) => statics.add(box(t, 0.35, b - a, wallMat, X(w), 0.175, Z((a + b) / 2))));
+  edge(w, (i) => (over(i) ? null : `${i},${h - 1}`), (a, b) => lowBox(b - a, t, X((a + b) / 2), Z(h)));
+  edge(h, (j) => `0,${j}`, (a, b) => lowBox(t, b - a, X(0), Z((a + b) / 2)));
+  edge(h, (j) => `${w - 1},${j}`, (a, b) => lowBox(t, b - a, X(w), Z((a + b) / 2)));
   for (const [e, s] of exits) {
     if (s.x !== 0) continue;
     const top = e.to === 'pavement' ? 1.8 : 1.45; // the street door, else a low doorway
@@ -438,13 +448,10 @@ function primitive(kind, colour, pos) {
     g.add(box(0.06, 0.3, 0.06, 0x2a1a0e, 0, 1.2, -0.42), box(0.2, 0.04, 0.24, 0x2a1a0e, 0, 1.28, -0.32));
   } else if (kind === 'shelf') {
     for (const y of SHELF) g.add(box(1, 0.05, 0.3, 0x3d2614, 0, y - 0.025, -0.3));
-  } else if (kind === 'ladder') {
-    const hole = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.9), mat(0x0d0907));
-    hole.rotation.x = -Math.PI / 2;
-    hole.position.y = 0.01;
-    g.add(hole);
-    g.add(box(0.06, 0.9, 0.06, 0x8a6a43, -0.3, 0.45, 0), box(0.06, 0.9, 0.06, 0x8a6a43, 0.3, 0.45, 0));
-    for (const y of [0.25, 0.55, 0.85]) g.add(box(0.6, 0.04, 0.04, 0x8a6a43, 0, y, 0));
+  } else if (kind === 'stairs') {
+    // Stone steps up the cell and the one south of it, from this room's floor to the street-level floor to the north.
+    const rise = -floorY({ id: 'cellar' });
+    for (let k = 0; k < 6; k++) g.add(box(0.9, (rise * (6 - k)) / 6, 2 / 6, 0x6d6860, 0, (rise * (6 - k)) / 12, -0.5 + (k + 0.5) / 3));
   } else {
     g.add(box(0.5, 0.5, 0.5, 0x888888, 0, 0.25, 0));
   }
@@ -459,7 +466,7 @@ async function buildFurniture() {
       const key = t.sprite.join(',');
       const spec = Object.hasOwn(FURNITURE, key) ? FURNITURE[key] : { p: 'unknown' };
       if (!spec) continue;
-      const pos = P(r.origin.x + t.x + 0.5, r.origin.y + t.y + 0.5);
+      const pos = P(r.origin.x + t.x + 0.5, r.origin.y + t.y + 0.5).setY(floorY(r));
       if (spec.p) primitive(spec.p, spec.colour, pos);
       if (!spec.m) continue;
       const k = spec.s ?? 1;
@@ -995,7 +1002,7 @@ function update(now, dt) {
     bySlot.forEach((f, row) => {
       f.n = row; // names stack by rank among those present, so a thinned crowd's names stay near the floor
       f.offset = slots[slotOf.get(f.p.id)] ?? [0, 0];
-      f.column = { x: pos.x + side * (reach + 0.45), z: pos.z, side };
+      f.column = { x: pos.x + side * (reach + 0.45), y: pos.y, z: pos.z, side };
     });
   }
   for (const { p, e, room, where, n, offset, column } of placed) {
@@ -1010,7 +1017,7 @@ function update(now, dt) {
       e.root.position.x = within(e.root.position.x, lo.x, hi.x, e.half.x);
       e.root.position.z = within(e.root.position.z, lo.z, hi.z, e.half.z);
     }
-    if (shadowCount < MAX_SHADOWS) shadows.setMatrixAt(shadowCount++, shadowAt.makeTranslation(e.root.position.x, 0.02, e.root.position.z));
+    if (shadowCount < MAX_SHADOWS) shadows.setMatrixAt(shadowCount++, shadowAt.makeTranslation(e.root.position.x, where.pos.y + 0.02, e.root.position.z));
     if (where.walking) e.root.rotation.y = Math.atan2(where.dir.x, where.dir.z);
     else if (sit) e.root.rotation.y = seatFacing(room, findSpot(room, p.spot));
     else e.root.rotation.y = 0;
@@ -1041,7 +1048,7 @@ function update(now, dt) {
     }
     if (column) {
       // 0.6 of height is about one label on screen at this camera pitch
-      placeTag(e.tag, tagAt.set(column.x, 1.4 - n * 0.6, column.z), column.side > 0 ? 0 : 1, 0.5);
+      placeTag(e.tag, tagAt.set(column.x, column.y + 1.4 - n * 0.6, column.z), column.side > 0 ? 0 : 1, 0.5);
     } else {
       placeTag(e.tag, tagAt.copy(e.root.position).add(TAG_BELOW), 0.5, 0.5);
     }
@@ -1053,7 +1060,14 @@ function update(now, dt) {
       if (shown) { e.bubble = bubbleSprite(shown, p.kind === 'regular'); scene.add(e.bubble); }
       e.bubbleText = shown;
     }
-    if (e.bubble) e.bubble.position.copy(e.root.position).setY(e.root.position.y + top);
+    if (e.bubble) {
+      e.bubble.position.copy(e.root.position).setY(e.root.position.y + top);
+      // Slide a bubble sideways over its speaker so it stays inside the view's left and right edges, never past
+      // the speaker: one whose speaker is off screen stays off screen.
+      const x = tagAt.copy(e.bubble.position).applyMatrix4(camera.matrixWorldInverse).x;
+      const bw = e.bubble.scale.x;
+      e.bubble.center.x = Math.min(1, Math.max(0, Math.min(Math.max(0.5, 1 - (camera.right - x) / bw), (x - camera.left) / bw)));
+    }
   }
   shadows.count = shadowCount;
   tags.geo.setDrawRange(0, tags.quads * 6);
@@ -1083,7 +1097,7 @@ function fit() {
   aim(view.az);
   const lo = new THREE.Vector2(Infinity, Infinity);
   const hi = new THREE.Vector2(-Infinity, -Infinity);
-  for (const x of [-WT / 2, WT / 2]) for (const y of [0, 2.2]) for (const z of [-HT / 2, HT / 2]) {
+  for (const x of [-WT / 2, WT / 2]) for (const y of [-Math.max(0, ...Object.values(SUNK)), 2.6]) for (const z of [-HT / 2, HT / 2]) {
     const v = new THREE.Vector3(x, y, z).applyMatrix4(camera.matrixWorldInverse);
     lo.min(new THREE.Vector2(v.x, v.y));
     hi.max(new THREE.Vector2(v.x, v.y));
@@ -1117,6 +1131,15 @@ for (const end of ['pointerup', 'pointercancel']) stage.addEventListener(end, ()
 
 const stats = { frames: 0, renderMs: 0, calls: 0, triangles: 0 };
 window.__gallery = stats; // read by the screenshot and frame-time checks
+// ?stats: the same numbers on the page, once a second, for checking a phone without devtools.
+const statsOut = new URLSearchParams(location.search).has('stats') ? document.createElement('span') : null;
+let statsAt = { t: performance.now(), frames: 0 };
+function showStats(now) {
+  if (!statsOut || now - statsAt.t < 1000) return;
+  const fps = ((stats.frames - statsAt.frames) * 1000) / (now - statsAt.t);
+  statsAt = { t: now, frames: stats.frames };
+  statsOut.textContent = ` · ${fps.toFixed(0)} fps · ${stats.renderMs.toFixed(1)} ms · ${stats.calls} calls · ${(stats.triangles / 1000).toFixed(0)}k tris`;
+}
 let last = performance.now();
 function frame(now) {
   requestAnimationFrame(frame);
@@ -1134,6 +1157,7 @@ function frame(now) {
   stats.frames++;
   stats.calls = renderer.info.render.calls;
   stats.triangles = renderer.info.render.triangles;
+  showStats(now);
 }
 
 async function refresh() {
@@ -1229,6 +1253,7 @@ async function start() {
     document.getElementById('who').open = true;
     return poll();
   }
+  if (statsOut) document.getElementById('keg').after(statsOut);
   WT = Math.max(...rooms.map((r) => r.origin.x + r.size.w));
   HT = Math.max(...rooms.map((r) => r.origin.y + r.size.h));
   fit();

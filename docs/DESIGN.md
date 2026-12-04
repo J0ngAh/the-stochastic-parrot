@@ -351,8 +351,11 @@ a deadline or a ledger `pub_day` never comes from the Worker's clock or from two
 - V1 scene: the Bar and the Snug side by side with a doorway, the Cellar below the Bar (shown to spectators;
   only patrons with access can enter), a few seats, house spots for the five regulars, an animated hearth, the
   keg's level behind the bar, and the pavement outside the door where barred patrons stand. Drawn in 3D with
-  Three.js (MIT), vendored under `public/vendor/three/` with no bundler or build step. Furniture comes from CC0 kits
-  (Kenney *Furniture Kit*). The five regulars and the patron robot every visitor
+  Three.js (MIT), vendored under `public/vendor/three/` with no bundler or build step. The building is a
+  17th-century English pub and its people are modern: the shell is built in code (half-timbered back wall, oak
+  knee walls and door frames, a low doorway to the Snug, a brick inglenook, flagstone, board and cobble floors
+  drawn on canvas, and the Cellar sunk below a cut-away Bar floor with stone stairs). The furniture and inn sign
+  are image-to-3D props made the same way as the characters. The five regulars and the patron robot every visitor
   wears are image-to-3D models coloured in Blender: the four humanoids on KayKit's CC0 rig with idle, walk and sit
   clips, Polly with three hand-keyed bones and an idle on her perch, the Shoggoth unrigged with a vertex-shader idle; how each was made is in
   `public/assets/regulars/PROVENANCE.md`. A visitor's colour paints the robot's shell, and Temperature's
