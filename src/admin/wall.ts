@@ -138,6 +138,8 @@ const conflict = (index: number, address: string, stored: { index: number; addre
 
 const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const REASONS = ['screen_miss', 'private_info', 'abuse', 'spam', 'other'];
+// No Wall payment can be mined before this (about early 2026): a height with digits dropped would read as six deep at once.
+const MIN_HEIGHT = 925_000;
 const FACTS = `id, payment, pay_rev, qualifying_sats, confirmed_sats, mempool_sats, published_at, publish_seq, reversed_at, expires_at,
   next_check_at, moderation, mod_version, mod_reason, mod_at`;
 const facts = (db: D1Database, id: number) => db.prepare(`SELECT ${FACTS} FROM wall_entries WHERE id = ?`).bind(id).first();
@@ -180,8 +182,8 @@ async function markPaid(db: D1Database, id: number, body: Record<string, unknown
   const txid = typeof body.txid === 'string' ? body.txid.toLowerCase() : '';
   const { vout, value_sats: value, block_height: height } = body;
   if (!/^[0-9a-f]{64}$/.test(txid)) return refuse(400, 'invalid', 'txid is 64 hex characters.');
-  if (!int(vout, 0) || !int(value, 1) || !int(height, 0)) {
-    return refuse(400, 'invalid', 'vout and block_height are whole numbers from 0, value_sats from 1.');
+  if (!int(vout, 0) || !int(value, 1) || !int(height, MIN_HEIGHT)) {
+    return refuse(400, 'invalid', `vout is a whole number from 0, value_sats from 1, block_height from ${MIN_HEIGHT}.`);
   }
   type Row = Omit<Claimed, 'poll_gen'> & { qualifying_sats: number; confirmed_sats: number; mempool_sats: number };
   const c = await db
@@ -199,7 +201,8 @@ async function markPaid(db: D1Database, id: number, body: Record<string, unknown
   const attested = others.reduce((n, l) => n + l.value, value);
   // No fresh explorer view here, so only the paid row can be decided: from the landlord's outpoints alone.
   const d = next(c, { qualifying: attested, deep: null, withdrawn: false, confirmed: c.confirmed_sats, mempool: c.mempool_sats, complete: false }, T);
-  const due = schedule(d.payment, T, c.created_at, d.expires_at) ?? T;
+  // Not paid on the landlord's outpoints alone: poll now, so corroborated sats can make up the rest.
+  const due = d.payment === 'paid' ? (schedule(d.payment, T, c.created_at, d.expires_at) ?? T) : T;
   try {
     await db.batch([
       guard(db, "wall_entries WHERE id = ? AND payment <> 'final' AND pay_rev = ?", id, c.pay_rev),
@@ -208,12 +211,16 @@ async function markPaid(db: D1Database, id: number, body: Record<string, unknown
         .prepare(
           `INSERT INTO wall_outputs (txid, vout, address, value_sats, status, block_height, block_hash, source, first_seen_at, updated_at)
            VALUES (?1, ?2, ?3, ?4, 'confirmed', ?5, NULL, 'landlord', ?6, ?6)
-           ON CONFLICT (txid, vout) DO UPDATE SET source = 'landlord', status = 'confirmed', block_height = excluded.block_height, updated_at = ?6`,
+           ON CONFLICT (txid, vout) DO UPDATE SET source = 'landlord', status = 'confirmed', block_height = excluded.block_height, updated_at = ?6,
+             -- A landlord's own earlier attestation may be corrected; an explorer's value stands (the guard below).
+             value_sats = CASE WHEN source = 'landlord' THEN excluded.value_sats ELSE value_sats END`,
         )
         .bind(txid, vout, c.address, value, height, T),
       // Known for another address or value: the attestation is wrong, and nothing is written.
       guard(db, 'wall_outputs WHERE txid = ? AND vout = ? AND address = ? AND value_sats = ?', txid, vout, c.address, value),
-      applyPayment(db, id, { ...d, next_check_at: due }, { qualifying: Math.max(c.qualifying_sats, attested), confirmed: null, mempool: null }, T),
+      applyPayment(db, id, { ...d, next_check_at: due }, { qualifying: null, confirmed: null, mempool: null }, T),
+      // In SQL, so a poll that raised the figure since the read above is not undone.
+      db.prepare('UPDATE wall_entries SET qualifying_sats = MAX(qualifying_sats, ?) WHERE id = ?').bind(attested, id),
     ]);
   } catch (error) {
     if (!isGuardFailure(error)) throw error;

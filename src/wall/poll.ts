@@ -5,6 +5,7 @@ import { registerAction } from '../economy/registry';
 import { fail, ok } from '../respond';
 import { type Clock, clock, credentialStale, presence, roomGuard, stale } from '../verbs';
 import { type Explorer, newRun, observe, type Output, type Run, type View } from './explorers';
+import { WALL } from './entries';
 import { MIN_SATS } from './rules';
 
 // The payment poller (states §5, §6): one poll of one entry is claim → observe → one completion batch, shared by
@@ -186,9 +187,11 @@ export async function complete(
   const pending = () => [...head, db.prepare('UPDATE wall_entries SET next_check_at = ? WHERE id = ?').bind(plus(T, 10 * MINUTE), c.id)];
   if (!got) return (await finish(db, pending())) ? 'pending' : 'lost';
 
-  // The primary's report wins for an outpoint both explorers show.
+  // The primary's report wins for an outpoint both explorers show. A landlord-attested outpoint is the landlord's
+  // row, left alone, so a mistyped attestation cannot jam every later poll (mark_paid can correct it).
+  const attested = new Set((JSON.parse(c.landlord) as Landlord[]).map(key));
   const outputs = new Map<string, Output>();
-  for (const o of [...(got.second?.outputs ?? []), ...got.primary.outputs]) outputs.set(key(o), o);
+  for (const o of [...(got.second?.outputs ?? []), ...got.primary.outputs]) if (!attested.has(key(o))) outputs.set(key(o), o);
   const writes = [...outputs.values()].flatMap((o) => [
     db
       .prepare(
@@ -221,14 +224,11 @@ export async function complete(
   } catch (error) {
     if (!isGuardFailure(error)) throw error;
   }
-  // Still ours: the guard that failed is an output clash. Log it (no address) and push the entry back.
-  const mine = await db
-    .prepare(`SELECT 1 FROM wall_entries WHERE id = ? AND poll_gen = ? AND pay_rev = ? AND poll_lease_until > ${NOW}`)
-    .bind(c.id, c.poll_gen, c.pay_rev)
-    .first();
-  if (!mine) return 'lost';
+  // If the pending completion still holds, the entry was ours and the guard that failed was an output clash: log it
+  // (no address). Otherwise it was superseded. No extra read, to stay inside the free plan's 50 D1 calls a run.
+  if (!(await finish(db, pending()))) return 'lost';
   console.error(JSON.stringify({ task: 'wall_poll', entry_id: c.id, anomaly: 'output known for another address or value' }));
-  return (await finish(db, pending())) ? 'pending' : 'lost';
+  return 'pending';
 }
 
 async function finish(db: D1Database, statements: D1PreparedStatement[]): Promise<boolean> {
@@ -286,7 +286,7 @@ registerAction('wall_check', {
     try {
       await db.batch([
         writeGuard(db, p),
-        roomGuard(db, p, c, 'bar'),
+        roomGuard(db, p, c, WALL),
         guard(
           db,
           `wall_entries WHERE id = ? AND author_patron_id = ? AND payment <> 'final'
@@ -305,7 +305,14 @@ registerAction('wall_check', {
       const r = await refusal(db, p, e, c);
       return fail(r.code, r.message);
     }
-    const outcome = await pollEntry(db, await newRun(db), e, false);
+    // The check is spent once the batch above commits; a failing poll still answers with the stored facts.
+    let outcome: PollResult;
+    try {
+      outcome = await pollEntry(db, await newRun(db), e, false);
+    } catch (error) {
+      console.error(JSON.stringify({ task: 'wall_check', entry_id: e, failed: String(error) }));
+      outcome = 'busy';
+    }
     const row = (await db
       .prepare(
         `SELECT CASE WHEN payment IN ('awaiting', 'seen') AND expires_at <= ${NOW} THEN 'expired' ELSE payment END AS payment,
@@ -322,7 +329,7 @@ registerAction('wall_check', {
 /** The advisory read after a refused late check: which condition failed, judged now. */
 async function refusal(db: D1Database, p: Patron, e: number, c: Clock): Promise<{ code: string; message: string }> {
   try {
-    await db.batch([roomGuard(db, p, c, 'bar')]);
+    await db.batch([roomGuard(db, p, c, WALL)]);
   } catch (error) {
     if (isGuardFailure(error)) return R.notHere;
     throw error;

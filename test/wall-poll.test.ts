@@ -13,7 +13,7 @@ import { postJson, seedPatron } from './helpers';
 
 type Json = ReturnType<typeof JSON.parse>;
 const db = env.DB;
-const TIP = 900_000;
+const TIP = 950_000;
 const iso = (ms = 0) => new Date(Date.now() + ms).toISOString();
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -558,3 +558,42 @@ describe('the cron', () => {
     expect(errors).toHaveBeenCalledWith(JSON.stringify({ task: 'wall_pool', free: 0 }));
   });
 });
+
+describe('mark_paid corrections (local review)', () => {
+  it('a mistyped value can be corrected, and never jams the poller meanwhile', async () => {
+    const e = await entry();
+    const tx = pay(e.address, 12_000, TIP);
+    const wrong = await landlord({ action: 'mark_paid', entry_id: e.id, txid: tx.txid, vout: 0, value_sats: 10_000, block_height: TIP });
+    expect(wrong.status).toBe(200);
+    chain = both([tx]);
+    expect(await poll(e.id)).toBe('checked');
+    expect((await row(e.id)).payment).toBe('paid');
+    const fixed = await landlord({ action: 'mark_paid', entry_id: e.id, txid: tx.txid, vout: 0, value_sats: 12_000, block_height: TIP });
+    expect(fixed.status).toBe(200);
+    expect(await outputs(e.address)).toMatchObject([{ value_sats: 12_000, source: 'landlord' }]);
+  });
+
+  it('a partial attestation keeps the corroborated figure and polls at once, which publishes', async () => {
+    const e = await entry();
+    const six = pay(e.address, 6_000, TIP);
+    const four = pay(e.address, 4_000, TIP);
+    chain = { mempool: { tip: TIP, txs: [six, four] }, blockstream: { tip: TIP, txs: [six] } };
+    expect(await poll(e.id)).toBe('checked');
+    expect(await row(e.id)).toMatchObject({ payment: 'seen', qualifying_sats: 6_000 });
+    const res = await landlord({ action: 'mark_paid', entry_id: e.id, txid: four.txid, vout: 0, value_sats: 4_000, block_height: TIP });
+    expect(res.status).toBe(200);
+    const r = await row(e.id);
+    expect(r).toMatchObject({ payment: 'seen', qualifying_sats: 6_000 });
+    expect((await isDue(e.id))).toBe(true);
+    expect(await poll(e.id, true)).toBe('checked');
+    expect(await row(e.id)).toMatchObject({ payment: 'paid', qualifying_sats: 10_000 });
+  });
+
+  it('refuses a block height from before the Wall', async () => {
+    const e = await entry();
+    expect((await landlord({ action: 'mark_paid', entry_id: e.id, txid: 'ef'.repeat(32), vout: 0, value_sats: 10_000, block_height: 95 })).status).toBe(400);
+  });
+});
+
+const isDue = async (id: number) =>
+  !!(await db.prepare("SELECT 1 FROM wall_entries WHERE id = ? AND next_check_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')").bind(id).first());
