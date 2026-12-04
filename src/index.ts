@@ -1,12 +1,13 @@
 import { handleAdmin } from './admin';
 import { bearerKey, forbidden, gate, TINY, unauthorized, underDailyCap } from './auth';
 import { join, type Outcome, recover, rotate } from './identity';
-import { refreshPlaque, runDaily, runQuiz } from './maintenance';
+import { logWallPool, refreshPlaque, runDaily, runQuiz } from './maintenance';
 import { guestMcp, servePatron } from './mcp';
 import { isOAuthPath, oauthProvider } from './oauth';
 import { readWorld } from './snapshot';
 import { callTool, PATRON_TOOLS, type ToolCtx } from './tools';
 import { wallPage } from './wall/page';
+import { runWallPoll, WALL_CRON } from './wall/poll';
 import { ROOMS } from './world';
 
 const noStore = { 'Cache-Control': 'no-store' };
@@ -140,9 +141,12 @@ export default {
     }
     return new Response('Not found\n', { status: 404 });
   },
-  async scheduled(_controller, env): Promise<void> {
+  async scheduled(controller, env): Promise<void> {
+    // The 5-minute trigger runs only the Wall's payment poller; the hourly one everything else.
+    if (controller.cron === WALL_CRON) return runWallPoll(env.DB);
     await runQuiz(env);
     await refreshPlaque(env);
+    await logWallPool(env);
     await runDaily(env);
   },
 } satisfies ExportedHandler<Env>;

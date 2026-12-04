@@ -57,6 +57,16 @@ export async function refreshPlaque(env: Env): Promise<void> {
   }
 }
 
+/** The Wall's address pool, every hourly run: an error below 150 free (three days of drafts at the global cap). */
+export async function logWallPool(env: Env): Promise<void> {
+  try {
+    const { free } = (await env.DB.prepare('SELECT COUNT(*) AS free FROM wall_addresses WHERE entry_id IS NULL').first<{ free: number }>())!;
+    (free < 150 ? console.error : console.log)(JSON.stringify({ task: 'wall_pool', free }));
+  } catch (error) {
+    console.error(JSON.stringify({ task: 'wall_pool', failed: String(error) }));
+  }
+}
+
 // The hourly cron's daily tasks. Each runs once per D1 day: a task with no maintenance_runs row for today runs
 // in its own try and records its row only on success, so a missed or failed run is caught up the next hour.
 // Two overlapping runs may both run a task; every task is idempotent.

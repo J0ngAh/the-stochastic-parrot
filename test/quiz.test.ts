@@ -368,7 +368,9 @@ describe('the hourly cron', () => {
     // The first settlement's batch fails (the older quiz settles first).
     vi.spyOn(db, 'batch').mockRejectedValueOnce(new Error('D1_ERROR: storage operation exceeded timeout'));
     await worker.scheduled(createScheduledController({ cron: '0 * * * *' }), env);
-    expect(logged.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([{ task: 'quiz_settle', quiz_id: stuck.id, failed: expect.stringContaining('timeout') }]);
+    // The Wall's pool log is an error too while the test pool is empty; it is not this test's concern.
+    const lines = logged.mock.calls.map(([line]) => JSON.parse(String(line))).filter((l) => l.task !== 'wall_pool');
+    expect(lines).toEqual([{ task: 'quiz_settle', quiz_id: stuck.id, failed: expect.stringContaining('timeout') }]);
     expect(await settlement(stuck.id)).toBeNull();
     expect(await balance(p)).toBe(20);
     expect(await todaysQuiz()).toMatchObject({ state: 'open', bank_id: bank });

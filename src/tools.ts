@@ -12,6 +12,7 @@ import { TIP_CAP, tipTokens } from './economy/tokens';
 import { join } from './identity';
 import { fail, ok } from './respond';
 import { go, guestLook, look, say, whoami } from './verbs';
+import './wall/poll';
 import { RULES } from './wall/rules';
 
 // The fixed tool catalogue, defined once and served by /mcp, /guest and /api/call alike. `act` and `spend`

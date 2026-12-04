@@ -166,6 +166,7 @@ const WALL_TEXT = { name: 'up to 32 characters', message: 'up to 280 characters'
 const WALL_ACTIONS = [
   { action_id: 'read_wall', params: { before: 'next_before from the last page (optional)', mine: 'true for your own entries (optional)' } },
   { action_id: 'wall_draft', params: { ...WALL_TEXT, accept_rules: true, rules: RULES } },
+  { action_id: 'wall_check', params: { entry_id: 'an entry of yours: ask the pub to look at its payment now (a late or split payment)' } },
   { action_id: 'wall_rewrite', params: { entry_id: 'a hidden entry of yours', expected_version: 'its mod_version from read_wall mine', ...WALL_TEXT } },
 ];
 
