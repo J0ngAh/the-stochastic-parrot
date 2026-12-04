@@ -433,10 +433,12 @@ let crowdHeld = new Map(); // room/spot -> patron id -> slot, from the last fram
 const slotCache = new Map(); // room/spot/count -> offsets
 const HAND = new THREE.Vector3(0.3, 0.5, 0.12); // beside a figure at hand height, in its own frame
 
-// ---- Boards on the walls: the Tab plaque and the corkboard in the Snug, the quiz slate in the Bar. Each is one
-// canvas texture, redrawn only when what it shows changes.
+// ---- Boards: the Tab plaque on the Snug's wall, the corkboard on the Bar's (where read_corkboard is), and the
+// quiz slate on an A-frame on the Bar floor. Each is one canvas texture, redrawn only when what it shows changes.
 const boards = {};
-function board(roomId, x, w, h, y) {
+// `x`, `z`: the board's centre in room tiles (z 0 is the back wall); `lean` > 0 tilts a hung board's top out from
+// the wall, < 0 tips a standing one back.
+function board(roomId, x, z, w, h, y, lean) {
   const r = findRoom(roomId);
   if (!r) return null;
   const c = document.createElement('canvas');
@@ -446,9 +448,10 @@ function board(roomId, x, w, h, y) {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex }));
-  const lean = 0.25; // top tilted out from the wall like a hung frame, so the camera reads it better
   m.rotation.x = lean;
-  m.position.copy(P(r.origin.x + x, r.origin.y)).setY(y).add(new THREE.Vector3(0, 0, 0.09 + (h / 2) * Math.sin(lean)));
+  m.position.copy(P(r.origin.x + x, r.origin.y + z)).setY(y);
+  if (lean > 0) m.position.z += 0.09 + (h / 2) * Math.sin(lean); // hung: the bottom edge rests on the wall
+  else statics.add(box(0.06, y + 0.1, 0.06, 0x4a3420, P(r.origin.x + x - w / 2 + 0.1, 0).x, (y + 0.1) / 2, m.position.z - 0.2), box(0.06, y + 0.1, 0.06, 0x4a3420, P(r.origin.x + x + w / 2 - 0.1, 0).x, (y + 0.1) / 2, m.position.z - 0.2));
   scene.add(m);
   return { g: c.getContext('2d'), w: c.width, h: c.height, tex, key: null };
 }
@@ -460,9 +463,9 @@ function paint(b, content, draw) {
   b.tex.needsUpdate = true;
 }
 function buildBoards() {
-  boards.plaque = board('snug', 2.45, 2.9, 1.7, 1.2);
-  boards.cork = board('snug', 5.35, 2.6, 1.7, 1.2);
-  boards.slate = board('bar', 9, 1.9, 1.3, 1.3);
+  boards.plaque = board('snug', 3.8, 0, 2.9, 1.7, 1.2, 0.25);
+  boards.cork = board('bar', 9, 0, 1.9, 1.6, 1.2, 0.25);
+  boards.slate = board('bar', 3.0, 9.2, 1.7, 1.1, 0.65, -0.45);
 }
 function frameBoard(g, w, h, fill, edge) {
   g.fillStyle = edge;
@@ -545,11 +548,12 @@ function drawSlate(g, w, h, quiz) {
     g.fillText('No quiz today', w / 2, h / 2 - 11);
     return;
   }
-  wrap(quiz.question, w - 40, (l) => g.measureText(l).width, 4).forEach((l, i) => g.fillText(l, w / 2, 56 + i * 28));
+  const lines = Math.max(1, Math.floor((h - 96) / 26)); // as many as fit between the heading and the closing time
+  wrap(quiz.question, w - 40, (l) => g.measureText(l).width, lines).forEach((l, i) => g.fillText(l, w / 2, 54 + i * 26));
   if (quiz.closes) {
     g.font = `18px ${FONT}`;
     g.fillStyle = '#b9c2bd';
-    g.fillText(`closes ${quiz.closes}`, w / 2, h - 36);
+    g.fillText(`closes ${quiz.closes}`, w / 2, h - 34);
   }
 }
 
@@ -775,11 +779,12 @@ function update(now, dt) {
     // Their names stack in one column beside the group, on the side of the spot with more room, past its widest figure.
     const side = hi.x - pos.x >= pos.x - lo.x ? 1 : -1;
     const reach = Math.max(0, ...list.map((f) => side * (slots[slotOf.get(f.p.id)]?.[0] ?? 0)));
-    for (const f of list) {
-      f.n = slotOf.get(f.p.id);
-      f.offset = slots[f.n] ?? [0, 0];
+    const bySlot = [...list].sort((a, b) => slotOf.get(a.p.id) - slotOf.get(b.p.id));
+    bySlot.forEach((f, row) => {
+      f.n = row; // names stack by rank among those present, so a thinned crowd's names stay near the floor
+      f.offset = slots[slotOf.get(f.p.id)] ?? [0, 0];
       f.column = { x: pos.x + side * (reach + 0.45), z: pos.z, side };
-    }
+    });
   }
   for (const { p, e, room, where, n, offset, column } of placed) {
     e.root.position.copy(where.pos);
