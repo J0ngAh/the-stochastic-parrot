@@ -6,10 +6,14 @@ imported. To add a room: add the file, add its import and its name to `ROOM_FILE
 
 ## Sprite sheet
 
+Room tiles still name their furniture by a cell on this sheet, but the gallery no longer draws it: the 3D gallery
+(`public/gallery3d.js`, `FURNITURE`) maps each cell to a Kenney *Furniture Kit* model or a primitive, so the sheet is
+not shipped. Its layout is kept here because the validator checks cells against it.
+
 | | |
 |---|---|
-| File | `public/assets/kenney/roguelikeIndoor_transparent.png` (457 × 305, transparent background) |
-| Pack | Kenney *Roguelike Indoors*, CC0 (`public/assets/kenney/License.txt`) |
+| File | `roguelikeIndoor_transparent.png` (457 × 305, transparent background), no longer in the repo |
+| Pack | Kenney *Roguelike Indoors*, CC0 |
 | Tile | 16 × 16 px |
 | Spacing | 1 px between tiles, 0 px margin |
 | Cell `[column, row]` | source rectangle `x = column × 17`, `y = row × 17`, 16 × 16 |
