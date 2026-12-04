@@ -156,7 +156,7 @@ describe('split payment after expiry (6,000 before, 4,000 after)', () => {
       expect(res.isError).toBeUndefined();
       expect(res.structuredContent).toMatchObject({
         action_id: 'wall_check',
-        result: { entry_id: e.id, check: 'checked', payment: 'paid', qualifying_sats: 10_000, confirmed_sats: 10_000, mempool_sats: 0 },
+        result: { entry_id: String(e.id), check: 'checked', payment: 'paid', qualifying_sats: 10_000, confirmed_sats: 10_000, mempool_sats: 0 },
         untrusted_patron_data: {},
       });
       expect(JSON.stringify(res.structuredContent)).not.toMatch(/A name|A message/);
@@ -455,7 +455,7 @@ describe('act wall_check', () => {
     const a = await author();
     const e = await entry({ author: a.id });
     await db.prepare("UPDATE patrons SET room = 'snug', spot = 'bench', last_active_at = ? WHERE id = ?").bind(iso(), a.id).run();
-    expect((await a.check(e.id)).structuredContent.error.code).toBe('not_here');
+    expect((await a.check(e.id)).structuredContent.error.code).toBe('wrong_room');
     expect(await checks()).toBe(0);
   });
 

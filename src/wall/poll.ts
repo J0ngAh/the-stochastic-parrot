@@ -264,7 +264,7 @@ export async function runWallPoll(db: D1Database, budget?: number): Promise<void
 
 const entryId = z.union([z.number().int().positive(), z.string().regex(/^[1-9]\d{0,14}$/).transform(Number)]);
 const R = {
-  notHere: { code: 'not_here', message: 'The Wall hangs in the Bar: go there first.' },
+  notHere: { code: 'wrong_room', message: 'The Wall is in the Bar: go there first.' },
   notFound: { code: 'not_found', message: 'No Wall entry of yours has that entry_id.' },
   final: { code: 'already_final', message: 'That entry is final (6 confirmations): there is nothing left to check.' },
   cap: { code: 'daily_cap', message: `The pub runs ${CHECKS_A_DAY} late checks a day (UTC) and they are used up. Try again tomorrow.` },
@@ -314,7 +314,7 @@ registerAction('wall_check', {
       )
       .bind(e)
       .first<Record<string, unknown>>())!;
-    const result = { entry_id: e, check: outcome === 'checked' || outcome === 'pending' ? outcome : 'in_progress', note: NOTES[outcome], ...row };
+    const result = { entry_id: String(e), check: outcome === 'checked' || outcome === 'pending' ? outcome : 'in_progress', note: NOTES[outcome], ...row };
     return ok({ receipt_id: requestId, replayed: false, action_id: terms.action_id, result, untrusted_patron_data: {} });
   },
 });
