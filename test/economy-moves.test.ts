@@ -494,3 +494,29 @@ describe('reconcile', () => {
     expect(await reconcile(db)).toEqual([]);
   });
 });
+
+describe('the mutation limit', () => {
+  // Every economy write passes RL_MUTATIONS (10 a minute per patron) before its handler, even a refused call;
+  // read_corkboard, a plain read, counts against RL_READS instead.
+  const writes: [string, (i: number) => Record<string, unknown>][] = [
+    ['tip_tokens', (i) => ({ recipient: 'nobody', amount: 1, request_id: `rl-${i}` })],
+    ['spend', (i) => ({ kind: 'bribe_whos_in', request_id: `rl-${i}`, params: {} })],
+    ['buy_round', () => ({ recipient: 'nobody', pub_day: '2026-01-01' })],
+    ['act', (i) => ({ action_id: 'claim_notice', request_id: `rl-${i}`, params: { notice_id: 'none' } })],
+  ];
+  it.each(writes)('limits %s to 10 a minute per patron', async (tool, args) => {
+    const a = await patron();
+    const codes = [];
+    for (let i = 0; i < 11; i++) codes.push((await a.call(tool, args(i))).structuredContent.error?.code ?? 'ok');
+    expect(codes.slice(0, 10)).not.toContain('rate_limited');
+    expect(codes[10]).toBe('rate_limited');
+  });
+
+  it('counts read_corkboard as a read, not a write', async () => {
+    const a = await patron();
+    for (let i = 0; i < 11; i++) {
+      const res = await a.call('act', { action_id: 'read_corkboard', request_id: `rc-${i}` });
+      expect(res.structuredContent.error?.code).not.toBe('rate_limited');
+    }
+  });
+});
