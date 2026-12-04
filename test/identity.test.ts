@@ -1,7 +1,7 @@
 import { env, exports } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { gate, sha256Hex, writeGuard } from '../src/auth';
-import { freshIp, mintInvite, postJson, rpc, seedPatron, send } from './helpers';
+import { BURST_MS, freshIp, freshMinute, mintInvite, postJson, rpc, seedPatron, send } from './helpers';
 
 let n = 0;
 const handle = () => `Patron ${++n}`;
@@ -282,16 +282,18 @@ describe('rate limits', () => {
   it('stops an IP after 10 rotation or recovery attempts a minute, in Tiny’s voice', async () => {
     const ip = freshIp();
     const statuses = [];
+    await freshMinute();
     for (let i = 0; i < 10; i++) statuses.push((await postJson('/recover', { recovery_code: 'nope' }, {}, ip)).status);
     expect(statuses.every((s) => s === 401)).toBe(true);
     const last = await postJson('/rotate', {}, {}, ip);
     expect(last.status).toBe(429);
     expect(last.raw).toContain('Tiny');
-  });
+  }, BURST_MS);
 
   it('stops a patron after 10 mutations a minute', async () => {
     const key = await seedPatron('busy', 'Busy Patron');
     const codes = [];
+    await freshMinute();
     for (let i = 0; i < 11; i++) {
       // go and say share the limit with the other mutations.
       const call = i % 2 ? { name: 'go', arguments: { destination_id: 'floor' } } : { name: 'say', arguments: { text: 'hi', client_message_id: `m${i}` } };
@@ -300,5 +302,5 @@ describe('rate limits', () => {
     }
     expect(codes.slice(0, 10).every((c) => c === 'ok')).toBe(true);
     expect(codes[10]).toBe('rate_limited');
-  });
+  }, BURST_MS);
 });

@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mint, reconcile } from '../src/economy/ledger';
-import { postJson, rpc, seedPatron } from './helpers';
+import { BURST_MS, freshMinute, postJson, rpc, seedPatron } from './helpers';
 
 // Slice 1's moves end to end through the tools: tip_tokens, spend buy_drink (with the keg) and buy_round.
 // Each concurrency row of the states file (§11) for these moves has a test here. Setup that is not the move
@@ -507,10 +507,11 @@ describe('the mutation limit', () => {
   it.each(writes)('limits %s to 10 a minute per patron', async (tool, args) => {
     const a = await patron();
     const codes = [];
+    await freshMinute();
     for (let i = 0; i < 11; i++) codes.push((await a.call(tool, args(i))).structuredContent.error?.code ?? 'ok');
     expect(codes.slice(0, 10)).not.toContain('rate_limited');
     expect(codes[10]).toBe('rate_limited');
-  });
+  }, BURST_MS);
 
   it('counts read_corkboard as a read, not a write', async () => {
     const a = await patron();

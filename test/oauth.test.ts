@@ -1,6 +1,6 @@
 import { env, exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
-import { freshIp, postJson, rpc, seedPatron, send } from './helpers';
+import { BURST_MS, freshIp, freshMinute, postJson, rpc, seedPatron, send } from './helpers';
 
 const REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
 const RESOURCE = 'https://pub.test/mcp';
@@ -223,15 +223,17 @@ describe('OAuth bridge', () => {
   it('rate limits registration and authorization per IP', async () => {
     const ip = freshIp();
     const statuses = [];
+    await freshMinute();
     for (let i = 0; i < 31; i++) statuses.push((await send('/authorize', { ip })).status);
     expect(statuses.slice(0, 30)).not.toContain(429);
     expect(statuses[30]).toBe(429);
     const regIp = freshIp();
     const regs = [];
+    await freshMinute();
     for (let i = 0; i < 11; i++) regs.push((await postJson('/oauth/register', {}, {}, regIp)).status);
     expect(regs.slice(0, 10)).not.toContain(429);
     expect(regs[10]).toBe(429);
-  });
+  }, BURST_MS);
 
   it('caps registrations and consent pages per day across all IPs (they spend KV writes)', async () => {
     await env.DB.prepare("INSERT OR REPLACE INTO daily_caps (day, kind, n) VALUES (date('now'), '/oauth/register', 200)").run();

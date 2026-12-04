@@ -5,7 +5,7 @@ import { refreshPlaque } from '../src/maintenance';
 import { colourOf, PATRON_COLOURS } from '../src/snapshot';
 import { callTool, PATRON_TOOLS } from '../src/tools';
 import { DOOR, REGULAR_NAMES, spot } from '../src/world';
-import { postJson, rpc, seedPatron } from './helpers';
+import { BURST_MS, freshMinute, postJson, rpc, seedPatron } from './helpers';
 
 // D1 is shared by the tests of one file: start each from an empty world.
 beforeEach(async () => {
@@ -388,6 +388,7 @@ describe('presence writes', () => {
 describe('asking for recap pages', () => {
   it('counts against the mutation limit, so look and whoami cannot loop writes', async () => {
     const a = await patron();
+    await freshMinute();
     await a.call('look');
     const codes = [];
     for (let i = 0; i < 11; i++) {
@@ -396,7 +397,7 @@ describe('asking for recap pages', () => {
     }
     expect(codes.slice(0, 10).every((c) => c === 'ok')).toBe(true);
     expect(codes[10]).toBe('rate_limited');
-  });
+  }, BURST_MS);
 });
 
 describe('whoami', () => {
