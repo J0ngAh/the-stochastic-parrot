@@ -5,7 +5,8 @@ per-character references and image-to-3D prompts, licences, and what reads at ou
 Researched 2026-12-03. Every link was opened and checked; Sketchfab picks were judged from their thumbnails.
 
 The constraint that decides everything: a fixed orthographic camera at a near-isometric angle, characters
-80–150 px tall, seen from above in a dark, warm room next to Kenney's chunky low-poly furniture (CC0).
+80–150 px tall, seen from above in a dark, warm room next to chunky low-poly furniture (Kenney's CC0 kit when this was written,
+the image-to-3D props since slice 1b).
 
 ## Recommendation
 

@@ -33,7 +33,7 @@ const PATRON_MODEL = 'patron-robot'; // every visitor, its shell (palette texel 
 // clip moves the hips back, and its seat height above the feet, measured from the clip.
 const SIT = { 'patron-robot': [0.24, 0.19], tiny: [0.38, 0.465], 'old-weights': [0.25, 0.34], temperature: [0.18, 0.19] };
 // Seat heights of the props as FURNITURE places them (measured from their vertices): stool, bench, settle.
-const SEAT_TOP = { '16,3': 0.38, '0,2': 0.32, '1,2': 0.32, '0,7': 0.32 };
+const SEAT_TOP = { '16,3': 0.38, '0,2': 0.32, '1,2': 0.32, '0,7': 0.29 };
 const BULB = 5; // Temperature's thermometer bulb, in her palette
 const WALL = 0.14; // wall thickness, centred on the room's edge
 const PERCH_TOP = 1.3; // Polly's model stands on the brass stand behind the bar

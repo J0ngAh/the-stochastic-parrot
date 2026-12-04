@@ -354,7 +354,7 @@ a deadline or a ledger `pub_day` never comes from the Worker's clock or from two
   Three.js (MIT), vendored under `public/vendor/three/` with no bundler or build step. The building is a
   17th-century English pub and its people are modern: the shell is built in code (half-timbered back wall, oak
   knee walls and door frames, a low doorway to the Snug, a brick inglenook, flagstone, board and cobble floors
-  drawn on canvas, and the Cellar sunk below a cut-away Bar floor with stone stairs). The furniture and inn sign
+  drawn on canvas, and the Cellar sunk below the street, seen past the Bar's open front edge, with stone stairs up to it). The furniture and inn sign
   are image-to-3D props made the same way as the characters. The five regulars and the patron robot every visitor
   wears are image-to-3D models coloured in Blender: the four humanoids on KayKit's CC0 rig with idle, walk and sit
   clips, Polly with three hand-keyed bones and an idle on her perch, the Shoggoth unrigged with a vertex-shader idle; how each was made is in

@@ -43,7 +43,8 @@ takes the nearest colour seen from the front.
 
 - **Units and facing:** feet at y = 0, facing +Z, sized so an adult regular is about 1.15 units tall (Tiny 1.45,
   Temperature 1.3 with her beehive, the robot 1.1, Polly 0.6 with her perch, the Shoggoth 1.3). Props use the same
-  scale. Load them at scale 1 (the Kenney figures needed `CHAR_SCALE` 1.7).
+  scale. Load them at scale 1 (the Kenney figures needed `CHAR_SCALE` 1.7); the gallery only narrows the bar to a
+  1-tile pitch and enlarges the inn sign 1.6 so it hangs above heads.
 - **No normals:** GLTFLoader turns `flatShading` on when a mesh has none, which gives the faceted look and saves
   about 33 KB per character.
 - **One mesh, one material, one palette texture per model** (an N×1 PNG, nearest filtering), so each figure is
