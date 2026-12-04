@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, wrap } from './boards.js';
+import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, within, wrap } from './boards.js';
 import { plan } from './roster.js';
 
 const POLL_MS = 15_000;
@@ -35,6 +35,7 @@ const SIT = { 'patron-robot': [0.24, 0.19], tiny: [0.38, 0.465], 'old-weights': 
 // Seat heights of the Kenney furniture as FURNITURE fits it: bar stool, chairs, the armchair.
 const SEAT_TOP = { '16,3': 0.74, '0,2': 0.6, '1,2': 0.6, '0,7': 0.47 };
 const BULB = 5; // Temperature's thermometer bulb, in her palette
+const WALL = 0.14; // wall thickness, centred on the room's edge
 const PERCH_TOP = 1.3; // Polly's model stands on the brass stand behind the bar
 const FLOORS = { pavement: 0x5d5f66, bar: 0x6e4b2e, snug: 0x5b2f2b, cellar: 0x3b3835 };
 // Rooms' sprite cells (world/README.md) mapped to Kenney Furniture Kit models, or to primitives where the kit has
@@ -312,7 +313,7 @@ function walls(r) {
   };
   const { x: ox, y: oy } = r.origin;
   const { w, h } = r.size;
-  const t = 0.14;
+  const t = WALL;
   // Only the building's back wall stands tall; a room with another room north of it gets a low wall.
   const tall = oy === 0 ? 2.2 : 0.35;
   edge(w, (i) => `${i},0`, (a, b) => {
@@ -454,7 +455,9 @@ async function person(p) {
   const root = new THREE.Group();
   root.add(rig);
   const entry = { root, mixer: null, actions: {}, current: null, tag: null, labelText: null, bubble: null, bubbleText: null };
-  entry.top = new THREE.Box3().setFromObject(gltf.scene).max.y;
+  const bounds = new THREE.Box3().setFromObject(gltf.scene);
+  entry.top = bounds.max.y;
+  entry.half = bounds.max.clone().sub(bounds.min).multiplyScalar(0.5); // footprint, to keep a big figure off the walls
   entry.sit = SIT[model];
   entry.hand = rig.getObjectByName('handr'); // GLTFLoader drops the dot from hand.r
   rig.traverse((o) => {
@@ -915,8 +918,16 @@ function update(now, dt) {
   for (const { p, e, room, where, n, offset, column } of placed) {
     e.root.position.copy(where.pos);
     if (offset) e.root.position.add(new THREE.Vector3(offset[0], 0, offset[1]));
-    if (shadowCount < MAX_SHADOWS) shadows.setMatrixAt(shadowCount++, shadowAt.makeTranslation(e.root.position.x, 0.02, e.root.position.z));
     const sit = where.seat != null && e.sit;
+    // A figure standing alone faces +z, so its footprint is axis-aligned: keep it inside the walls' inner faces.
+    // A crowd's slots already keep to the room, and clamping them one by one could stack them.
+    if (!where.walking && !sit && !offset) {
+      const lo = P(room.origin.x + WALL / 2, room.origin.y + WALL / 2);
+      const hi = P(room.origin.x + room.size.w - WALL / 2, room.origin.y + room.size.h - WALL / 2);
+      e.root.position.x = within(e.root.position.x, lo.x, hi.x, e.half.x);
+      e.root.position.z = within(e.root.position.z, lo.z, hi.z, e.half.z);
+    }
+    if (shadowCount < MAX_SHADOWS) shadows.setMatrixAt(shadowCount++, shadowAt.makeTranslation(e.root.position.x, 0.02, e.root.position.z));
     if (where.walking) e.root.rotation.y = Math.atan2(where.dir.x, where.dir.z);
     else if (sit) e.root.rotation.y = seatFacing(room, findSpot(room, p.spot));
     else e.root.rotation.y = 0;
@@ -995,13 +1006,31 @@ function fit() {
     hi.max(new THREE.Vector2(v.x, v.y));
   }
   const mid = lo.clone().add(hi).multiplyScalar(0.5);
-  const half = Math.max((hi.y - lo.y) / 2, (hi.x - lo.x) / 2 / (w / h)) * 1.06;
-  camera.left = mid.x - half * (w / h);
-  camera.right = mid.x + half * (w / h);
+  // A portrait screen fills its height and pans sideways, so the figures and names stay readable on a phone.
+  const half = Math.max((hi.y - lo.y) / 2, w < h ? 0 : (hi.x - lo.x) / 2 / (w / h)) * 1.06;
+  Object.assign(view, { lo: mid.x - (hi.x - mid.x) * 1.06, hi: mid.x + (hi.x - mid.x) * 1.06, halfW: half * (w / h), perPx: (2 * half) / h });
+  view.x ??= mid.x;
   camera.top = mid.y + half;
   camera.bottom = mid.y - half;
-  camera.updateProjectionMatrix();
+  drag = null; // a drag's start no longer matches the new scale
+  pan(view.x);
 }
+function pan(x) {
+  view.x = within(x, view.lo, view.hi, view.halfW);
+  camera.left = view.x - view.halfW;
+  camera.right = view.x + view.halfW;
+  camera.updateProjectionMatrix();
+  stage.style.cursor = pannable() ? 'grab' : '';
+}
+const pannable = () => view.hi - view.lo > 2 * view.halfW; // false before the first fit, or with no renderer
+let drag = null;
+stage.addEventListener('pointerdown', (ev) => {
+  if (!pannable()) return;
+  drag = { from: ev.clientX, x: view.x };
+  stage.setPointerCapture(ev.pointerId);
+});
+stage.addEventListener('pointermove', (ev) => drag && pan(drag.x - (ev.clientX - drag.from) * view.perPx));
+for (const end of ['pointerup', 'pointercancel']) stage.addEventListener(end, () => (drag = null));
 
 const stats = { frames: 0, renderMs: 0, calls: 0, triangles: 0 };
 window.__gallery = stats; // read by the screenshot and frame-time checks
