@@ -1,0 +1,64 @@
+# Provenance: the regulars and the props
+
+Every model in `public/assets/regulars/` and `public/assets/props/` was made by machine-learning models and
+scripts, not drawn by a person:
+
+1. **Reference image: made by a model.** Google's `gemini-nano-banana-2.1` (Gemini API, `gemini-api image`), from
+   the prompt in `art/references/<asset>.prompt.txt`. For the characters, a second image from the same model shows
+   the back, made from the front image and `art/references/<asset>-back.prompt.txt`. The images themselves are
+   not in the repo; the prompts are.
+2. **Cut-out:** the flat grey background removed by flood fill (`art/cutout.py`), no model.
+3. **Mesh: made by a model.** TripoSG (VAST, MIT licence, commit `fc5c40990181e2a756c4e0b1c2f4d6b5202faf8c`) from the
+   cut-out, 50 steps, guidance 7.0, on the seed below (`art/pod/run.py`). TripoSG's background remover was never
+   loaded: its input already had alpha.
+4. **Colour, size, rig: scripts.** Blender 5.1 (`art/blender/build.py`, `rig.py`, `polly.py`, settings in
+   `art/assets.json`): decimated to the triangle count below, coloured by projecting the reference images onto the
+   mesh and snapping to a small flat palette, rigged and exported. The humanoids' armature and clips are KayKit's
+   (CC0, see `KAYKIT-LICENSE.txt`); Polly's three bones and idle are hand-keyed in `polly.py`.
+
+| Model | Reference prompt | Back view | Seed | Triangles | Bytes | Clips |
+|---|---|---|---|---|---|---|
+| `regulars/tiny.glb` | `tiny.prompt.txt` | `tiny-back.prompt.txt` | 42 | 3,999 | 212,880 | idle, walk, sit |
+| `regulars/old-weights.glb` | `old-weights.prompt.txt` | `old-weights-back.prompt.txt` | 42 | 3,997 | 216,616 | idle, walk, sit |
+| `regulars/temperature.glb` | `temperature-v2.prompt.txt` | none (refused) | 42 | 3,997 | 199,244 | idle, walk, sit |
+| `regulars/patron-robot.glb` | `patron-robot.prompt.txt` | `patron-robot-back.prompt.txt` | 7 | 3,998 | 207,408 | idle, walk, sit |
+| `regulars/polly.glb` | `polly.prompt.txt` | `polly-back.prompt.txt` | 7 | 2,993 | 108,324 | idle |
+| `regulars/shoggoth.glb` | `shoggoth.prompt.txt` | `shoggoth-back.prompt.txt` | 7 | 3,999 | 70,396 | none (shader idle) |
+| `props/bar.glb` | `prop-bar.prompt.txt` | none | 7 | 1,999 | 37,356 | |
+| `props/barrel.glb` | `prop-barrel.prompt.txt` | none | 42 | 1,499 | 26,576 | |
+| `props/bench.glb` | `prop-bench.prompt.txt` | none | 42 | 600 | 11,172 | |
+| `props/candle.glb` | `prop-candle.prompt.txt` | none | 42 | 600 | 11,620 | |
+| `props/crate.glb` | `prop-crate.prompt.txt` | none | 42 | 800 | 15,016 | |
+| `props/inn-sign.glb` | `prop-inn-sign.prompt.txt` | none | 42 | 1,499 | 28,868 | |
+| `props/settle.glb` | `prop-settle.prompt.txt` | none | 42 | 1,495 | 26,088 | |
+| `props/stool.glb` | `prop-stool.prompt.txt` | none | 42 | 600 | 11,936 | |
+| `props/tankard.glb` | `prop-tankard.prompt.txt` | none | 42 | 798 | 15,028 | |
+| `props/trestle-table.glb` | `prop-trestle-table.prompt.txt` | none | 42 | 1,199 | 20,820 | |
+
+Prompts are in `art/references/`. Temperature's back view was refused by the image model, so the back of her mesh
+takes the nearest colour seen from the front.
+
+## For the gallery (slice 4)
+
+- **Units and facing:** feet at y = 0, facing +Z, sized so an adult regular is about 1.15 units tall (Tiny 1.45,
+  Temperature 1.3 with her beehive, the robot 1.1, Polly 0.6 with her perch, the Shoggoth 1.3). Props use the same
+  scale. Load them at scale 1 (the Kenney figures needed `CHAR_SCALE` 1.7).
+- **No normals:** GLTFLoader turns `flatShading` on when a mesh has none, which gives the faceted look and saves
+  about 33 KB per character.
+- **One palette texture per model** (an N×1 PNG, nearest filtering), so one draw call each, except:
+  - `patron-robot.glb` has a second, untextured material named `body` (the pale shell). Tint that material only:
+    tinting the palette material too would recolour the joints and visor.
+  - `temperature.glb` has a material named `signal` (the thermometer's bulb), for the colour that follows the clock.
+- **Clips:** `idle`, `walk` and `sit` on the four humanoids, retargeted from KayKit's `Idle`, `Walking_A` and
+  `Sit_Chair_Idle` (30 fps). The walk stays in place. `sit` moves the hips back and slightly up (KayKit's figure
+  starts in front of its chair), and the feet leave the floor: place a seated figure that far in front of its seat
+  and raise the seat to meet it. Hips offset in `sit`, back / up: Tiny 0.38 / 0.09, Old Weights 0.25 / 0.06,
+  Temperature 0.18 / 0.04, the robot 0.24 / 0.06. Polly has `idle` only; the Shoggoth has none.
+- **Props** stand on y = 0, centred, but their long axis is as TripoSG made it: footprints (x × z) bench 1.16 × 0.28,
+  bar 1.10 × 0.48, settle 1.07 × 0.45 (seat facing +Z), inn sign 1.02 × 0.16, trestle table 0.62 × 1.36 (long
+  along Z, so turn it a quarter to match the bench).
+- **Known limits:** the Shoggoth's smiley is a plain yellow disc (the face lines are too thin for 4,000
+  triangles); Tiny's arms and clipboard are rigid on his chest, so he walks stiffly. The clips are retargeted
+  rotations with no foot IK, so in `walk` the robot's long boot fronts dip up to 0.12 below the floor mid-swing
+  (Temperature and Tiny about 0.03), and a few armpit and crotch edges stretch to about 2.5x in `walk` and `sit`
+  on Old Weights.

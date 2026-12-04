@@ -1,0 +1,1 @@
+The same character from directly behind (rear view, 180 degrees), same pose, same proportions, same framing and scale, same colours and flat low-poly style. Plain flat solid light-grey background (#d0d0d0) with nothing else in the image, even flat lighting, no cast shadows, no floor, no text. Input image: tiny-v1.jpg.
