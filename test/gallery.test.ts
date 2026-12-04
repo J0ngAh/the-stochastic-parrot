@@ -2,7 +2,7 @@
 import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
-import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, wrap } from '../public/boards.js';
+import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, within, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
 import { plan } from '../public/roster.js';
 import { HOUSE_SPOTS, REGULARS, ROOMS } from '../src/world';
@@ -169,6 +169,13 @@ describe('gallery', () => {
     const [dx, y, dz] = seated(0.74, [0.24, 0.19], Math.PI); // the robot on a bar stool, facing the counter (-z)
     expect([dx, y, dz].map((n) => Number(n.toFixed(3)))).toEqual([0, 0.55, -0.24]);
     expect(seated(0.6, [0.24, 0.19], 0).map((n) => Number(n.toFixed(3)))).toEqual([0, 0.41, 0.24]); // a chair, facing its table (+z)
+  });
+
+  it('keeps a span inside its bounds, centred when it cannot fit', () => {
+    expect(within(0.5, 0, 8, 0.73)).toBe(0.73); // the Shoggoth's corner tile, pushed off the wall
+    expect(within(7.5, 0, 8, 0.73)).toBe(7.27);
+    expect(within(4, 0, 8, 0.73)).toBe(4); // room to spare: left where it is
+    expect(within(9, 0, 8, 5)).toBe(4); // wider than the bounds: the middle
   });
 
   it('wraps and cuts text to fit', () => {

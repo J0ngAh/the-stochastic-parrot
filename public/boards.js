@@ -144,3 +144,6 @@ export function bulb(nowMs) {
 // Where a seated figure's root goes, as [dx, y, dz] from its seat: ahead along its facing by as far as the sit clip
 // moves the hips back, and raised so the clip's seat height (`butt`, above the feet) meets the seat's `top`.
 export const seated = (top, [back, butt], facing) => [Math.sin(facing) * back, top - butt, Math.cos(facing) * back];
+
+// The centre that keeps a span of half-width `half` around `c` inside [lo, hi]; the middle if it cannot fit.
+export const within = (c, lo, hi, half) => (hi - lo < 2 * half ? (lo + hi) / 2 : Math.min(hi - half, Math.max(lo + half, c)));
