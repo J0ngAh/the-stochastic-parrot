@@ -5,7 +5,8 @@ per-character references and image-to-3D prompts, licences, and what reads at ou
 Researched 2026-12-03. Every link was opened and checked; Sketchfab picks were judged from their thumbnails.
 
 The constraint that decides everything: a fixed orthographic camera at a near-isometric angle, characters
-80–150 px tall, seen from above in a dark, warm room next to Kenney's chunky low-poly furniture (CC0).
+80–150 px tall, seen from above in a dark, warm room next to chunky low-poly furniture (Kenney's CC0 kit when this was written,
+the image-to-3D props since slice 1b).
 
 ## Recommendation
 
@@ -203,7 +204,7 @@ The repo goes public, so only CC0 (or equally clear) assets are committed.
 
 | Pack | Licence | Use |
 |---|---|---|
-| [Kenney Furniture Kit](https://kenney.nl/assets/furniture-kit) | CC0 | furniture |
+| [Kenney Furniture Kit](https://kenney.nl/assets/furniture-kit) | CC0 | furniture (slice 1, replaced by the props in slice 1b) |
 | [Kenney Mini Characters](https://kenney.nl/assets/mini-characters), [Blocky Characters](https://kenney.nl/assets/blocky-characters) | CC0 | placeholder patrons (slice 1, removed in slice 4) |
 | [KayKit Adventurers](https://kaylousberg.itch.io/kaykit-adventurers) + [KayKit Character Animations](https://kaylousberg.itch.io/kaykit-character-animations) | CC0 | base rig and idle/walk/sit clips |
 | [Quaternius Universal Base Characters](https://quaternius.com/packs/universalbasecharacters.html), [UAL 2](https://quaternius.com/packs/universalanimationlibrary2.html) | CC0 | alternative rig and animations |

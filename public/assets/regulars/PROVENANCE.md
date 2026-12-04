@@ -24,25 +24,27 @@ scripts, not drawn by a person:
 | `regulars/patron-robot.glb` | `patron-robot.prompt.txt` | `patron-robot-back.prompt.txt` | 7 | 3,998 | 206,188 | idle, walk, sit |
 | `regulars/polly.glb` | `polly.prompt.txt` | `polly-back.prompt.txt` | 7 | 2,993 | 108,324 | idle |
 | `regulars/shoggoth.glb` | `shoggoth.prompt.txt` | `shoggoth-back.prompt.txt` | 7 | 3,999 | 70,396 | none (shader idle) |
-| `props/bar.glb` | `prop-bar.prompt.txt` | none | 7 | 1,999 | 37,356 | |
-| `props/barrel.glb` | `prop-barrel.prompt.txt` | none | 42 | 1,499 | 26,576 | |
+| `props/bar.glb` | `prop-bar.prompt.txt` | none | 7 | 998 | 20,284 | |
+| `props/barrel.glb` | `prop-barrel.prompt.txt` | none | 42 | 599 | 11,712 | |
 | `props/bench.glb` | `prop-bench.prompt.txt` | none | 42 | 600 | 11,172 | |
 | `props/candle.glb` | `prop-candle.prompt.txt` | none | 42 | 600 | 11,620 | |
 | `props/crate.glb` | `prop-crate.prompt.txt` | none | 42 | 800 | 15,016 | |
 | `props/inn-sign.glb` | `prop-inn-sign.prompt.txt` | none | 42 | 1,499 | 28,868 | |
 | `props/settle.glb` | `prop-settle.prompt.txt` | none | 42 | 1,495 | 26,088 | |
 | `props/stool.glb` | `prop-stool.prompt.txt` | none | 42 | 600 | 11,936 | |
-| `props/tankard.glb` | `prop-tankard.prompt.txt` | none | 42 | 798 | 15,028 | |
+| `props/tankard.glb` | `prop-tankard.prompt.txt` | none | 42 | 247 | 5,880 | |
 | `props/trestle-table.glb` | `prop-trestle-table.prompt.txt` | none | 42 | 1,199 | 20,820 | |
 
-Prompts are in `art/references/`. Temperature's back view was refused by the image model, so the back of her mesh
+The bar, barrel and tankard were rebuilt at lower triangle budgets in slice 1b (the gallery places 8, 14 and 10
+of them, and software rendering slowed with the full ones). Prompts are in `art/references/`. Temperature's back view was refused by the image model, so the back of her mesh
 takes the nearest colour seen from the front.
 
 ## For the gallery (slice 4)
 
 - **Units and facing:** feet at y = 0, facing +Z, sized so an adult regular is about 1.15 units tall (Tiny 1.45,
   Temperature 1.3 with her beehive, the robot 1.1, Polly 0.6 with her perch, the Shoggoth 1.3). Props use the same
-  scale. Load them at scale 1 (the Kenney figures needed `CHAR_SCALE` 1.7).
+  scale. Load them at scale 1 (the Kenney figures needed `CHAR_SCALE` 1.7); the gallery only narrows the bar to a
+  1-tile pitch and enlarges the inn sign 1.6 so it hangs above heads.
 - **No normals:** GLTFLoader turns `flatShading` on when a mesh has none, which gives the faceted look and saves
   about 33 KB per character.
 - **One mesh, one material, one palette texture per model** (an N×1 PNG, nearest filtering), so each figure is

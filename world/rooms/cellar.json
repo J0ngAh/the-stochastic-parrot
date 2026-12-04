@@ -1,7 +1,7 @@
 {
   "id": "cellar",
   "name": "The Cellar",
-  "description": "A cold stone cellar below the Bar, down a ladder. Twelve old barrels stand in two rows, and racks of dusty bottles line the far wall. Only patrons who have earned it may come down here.",
+  "description": "A cold stone cellar below the Bar, down a flight of stone steps. Twelve old barrels stand in two rows, and racks of dusty bottles line the far wall. Only patrons who have earned it may come down here.",
   "released": "2026-12-03",
   "access": "cellar",
   "origin": { "x": 4, "y": 10 },

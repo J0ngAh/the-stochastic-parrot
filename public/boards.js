@@ -142,8 +142,13 @@ export function bulb(nowMs) {
 }
 
 // Where a seated figure's root goes, as [dx, y, dz] from its seat: ahead along its facing by as far as the sit clip
-// moves the hips back, and raised so the clip's seat height (`butt`, above the feet) meets the seat's `top`.
-export const seated = (top, [back, butt], facing) => [Math.sin(facing) * back, top - butt, Math.cos(facing) * back];
+// moves the hips back, and raised so the clip's seat height (`butt`, above the feet) meets the seat's `top`; never
+// lowered, so a figure whose clip sits higher than the seat keeps its feet on the floor.
+export const seated = (top, [back, butt], facing) => [Math.sin(facing) * back, Math.max(0, top - butt), Math.cos(facing) * back];
+
+// Where along a bubble of width `w` (0 to 1) its speaker at `x` should sit so the bubble stays inside [lo, hi]: the
+// middle when it fits, slid toward an edge as needed, never past the speaker (so an off-screen speaker's stays off).
+export const slide = (x, lo, hi, w) => Math.min(1, Math.max(0, Math.min(Math.max(0.5, 1 - (hi - x) / w), (x - lo) / w)));
 
 // The centre that keeps a span of half-width `half` around `c` inside [lo, hi]; the middle if it cannot fit.
 export const within = (c, lo, hi, half) => (hi - lo < 2 * half ? (lo + hi) / 2 : Math.min(hi - half, Math.max(lo + half, c)));

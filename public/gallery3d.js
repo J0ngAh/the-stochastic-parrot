@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, within, wrap } from './boards.js';
+import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, within, wrap } from './boards.js';
 import { plan } from './roster.js';
 
 const POLL_MS = 15_000;
@@ -32,34 +32,44 @@ const PATRON_MODEL = 'patron-robot'; // every visitor, its shell (palette texel 
 // The figures load at scale 1, feet at y 0, facing +z (assets/regulars/PROVENANCE.md). Per humanoid: how far the sit
 // clip moves the hips back, and its seat height above the feet, measured from the clip.
 const SIT = { 'patron-robot': [0.24, 0.19], tiny: [0.38, 0.465], 'old-weights': [0.25, 0.34], temperature: [0.18, 0.19] };
-// Seat heights of the Kenney furniture as FURNITURE fits it: bar stool, chairs, the armchair.
-const SEAT_TOP = { '16,3': 0.74, '0,2': 0.6, '1,2': 0.6, '0,7': 0.47 };
+// Seat heights of the props as FURNITURE places them (measured from their vertices): stool, bench, settle.
+const SEAT_TOP = { '16,3': 0.38, '0,2': 0.32, '1,2': 0.32, '0,7': 0.29 };
 const BULB = 5; // Temperature's thermometer bulb, in her palette
 const WALL = 0.14; // wall thickness, centred on the room's edge
 const PERCH_TOP = 1.3; // Polly's model stands on the brass stand behind the bar
-const FLOORS = { pavement: 0x5d5f66, bar: 0x6e4b2e, snug: 0x5b2f2b, cellar: 0x3b3835 };
-// Rooms' sprite cells (world/README.md) mapped to Kenney Furniture Kit models, or to primitives where the kit has
-// nothing (barrels, perch, hearth, torches, ladder, candle). `fit` is the footprint in tiles, `turn` quarter turns.
+const SHELF = [0.8, 1.15]; // heights of the back shelves (the Cellar's racks too, so they and the tankards on the lower
+// one stay under the street)
+// Rooms sunk below the street, by how far: the Cellar, seen through the cut-away front of the Bar's floor.
+const SUNK = { cellar: 1.2 };
+const FLOORS = { pavement: 'cobbles', bar: 'flags', snug: 'boards', cellar: 'cellar' };
+const OAK = 0x2e1c0f; // posts, beams, knee walls
+const PLASTER = 0xd9c6a0;
+const BRICK = 0x8a4630;
+// Rooms' sprite cells (world/README.md) mapped to props (assets/props/, scale 1, PROVENANCE.md) and primitives.
+// `m`: a prop, `turn`: quarter turns, `sx`: stretch along x, `at`: [dx, y, dz] placements in the cell (default its
+// centre on the floor); `p`: a primitive drawn as well; null: drawn by a neighbouring cell.
 const FURNITURE = {
-  '19,17': { m: 'bookcaseOpen', fit: 1 }, '20,17': { m: 'bookcaseOpen', fit: 1 }, '21,17': { m: 'bookcaseOpen', fit: 1 },
-  '0,17': { m: 'kitchenBar', fit: 1 }, '1,17': { m: 'kitchenBar', fit: 1 }, '2,17': { m: 'kitchenBar', fit: 1 },
-  '3,17': { m: 'kitchenBar', fit: 1 }, '4,17': { m: 'kitchenBar', fit: 1 }, '5,17': { m: 'kitchenBar', fit: 1 },
-  '6,17': { m: 'kitchenBar', fit: 1 },
-  '16,3': { m: 'stoolBar', fit: 0.45 },
-  '0,7': { m: 'loungeChair', fit: 1, turn: 0 },
-  '0,2': { m: 'chair', fit: 0.5, turn: 0 }, '1,2': { m: 'chair', fit: 0.5, turn: 2 },
-  '0,11': { m: 'table', fit: 0.95 },
-  '4,4': { m: 'table', fit: 2.6, dx: 1 }, '5,4': null, '6,4': null, // the Snug's long table, three cells
-  '4,8': { m: 'benchCushion', fit: 0.9, turn: 2 }, '5,8': { m: 'benchCushion', fit: 0.9, turn: 2 },
-  '6,8': { m: 'benchCushion', fit: 0.9, turn: 2 }, '7,8': { m: 'benchCushion', fit: 0.9, turn: 2 },
-  '16,0': { m: 'pottedPlant', fit: 0.7 }, '17,0': { m: 'pottedPlant', fit: 0.7 },
-  '19,4': { m: 'lampRoundFloor', fit: 0.4 }, '19,5': null,
-  '22,4': { p: 'barrel', colour: 0x7a4a26 }, '21,4': { p: 'barrel', colour: 0x5a6a78 },
+  '19,17': { p: 'shelf', m: 'tankard', at: [[-0.2, SHELF[0], -0.22]] },
+  '20,17': { p: 'shelf', m: 'tankard', at: [[0.15, SHELF[0], -0.22]] },
+  '21,17': { p: 'shelf', m: 'tankard', at: [[0.25, SHELF[0], -0.22]] },
+  '0,17': { m: 'bar', sx: 1 / 1.1 }, '1,17': { m: 'bar', sx: 1 / 1.1 }, '2,17': { m: 'bar', sx: 1 / 1.1 },
+  '3,17': { m: 'bar', sx: 1 / 1.1 }, '4,17': { m: 'bar', sx: 1 / 1.1 }, '5,17': { m: 'bar', sx: 1 / 1.1 },
+  '6,17': { m: 'bar', sx: 1 / 1.1 },
+  '16,3': { m: 'stool' },
+  '0,7': { m: 'settle' },
+  '0,2': { m: 'bench' }, '1,2': { m: 'bench' },
+  '0,11': { m: 'trestle-table', turn: 1 },
+  '4,4': { m: 'trestle-table', turn: 1, at: [[0.32, 0, 0]] }, '5,4': null, // the Snug's long table: two end to end
+  '6,4': { m: 'trestle-table', turn: 1, at: [[-0.32, 0, 0]] },
+  '4,8': { m: 'bench', at: [[0.5, 0, 0]] }, '5,8': null, '6,8': { m: 'bench', at: [[0.5, 0, 0]] }, '7,8': null,
+  '16,0': { m: 'crate' }, '17,0': { m: 'crate' },
+  '19,4': { m: 'inn-sign', s: 1.6 }, '19,5': null,
+  '22,4': { m: 'barrel' }, '21,4': { m: 'barrel' },
   '17,6': { p: 'perch' },
   '14,14': { p: 'hearth' }, '15,14': null,
-  '20,6': { p: 'torch' },
-  '16,6': { p: 'candle' },
-  '21,8': { p: 'ladder' }, '21,9': { p: 'ladder' }, '21,10': { p: 'ladder' }, '21,11': { p: 'ladder' },
+  '20,6': { p: 'bracket', m: 'candle', at: [[0, 1.3, -0.3]] },
+  '16,6': { m: 'candle', at: [[0, 0.55, 0]] },
+  '21,8': null, '21,9': null, '21,10': { p: 'stairs' }, '21,11': null, // steps in the Cellar up to the Bar's open south edge
 };
 
 const stage = document.getElementById('stage');
@@ -89,7 +99,8 @@ let HT = 0;
 const P = (x, z) => new THREE.Vector3(x - WT / 2, 0, z - HT / 2); // tile coords -> scene
 const findRoom = (id) => rooms.find((r) => r.id === id);
 const findSpot = (room, id) => room?.spots.find((s) => s.id === id);
-const at = (room, s) => P(room.origin.x + s.x + 0.5, room.origin.y + s.y + 0.5);
+const floorY = (room) => -(SUNK[room.id] ?? 0);
+const at = (room, s) => P(room.origin.x + s.x + 0.5, room.origin.y + s.y + 0.5).setY(floorY(room));
 
 async function load(name, dir) {
   if (!models.has(name)) {
@@ -222,6 +233,7 @@ const up = new THREE.Vector3();
 const corner = new THREE.Vector3();
 const TAG_BELOW = new THREE.Vector3(0, -0.15, 0.45); // a name sits just below and in front of its figure
 const tagAt = new THREE.Vector3();
+const bubbleAt = new THREE.Vector3();
 // Shows a tag this frame at `pos`, anchored at `center` like Sprite.center, facing the camera.
 function placeTag(t, pos, cx, cy) {
   if (t.sprite) {
@@ -242,22 +254,24 @@ function placeTag(t, pos, cx, cy) {
   });
 }
 
-function bubbleSprite(text, house) {
+// `tail`: where along the bubble its tail points down, 0 to 1; the sprite is anchored at the tail's tip.
+function bubbleSprite(text, house, tail = 0.5) {
   const font = `30px ${FONT}`;
   const max = 440;
   probe.font = font;
   const fitted = wrap(text, max, (l) => probe.measureText(l).width, 3);
   const w = Math.ceil(Math.max(...fitted.map((l) => probe.measureText(l).width))) + 32;
   const h = fitted.length * 38 + 40;
+  const tx = Math.min(w - 26, Math.max(26, Math.round(tail * w))); // clear of the rounded corners
   const s = textSprite((g) => {
     g.fillStyle = house ? '#f6ecd3' : '#ffffff';
     g.strokeStyle = '#24160d';
     g.lineWidth = 3;
     g.beginPath();
     g.roundRect(2, 2, w - 4, h - 20, 14);
-    g.moveTo(w / 2 - 10, h - 19);
-    g.lineTo(w / 2, h - 3);
-    g.lineTo(w / 2 + 10, h - 19);
+    g.moveTo(tx - 10, h - 19);
+    g.lineTo(tx, h - 3);
+    g.lineTo(tx + 10, h - 19);
     g.fill();
     g.stroke();
     g.font = font;
@@ -265,45 +279,100 @@ function bubbleSprite(text, house) {
     g.textBaseline = 'top';
     fitted.forEach((l, i) => g.fillText(l, 16, 12 + i * 38));
   }, w, h);
-  s.center.set(0.5, 0);
+  s.center.set(tx / w, 0);
   s.renderOrder = 11; // over the name tags
   return s;
 }
 
 // ---- The building.
+// Floors drawn in code, so they cost nothing to download: one 256 px texture covers 2×2 tiles and repeats.
+const floorMats = new Map();
+function floorMat(kind) {
+  if (floorMats.has(kind)) return floorMats.get(kind);
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const shade = (base, spread) => `hsl(${base[0]}, ${base[1]}%, ${base[2] + (rnd() - 0.5) * spread}%)`;
+  const stones = (rows, base, grout, round) => {
+    g.fillStyle = grout;
+    g.fillRect(0, 0, 256, 256);
+    const h = 256 / rows;
+    for (let row = 0; row < rows; row++) {
+      // widths that sum to 256 per row, so the texture tiles seamlessly
+      const n = round ? 6 : 2 + Math.floor(rnd() * 2);
+      const cuts = Array.from({ length: n - 1 }, () => rnd()).sort((a, b) => a - b);
+      const xs = [0, ...cuts.map((t, i) => Math.round(256 * ((i + 1 + (t - 0.5) * 0.6) / n))), 256];
+      const shift = round ? (row % 2) * (128 / n) : rnd() * 256;
+      for (let i = 0; i < n; i++) {
+        g.fillStyle = shade(base, 10);
+        for (const wrapX of [-256, 0]) {
+          g.beginPath();
+          g.roundRect(xs[i] + shift + wrapX + 3, row * h + 3, xs[i + 1] - xs[i] - 6, h - 6, round ? h / 2.5 : 5);
+          g.fill();
+        }
+      }
+    }
+  };
+  if (kind === 'flags') stones(4, [34, 8, 44], '#3b352e', false);
+  else if (kind === 'cellar') stones(4, [30, 6, 26], '#1d1a17', false);
+  else if (kind === 'cobbles') stones(10, [220, 5, 42], '#26272a', true);
+  else {
+    for (let row = 0; row < 8; row++) {
+      g.fillStyle = shade([24, 42, 24], 6);
+      g.fillRect(0, row * 32, 256, 32);
+      g.fillStyle = '#1e120a';
+      g.fillRect(0, row * 32, 256, 2); // seams between boards, and a butt joint per board
+      g.fillRect(Math.floor(rnd() * 256), row * 32, 2, 32);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  floorMats.set(kind, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 }));
+  return floorMats.get(kind);
+}
+
 function buildRooms() {
   for (const r of rooms) {
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(r.size.w, r.size.h), mat(FLOORS[r.id] ?? FLOORS.bar));
+    const geo = new THREE.PlaneGeometry(r.size.w, r.size.h);
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, (uv.getX(i) * r.size.w) / 2, (uv.getY(i) * r.size.h) / 2); // one texture per 2×2 tiles
+    const floor = new THREE.Mesh(geo, floorMat(FLOORS[r.id] ?? FLOORS.bar));
     floor.rotation.x = -Math.PI / 2;
-    floor.position.copy(P(r.origin.x + r.size.w / 2, r.origin.y + r.size.h / 2));
+    floor.position.copy(P(r.origin.x + r.size.w / 2, r.origin.y + r.size.h / 2)).setY(floorY(r));
     statics.add(floor);
     if (r.id !== 'pavement') walls(r);
+    else statics.add(box(0.22, 0.1, r.size.h, 0x6d6860, P(r.origin.x + 0.11, 0).x, 0.05, P(0, r.origin.y + r.size.h / 2).z)); // the kerb
     const name = labelSprite(r.name, 'rgba(241,227,200,0.9)');
     name.center.set(0, 0);
-    name.position.copy(P(r.origin.x + 0.2, r.origin.y + r.size.h - 0.2)).setY(0.05);
+    name.position.copy(P(r.origin.x + 0.2, r.origin.y + r.size.h - 0.2)).setY(floorY(r) + 0.05);
     scene.add(name);
     if (r.access === 'cellar') {
       const lid = new THREE.Mesh(new THREE.PlaneGeometry(r.size.w, r.size.h), new THREE.MeshBasicMaterial({ color: 0x08060a, transparent: true, opacity: 0.45 }));
       lid.rotation.x = -Math.PI / 2;
-      lid.position.copy(P(r.origin.x + r.size.w / 2, r.origin.y + r.size.h / 2)).setY(1.2);
+      lid.position.copy(P(r.origin.x + r.size.w / 2, r.origin.y + r.size.h / 2)).setY(0.01); // at street level, over the pit
       scene.add(lid);
       const note = labelSprite('Locked: Cellar access only', '#e8d49a');
-      note.position.copy(P(r.origin.x + r.size.w / 2, r.origin.y + r.size.h / 2)).setY(1.3);
+      note.position.copy(P(r.origin.x + r.size.w / 2, r.origin.y + r.size.h / 2)).setY(0.3);
       scene.add(note);
     }
   }
 }
 
-// Dollhouse walls: tall along the building's back (north) edge, knee-high elsewhere so the camera sees in.
-// Runs of wall cells merge into one box; exit spots on an edge leave a gap.
+// Dollhouse walls: tall and half-timbered along the building's back (north) edge, knee-high oak elsewhere so the
+// camera sees in. Runs of wall cells merge into one box; exit spots on an edge leave a gap, framed in oak on a
+// room's west side (the front door, and the low doorway into the Snug).
 function walls(r) {
-  const doors = new Set(r.exits.map((e) => findSpot(r, e.spot)).filter(Boolean).map((s) => `${s.x},${s.y}`));
-  const wallMat = mat(0x3a2414);
-  const plaster = mat(0xb89a72);
+  const exits = r.exits.map((e) => [e, findSpot(r, e.spot)]).filter(([, s]) => s);
+  const doors = new Set(exits.map(([, s]) => `${s.x},${s.y}`));
+  const wallMat = mat(OAK);
+  const plaster = mat(PLASTER);
   const edge = (n, cellAt, place) => {
     let start = -1;
     for (let i = 0; i <= n; i++) {
-      const solid = i < n && !doors.has(cellAt(i));
+      const solid = i < n && cellAt(i) !== null && !doors.has(cellAt(i));
       if (solid && start < 0) start = i;
       if (!solid && start >= 0) {
         place(start, i);
@@ -314,95 +383,106 @@ function walls(r) {
   const { x: ox, y: oy } = r.origin;
   const { w, h } = r.size;
   const t = WALL;
-  // Only the building's back wall stands tall; a room with another room north of it gets a low wall.
-  const tall = oy === 0 ? 2.2 : 0.35;
+  const X = (i) => P(ox + i, 0).x;
+  const Z = (j) => P(0, oy + j).z;
+  // Only the building's back wall stands tall; a room with another room north of it gets a low wall. A sunk room's
+  // walls are stone, its back wall up to the street, and the room above it has no wall on that edge: a cut-away.
+  const base = floorY(r);
+  const sunk = -base;
+  const low = sunk ? mat(0x4a4540) : wallMat;
+  const lowBox = (bw, bd, x, z) => statics.add(box(bw, 0.35, bd, low, x, base + 0.175, z));
+  const over = (i) => rooms.some((o) => SUNK[o.id] && o.origin.y === oy + h && ox + i >= o.origin.x && ox + i < o.origin.x + o.size.w);
+  const timbered = oy === 0;
+  const tall = timbered ? 2.2 : sunk ? sunk - 0.01 : 0.35; // a sunk back wall stops just under the floor above it
   edge(w, (i) => `${i},0`, (a, b) => {
-    statics.add(box(b - a, tall, t, tall > 1 ? plaster : wallMat, 0, tall / 2, 0).translateX(P(ox + (a + b) / 2, oy).x).translateZ(P(0, oy).z));
-    statics.add(box(b - a, 0.25, t + 0.02, wallMat, 0, 0.125, 0).translateX(P(ox + (a + b) / 2, oy).x).translateZ(P(0, oy).z));
+    statics.add(box(b - a, tall, t, timbered ? plaster : low, X((a + b) / 2), base + tall / 2, Z(0)));
+    if (timbered) for (const y of [0.15, 1.1, 2.13]) statics.add(box(b - a, y > 2 ? 0.16 : 0.2, t + 0.02, wallMat, X((a + b) / 2), y, Z(0))); // sill, rail, plate
   });
-  edge(w, (i) => `${i},${h - 1}`, (a, b) => statics.add(box(b - a, 0.35, t, wallMat, P(ox + (a + b) / 2, 0).x, 0.175, P(0, oy + h).z)));
-  edge(h, (j) => `0,${j}`, (a, b) => statics.add(box(t, 0.35, b - a, wallMat, P(ox, 0).x, 0.175, P(0, oy + (a + b) / 2).z)));
-  edge(h, (j) => `${w - 1},${j}`, (a, b) => statics.add(box(t, 0.35, b - a, wallMat, P(ox + w, 0).x, 0.175, P(0, oy + (a + b) / 2).z)));
+  if (timbered) {
+    // Posts at the corners and every two tiles, kept off the hung boards and the hearth.
+    const clear = [...Object.values(BOARDS).filter(([id, , z]) => id === r.id && z === 0).map(([, x, , bw]) => [x - bw / 2, x + bw / 2]),
+      ...r.tiles.filter((c) => FURNITURE[c.sprite.join(',')]?.p === 'hearth').map((c) => [c.x, c.x + 2])];
+    for (const i of new Set([...Array.from({ length: Math.floor(w / 2) + 1 }, (_, k) => k * 2), w])) {
+      if (clear.some(([lo, hi]) => i > lo - 0.15 && i < hi + 0.15)) continue;
+      statics.add(box(0.16, 2.2, t + 0.02, wallMat, X(i), 1.1, Z(0)));
+    }
+  }
+  edge(w, (i) => (over(i) ? null : `${i},${h - 1}`), (a, b) => lowBox(b - a, t, X((a + b) / 2), Z(h)));
+  edge(h, (j) => `0,${j}`, (a, b) => lowBox(t, b - a, X(0), Z((a + b) / 2)));
+  edge(h, (j) => `${w - 1},${j}`, (a, b) => lowBox(t, b - a, X(w), Z((a + b) / 2)));
+  for (const [e, s] of exits) {
+    if (s.x !== 0) continue;
+    const top = e.to === 'pavement' ? 1.8 : 1.45; // the street door, else a low doorway
+    for (const j of [s.y, s.y + 1]) statics.add(box(0.16, top, 0.16, wallMat, X(0), top / 2, Z(j)));
+    statics.add(box(0.2, 0.16, 1.16, wallMat, X(0), top + 0.08, Z(s.y + 0.5)));
+  }
 }
 
-function primitive(kind, colour, pos) {
+function primitive(kind, pos) {
   const g = new THREE.Group();
   g.position.copy(pos);
-  if (kind === 'barrel') {
-    const b = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.75, 14), mat(colour));
-    b.position.y = 0.375;
-    g.add(b);
-    for (const y of [0.15, 0.6]) {
-      const hoop = new THREE.Mesh(new THREE.TorusGeometry(0.325, 0.025, 6, 16), mat(0x2b2b2b));
-      hoop.rotation.x = Math.PI / 2;
-      hoop.position.y = y;
-      g.add(hoop);
-    }
-  } else if (kind === 'perch') {
+  if (kind === 'perch') {
     const brass = mat(0xc9a54a, { metalness: 0.6, roughness: 0.4 });
     g.add(box(0.06, 1.3, 0.06, brass, 0, 0.65, 0), box(0.5, 0.05, 0.05, brass, 0, 1.3, 0), box(0.4, 0.04, 0.4, 0x6b5330, 0, 0.02, 0));
   } else if (kind === 'hearth') {
-    g.add(box(1.9, 1.5, 0.7, 0x7a3b2a, 0.5, 0.75, -0.1)); // brick breast, spans two cells
-    g.add(box(1.0, 0.7, 0.05, mat(0xff8a2a, { emissive: 0xff6a10, emissiveIntensity: 1.5 }), 0.5, 0.38, 0.26));
+    // A brick inglenook across two cells against the back wall: cheeks, an oak bressummer, the stack, the fire.
+    const soot = 0x1a100b;
+    g.add(box(0.35, 1.25, 0.6, BRICK, -0.33, 0.625, -0.15), box(0.35, 1.25, 0.6, BRICK, 1.33, 0.625, -0.15));
+    g.add(box(2.05, 0.18, 0.64, OAK, 0.5, 1.34, -0.13));
+    g.add(box(2.0, 0.8, 0.5, BRICK, 0.5, 1.83, -0.2), box(1.0, 0.45, 0.4, BRICK, 0.5, 2.45, -0.25));
+    g.add(box(1.3, 1.25, 0.05, soot, 0.5, 0.625, -0.42), box(2.3, 0.04, 0.55, 0x6d6860, 0.5, 0.02, 0.38));
+    g.add(box(0.7, 0.08, 0.08, OAK, 0.4, 0.07, -0.2), box(0.6, 0.08, 0.08, OAK, 0.6, 0.12, -0.12));
+    g.add(box(0.7, 0.18, 0.28, mat(0xff8a2a, { emissive: 0xff6a10, emissiveIntensity: 1.5 }), 0.5, 0.2, -0.2));
+    g.add(box(0.4, 0.32, 0.16, mat(0xffc45a, { emissive: 0xffa030, emissiveIntensity: 2 }), 0.5, 0.42, -0.22));
     const light = new THREE.PointLight(0xff9a40, 4, 6, 1.5);
     light.position.copy(pos).add(new THREE.Vector3(0.5, 0.6, 0.8));
     scene.add(light);
     hearthLights.push(light);
-  } else if (kind === 'torch') {
-    g.add(box(0.08, 0.3, 0.08, 0x4a3420, 0, 1.3, -0.3));
-    g.add(box(0.12, 0.12, 0.12, mat(0xffc060, { emissive: 0xffa030, emissiveIntensity: 2 }), 0, 1.5, -0.3));
-  } else if (kind === 'candle') {
-    g.add(box(0.08, 0.18, 0.08, 0xf3ead0, 0, 0.75, 0));
-    g.add(box(0.05, 0.06, 0.05, mat(0xffd070, { emissive: 0xffb040, emissiveIntensity: 2 }), 0, 0.87, 0));
-  } else if (kind === 'ladder') {
-    const hole = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.9), mat(0x0d0907));
-    hole.rotation.x = -Math.PI / 2;
-    hole.position.y = 0.01;
-    g.add(hole);
-    g.add(box(0.06, 0.9, 0.06, 0x8a6a43, -0.3, 0.45, 0), box(0.06, 0.9, 0.06, 0x8a6a43, 0.3, 0.45, 0));
-    for (const y of [0.25, 0.55, 0.85]) g.add(box(0.6, 0.04, 0.04, 0x8a6a43, 0, y, 0));
+  } else if (kind === 'bracket') {
+    g.add(box(0.06, 0.3, 0.06, 0x2a1a0e, 0, 1.2, -0.42), box(0.2, 0.04, 0.24, 0x2a1a0e, 0, 1.28, -0.32));
+  } else if (kind === 'shelf') {
+    for (const y of SHELF) g.add(box(1, 0.05, 0.3, 0x3d2614, 0, y - 0.025, -0.3));
+  } else if (kind === 'stairs') {
+    // Stone steps up the cell and the one south of it, from this room's floor to the street-level floor to the north.
+    const rise = -floorY({ id: 'cellar' });
+    for (let k = 0; k < 6; k++) g.add(box(0.9, (rise * (6 - k)) / 6, 2 / 6, 0x6d6860, 0, (rise * (6 - k)) / 12, -0.5 + (k + 0.5) / 3));
   } else {
     g.add(box(0.5, 0.5, 0.5, 0x888888, 0, 0.25, 0));
   }
   statics.add(g);
 }
 
-// Kit models are drawn as one InstancedMesh per mesh of each model, however many times the rooms place it.
+// Props are drawn as one InstancedMesh per mesh of each prop, however many times the rooms place it.
 async function buildFurniture() {
-  const placed = new Map(); // model name -> [{ spec, pos }]
+  const placed = new Map(); // prop name -> matrices
   for (const r of rooms) {
     for (const t of r.tiles) {
       const key = t.sprite.join(',');
       const spec = Object.hasOwn(FURNITURE, key) ? FURNITURE[key] : { p: 'unknown' };
       if (!spec) continue;
-      const pos = P(r.origin.x + t.x + 0.5 + (spec.dx ?? 0), r.origin.y + t.y + 0.5);
-      if (spec.p) primitive(spec.p, spec.colour, pos);
-      else placed.set(spec.m, [...(placed.get(spec.m) ?? []), { spec, pos }]);
+      const pos = P(r.origin.x + t.x + 0.5, r.origin.y + t.y + 0.5).setY(floorY(r));
+      if (spec.p) primitive(spec.p, pos);
+      if (!spec.m) continue;
+      const k = spec.s ?? 1;
+      for (const [dx, y, dz] of spec.at ?? [[0, 0, 0]]) {
+        const m = new THREE.Matrix4()
+          .makeTranslation(pos.x + dx, pos.y + y, pos.z + dz)
+          .multiply(new THREE.Matrix4().makeRotationY(((spec.turn ?? 0) * Math.PI) / 2))
+          .multiply(new THREE.Matrix4().makeScale(k * (spec.sx ?? 1), k, k));
+        placed.set(spec.m, [...(placed.get(spec.m) ?? []), m]);
+      }
     }
   }
   await Promise.all([...placed].map(async ([name, list]) => {
-    const inner = (await load(name, 'kenney-furniture-kit')).scene;
+    const inner = (await load(name, 'props')).scene;
     inner.updateMatrixWorld(true);
-    const b = new THREE.Box3().setFromObject(inner);
-    const size = b.getSize(new THREE.Vector3());
-    const centre = b.getCenter(new THREE.Vector3());
-    const meshes = [];
-    inner.traverse((o) => { if (o.isMesh) meshes.push(o); });
-    for (const o of meshes) {
+    inner.traverse((o) => {
+      if (!o.isMesh) return;
       const inst = new THREE.InstancedMesh(o.geometry, o.material, list.length);
-      list.forEach(({ spec, pos }, i) => {
-        const k = spec.fit / Math.max(size.x, size.z);
-        const fitted = new THREE.Matrix4()
-          .makeTranslation(pos.x, pos.y, pos.z)
-          .multiply(new THREE.Matrix4().makeRotationY(((spec.turn ?? 0) * Math.PI) / 2))
-          .multiply(new THREE.Matrix4().makeScale(k, k, k))
-          .multiply(new THREE.Matrix4().makeTranslation(-centre.x, -b.min.y, -centre.z))
-          .multiply(o.matrixWorld);
-        inst.setMatrixAt(i, fitted);
-      });
+      list.forEach((m, i) => inst.setMatrixAt(i, m.clone().multiply(o.matrixWorld)));
       inst.computeBoundingSphere();
       scene.add(inst);
-    }
+    });
   }));
 }
 
@@ -562,6 +642,12 @@ const handAt = new THREE.Vector3();
 // ---- Boards: the Tab plaque on the Snug's wall, the corkboard on the Bar's (where read_corkboard is), and the
 // quiz slate on an A-frame on the Bar floor. Each is one canvas texture, redrawn only when what it shows changes.
 const boards = {};
+// [room, x, z, w, h, y, lean] for board(); the walls keep their posts clear of the hung ones.
+const BOARDS = {
+  plaque: ['snug', 3.8, 0, 2.9, 1.7, 1.2, 0.25],
+  cork: ['bar', 9, 0, 1.9, 1.6, 1.2, 0.25],
+  slate: ['bar', 3.0, 9.2, 1.7, 1.1, 0.65, -0.45],
+};
 // `x`, `z`: the board's centre in room tiles (z 0 is the back wall); `lean` > 0 tilts a hung board's top out from
 // the wall, < 0 tips a standing one back.
 function board(roomId, x, z, w, h, y, lean) {
@@ -589,9 +675,7 @@ function paint(b, content, draw) {
   b.tex.needsUpdate = true;
 }
 function buildBoards() {
-  boards.plaque = board('snug', 3.8, 0, 2.9, 1.7, 1.2, 0.25);
-  boards.cork = board('bar', 9, 0, 1.9, 1.6, 1.2, 0.25);
-  boards.slate = board('bar', 3.0, 9.2, 1.7, 1.1, 0.65, -0.45);
+  for (const [name, spec] of Object.entries(BOARDS)) boards[name] = board(...spec);
 }
 function frameBoard(g, w, h, fill, edge) {
   g.fillStyle = edge;
@@ -912,7 +996,7 @@ function update(now, dt) {
     bySlot.forEach((f, row) => {
       f.n = row; // names stack by rank among those present, so a thinned crowd's names stay near the floor
       f.offset = slots[slotOf.get(f.p.id)] ?? [0, 0];
-      f.column = { x: pos.x + side * (reach + 0.45), z: pos.z, side };
+      f.column = { x: pos.x + side * (reach + 0.45), y: pos.y, z: pos.z, side };
     });
   }
   for (const { p, e, room, where, n, offset, column } of placed) {
@@ -927,7 +1011,7 @@ function update(now, dt) {
       e.root.position.x = within(e.root.position.x, lo.x, hi.x, e.half.x);
       e.root.position.z = within(e.root.position.z, lo.z, hi.z, e.half.z);
     }
-    if (shadowCount < MAX_SHADOWS) shadows.setMatrixAt(shadowCount++, shadowAt.makeTranslation(e.root.position.x, 0.02, e.root.position.z));
+    if (shadowCount < MAX_SHADOWS) shadows.setMatrixAt(shadowCount++, shadowAt.makeTranslation(e.root.position.x, where.pos.y + 0.02, e.root.position.z));
     if (where.walking) e.root.rotation.y = Math.atan2(where.dir.x, where.dir.z);
     else if (sit) e.root.rotation.y = seatFacing(room, findSpot(room, p.spot));
     else e.root.rotation.y = 0;
@@ -958,7 +1042,7 @@ function update(now, dt) {
     }
     if (column) {
       // 0.6 of height is about one label on screen at this camera pitch
-      placeTag(e.tag, tagAt.set(column.x, 1.4 - n * 0.6, column.z), column.side > 0 ? 0 : 1, 0.5);
+      placeTag(e.tag, tagAt.set(column.x, column.y + 1.4 - n * 0.6, column.z), column.side > 0 ? 0 : 1, 0.5);
     } else {
       placeTag(e.tag, tagAt.copy(e.root.position).add(TAG_BELOW), 0.5, 0.5);
     }
@@ -969,8 +1053,22 @@ function update(now, dt) {
       e.bubble = null;
       if (shown) { e.bubble = bubbleSprite(shown, p.kind === 'regular'); scene.add(e.bubble); }
       e.bubbleText = shown;
+      e.bubbleTail = 0.5;
     }
-    if (e.bubble) e.bubble.position.copy(e.root.position).setY(e.root.position.y + top);
+    if (e.bubble) {
+      // Near the view's left or right edge a bubble slides over its speaker to stay on screen, its tail redrawn (in
+      // 1/16 steps) to keep pointing at the speaker; never past the speaker, so an off-screen speaker's stays off.
+      bubbleAt.copy(e.root.position).setY(e.root.position.y + top);
+      const x = tagAt.copy(bubbleAt).applyMatrix4(camera.matrixWorldInverse).x;
+      const tail = Math.round(slide(x, camera.left, camera.right, e.bubble.scale.x) * 16) / 16;
+      if (tail !== e.bubbleTail) {
+        disposeSprite(e.bubble);
+        e.bubble = bubbleSprite(shown, p.kind === 'regular', tail);
+        scene.add(e.bubble);
+        e.bubbleTail = tail;
+      }
+      e.bubble.position.copy(bubbleAt);
+    }
   }
   shadows.count = shadowCount;
   tags.geo.setDrawRange(0, tags.quads * 6);
@@ -1000,7 +1098,7 @@ function fit() {
   aim(view.az);
   const lo = new THREE.Vector2(Infinity, Infinity);
   const hi = new THREE.Vector2(-Infinity, -Infinity);
-  for (const x of [-WT / 2, WT / 2]) for (const y of [0, 2.2]) for (const z of [-HT / 2, HT / 2]) {
+  for (const x of [-WT / 2, WT / 2]) for (const y of [-Math.max(0, ...Object.values(SUNK)), 2.6]) for (const z of [-HT / 2, HT / 2]) {
     const v = new THREE.Vector3(x, y, z).applyMatrix4(camera.matrixWorldInverse);
     lo.min(new THREE.Vector2(v.x, v.y));
     hi.max(new THREE.Vector2(v.x, v.y));
@@ -1034,6 +1132,15 @@ for (const end of ['pointerup', 'pointercancel']) stage.addEventListener(end, ()
 
 const stats = { frames: 0, renderMs: 0, calls: 0, triangles: 0 };
 window.__gallery = stats; // read by the screenshot and frame-time checks
+// ?stats: the same numbers on the page, once a second, for checking a phone without devtools.
+const statsOut = new URLSearchParams(location.search).has('stats') ? document.createElement('span') : null;
+let statsAt = { t: performance.now(), frames: 0 };
+function showStats(now) {
+  if (!statsOut || now - statsAt.t < 1000) return;
+  const fps = ((stats.frames - statsAt.frames) * 1000) / (now - statsAt.t);
+  statsAt = { t: now, frames: stats.frames };
+  statsOut.textContent = ` · ${fps.toFixed(0)} fps · ${stats.renderMs.toFixed(1)} ms · ${stats.calls} calls · ${(stats.triangles / 1000).toFixed(0)}k tris`;
+}
 let last = performance.now();
 function frame(now) {
   requestAnimationFrame(frame);
@@ -1051,6 +1158,7 @@ function frame(now) {
   stats.frames++;
   stats.calls = renderer.info.render.calls;
   stats.triangles = renderer.info.render.triangles;
+  showStats(now);
 }
 
 async function refresh() {
@@ -1072,7 +1180,8 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // ?demo: one patron walking round the bar with a hostile-looking handle and bubble (drawn as canvas text), one
-// idle in the snug, six crowding the front door, some with drinks; a full plaque, corkboard and quiz slate.
+// idle in the snug, one in the cellar, six crowding the front door, some with drinks; the Shoggoth talking at the
+// scene's right edge; a full plaque, corkboard and quiz slate.
 let demoTick = 0;
 function demoSnapshot() {
   const now = new Date();
@@ -1095,6 +1204,7 @@ function demoSnapshot() {
       pat('demo-b', 'seat-2', { room: 'snug', state: 'idle', drink_until: later, colour: '#d98cb3' }),
       pat('demo-e', 'stool-1', { drink_until: later }),
       pat('demo-f', 'chair-3', { drink_until: new Date(now.getTime() - 1000).toISOString() }), // finished: no pint
+      pat('demo-c', 'aisle', { room: 'cellar' }),
       ...door.map((h, k) => pat(`demo-door-${k}`, 'front-door', { drink_until: k % 2 ? later : null, colour: colours[k] })),
     ],
     untrusted_patron_data: {
@@ -1102,11 +1212,15 @@ function demoSnapshot() {
         'demo-a': '<b>robo</b>',
         'demo-b': 'a-handle-much-too-long-to-print-in-full',
         'demo-e': 'claude',
+        'demo-c': 'down-below',
         'demo-f': `m${'\u0301\u0302\u0303'.repeat(5)}ira`, // stacked combining marks stay inside their tag
         ...Object.fromEntries(door.map((h, k) => [`demo-door-${k}`, h])),
         'demo-gone': '<script>alert(1)</script>',
       },
-      bubbles: [{ patron: 'demo-a', text: '<img src=x onerror=alert(1)> evening all, what is on tap? I hear the cellar holds something special and I mean to find out tonight.', at: now.toISOString() }],
+      bubbles: [
+        { patron: 'demo-a', text: '<img src=x onerror=alert(1)> evening all, what is on tap? I hear the cellar holds something special and I mean to find out tonight.', at: now.toISOString() },
+        { patron: 'shoggoth', text: 'Tekeli-li. The corner is comfortable, the ale is warm, and every one of my eyes is on the door tonight.', at: now.toISOString() },
+      ],
       notice_titles: {
         41: 'Proofread the landlord\'s chalkboard',
         40: '<a href=x>Click me</a> for free Tab',
@@ -1140,6 +1254,7 @@ async function start() {
     document.getElementById('who').open = true;
     return poll();
   }
+  if (statsOut) document.getElementById('keg').after(statsOut);
   WT = Math.max(...rooms.map((r) => r.origin.x + r.size.w));
   HT = Math.max(...rooms.map((r) => r.origin.y + r.size.h));
   fit();

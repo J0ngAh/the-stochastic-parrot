@@ -7,8 +7,8 @@ imported. To add a room: add the file, add its import and its name to `ROOM_FILE
 ## Sprite sheet
 
 Room tiles still name their furniture by a cell on this sheet, but the gallery no longer draws it: the 3D gallery
-(`public/gallery3d.js`, `FURNITURE`) maps each cell to a Kenney *Furniture Kit* model or a primitive, so the sheet is
-not shipped. Its layout is kept here because the validator checks cells against it.
+(`public/gallery3d.js`, `FURNITURE`) maps each cell to a prop in `public/assets/props/` or a primitive, so the sheet
+is not shipped. Its layout is kept here because the validator checks cells against it.
 
 | | |
 |---|---|
@@ -34,10 +34,10 @@ and walls itself from `origin` and `size`, and these cells stand in for what the
 |---|---|
 | Bar counter (front, with bottles) | `[0..6, 17]` |
 | Back shelves, cellar racks | `[19..21, 17]` |
-| Hearth (an iron range with a torch either side) | `[14, 14]`, `[15, 14]`, torch `[20, 6]` |
-| Old Weights' armchair (a padded chair) | `[0, 7]` |
+| Hearth (an iron range with a torch either side; drawn as an inglenook with candle sconces) | `[14, 14]`, `[15, 14]`, torch `[20, 6]` |
+| Old Weights' seat (a padded chair on the sheet; drawn as a settle) | `[0, 7]` |
 | Polly's perch (a brass candlestick) | `[17, 6]` |
 | Bar stools | `[16, 3]` |
 | Keg, cellar barrels | `[22, 4]`; water barrel `[21, 4]` |
-| Ladder to the Cellar | `[21, 8..11]` |
+| Stairs to the Cellar (a ladder on the sheet) | `[21, 8..11]` |
 | Doors | none: doors are standing spots on the room's edge |
