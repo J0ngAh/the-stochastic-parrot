@@ -10,8 +10,14 @@ export type Handler<P extends z.ZodObject = z.ZodObject> = {
   read?: boolean;
   /** The handler's params, validated before it runs. */
   params: P;
-  /** `terms` starts the receipt terms: {tool, action_id} or {tool, kind}. */
-  run: (call: { patron: Patron; requestId: string; params: z.infer<P>; terms: { tool: 'act' | 'spend' } & Record<string, string> }) => Promise<CallToolResult>;
+  /** `terms` starts the receipt terms: {tool, action_id} or {tool, kind}; `origin` is the request's, for links. */
+  run: (call: {
+    patron: Patron;
+    requestId: string;
+    params: z.infer<P>;
+    terms: { tool: 'act' | 'spend' } & Record<string, string>;
+    origin: string;
+  }) => Promise<CallToolResult>;
 };
 
 export const ACTIONS = new Map<string, Handler>();

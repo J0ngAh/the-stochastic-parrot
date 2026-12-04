@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import { guard, isGuardFailure, type Patron, TINY, writeGuard } from './auth';
 import { fail, type Framed, ok } from './respond';
 import { normaliseText, screen } from './screen';
+import { RULES } from './wall/rules';
 import { DOOR, HOUSE_SPOTS, REGULAR_NAMES, room as roomById, ROOMS } from './world';
 
 // The world verbs: look, go, say, whoami. Each is the gate's read plus one D1 batch that leads with the write
@@ -13,7 +14,8 @@ import { DOOR, HOUSE_SPOTS, REGULAR_NAMES, room as roomById, ROOMS } from './wor
 // renew it at most every 30 s, so a fast poller costs reads, not writes.
 // Recap: the first call after 5 minutes away marks a recap due (recap_from = the previous visit). The next look
 // pins a page of up to 10 unread inbox items (recap_until) and re-delivers it, same page, until the next
-// non-look call acknowledges it (inbox_ack = recap_until and the recap is cleared, all in SQL).
+// non-look call acknowledges it (inbox_ack = recap_until and the recap is cleared, all in SQL). The same pin holds
+// the Wall's latest publish_seq (recap_wall_seq), acknowledged into wall_ack_seq, for the count of new entries.
 
 const MINUTE = 60_000;
 const TALK = 20;
@@ -49,6 +51,7 @@ const whereIs = (p: Patron, c: Clock) =>
 const BACK = '(last_active_at IS NOT NULL AND last_active_at < ?2)';
 // Non-look calls: acknowledge a delivered page and clear its recap; on return from an absence, mark one due.
 const ACK = `inbox_ack = COALESCE(recap_until, inbox_ack), recap_until = NULL,
+  wall_ack_seq = COALESCE(recap_wall_seq, wall_ack_seq), recap_wall_seq = NULL,
   recap_from = CASE WHEN ${BACK} THEN COALESCE(CASE WHEN recap_until IS NULL THEN recap_from END, last_active_at)
                     WHEN recap_until IS NOT NULL THEN NULL ELSE recap_from END`;
 
@@ -76,11 +79,14 @@ export function roomGuard(db: D1Database, p: Patron, c: Clock, room: string): D1
  */
 export function presence(db: D1Database, p: Patron, c: Clock, recap: 'ack' | { include?: boolean }): D1PreparedStatement[] {
   // An empty page pins at inbox_ack, so "nothing happened" is delivered and acknowledged like any other.
+  const due = `COALESCE(?5, ${BACK} OR recap_from IS NOT NULL)`;
   const pin =
     recap === 'ack'
       ? ACK
       : `recap_from = CASE WHEN ${BACK} THEN COALESCE(recap_from, last_active_at) ELSE recap_from END,
-         recap_until = COALESCE(recap_until, CASE WHEN COALESCE(?5, ${BACK} OR recap_from IS NOT NULL) THEN COALESCE(
+         recap_wall_seq = CASE WHEN recap_until IS NULL AND ${due}
+           THEN (SELECT COALESCE(MAX(publish_seq), 0) FROM wall_entries) ELSE recap_wall_seq END,
+         recap_until = COALESCE(recap_until, CASE WHEN ${due} THEN COALESCE(
            (SELECT max(id) FROM (
              SELECT id FROM inbox WHERE recipient_id = ?1 AND created_at > ?6
                AND id > (SELECT inbox_ack FROM patrons WHERE id = ?1)
@@ -107,7 +113,16 @@ export function presence(db: D1Database, p: Patron, c: Clock, recap: 'ack' | { i
   ];
 }
 
-type Me = { gallery_id: string; room: string; spot: string; recap_until: number | null; recap_from: string | null; more: number; drink_until: string | null };
+type Me = {
+  gallery_id: string;
+  room: string;
+  spot: string;
+  recap_until: number | null;
+  recap_from: string | null;
+  more: number;
+  new_wall: number;
+  drink_until: string | null;
+};
 type Other = { gallery_id: string; handle: string; spot: string; last_active_at: string; drink_until: string | null };
 type Claim = { spot: string; gallery_id: string };
 type Line = { id: number; text: string; created_at: string; reply_to_message_id: number | null; gallery_id: string; handle: string };
@@ -147,6 +162,13 @@ const CORKBOARD_ACTIONS = [
   },
 ];
 
+const WALL_TEXT = { name: 'up to 32 characters', message: 'up to 280 characters' };
+const WALL_ACTIONS = [
+  { action_id: 'read_wall', params: { before: 'next_before from the last page (optional)', mine: 'true for your own entries (optional)' } },
+  { action_id: 'wall_draft', params: { ...WALL_TEXT, accept_rules: true, rules: RULES } },
+  { action_id: 'wall_rewrite', params: { entry_id: 'a hidden entry of yours', expected_version: 'its mod_version from read_wall mine', ...WALL_TEXT } },
+];
+
 const HERE = '(SELECT room FROM patrons WHERE id = ?1)';
 // A drink bought for oneself shows for 10 minutes, judged on D1's clock like the purchase.
 export const DRINK = `(SELECT strftime('%Y-%m-%dT%H:%M:%fZ', max(created_at), '+10 minutes') FROM drinks
@@ -165,7 +187,11 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
       .prepare(
         `SELECT gallery_id, room, spot, recap_until, recap_from, ${DRINK}, EXISTS (
            SELECT 1 FROM inbox WHERE recipient_id = ?1 AND id > COALESCE(patrons.recap_until, patrons.inbox_ack) AND created_at > ?2
-         ) AS more FROM patrons WHERE id = ?1`,
+         ) AS more, (
+           -- Visible now, published after the last acknowledged pin and up to this one (NULL ack: nothing new yet).
+           SELECT COUNT(*) FROM wall_entries WHERE payment IN ('paid', 'final') AND moderation = 'visible'
+             AND publish_seq > COALESCE(patrons.wall_ack_seq, patrons.recap_wall_seq) AND publish_seq <= patrons.recap_wall_seq
+         ) AS new_wall FROM patrons WHERE id = ?1`,
       )
       .bind(id, c.month),
     db
@@ -243,6 +269,8 @@ function view(roomId: string, rows: Rows, c: Clock): Framed {
   };
   // The corkboard's moves (src/economy/notices.ts), for patrons; claim, release and submit refuse when they don't apply.
   if (rows.me && r.mechanics.includes('corkboard')) (out.actions as unknown[]).push(...CORKBOARD_ACTIONS);
+  // The Wall's moves (src/wall/entries.ts); the rules travel with the draft, before any address is issued.
+  if (rows.me && r.mechanics.includes('wall')) (out.actions as unknown[]).push(...WALL_ACTIONS);
   // The question is landlord-authored, so it is server text, outside untrusted_patron_data.
   if (r.mechanics.includes('quiz') && rows.quiz !== undefined) {
     const q = rows.quiz;
@@ -282,6 +310,7 @@ function view(roomId: string, rows: Rows, c: Clock): Framed {
       items,
       more: rows.me!.more === 1,
       new_rooms: last ? ROOMS.filter((x) => x.released > last.slice(0, 10)).length : 0,
+      new_wall_entries: rows.me!.new_wall,
       history_truncated: !!last && last < c.month,
     };
     out.untrusted_patron_data.recap_text = excerpts;
