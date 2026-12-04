@@ -32,33 +32,37 @@ const PATRON_MODEL = 'patron-robot'; // every visitor, its shell (palette texel 
 // The figures load at scale 1, feet at y 0, facing +z (assets/regulars/PROVENANCE.md). Per humanoid: how far the sit
 // clip moves the hips back, and its seat height above the feet, measured from the clip.
 const SIT = { 'patron-robot': [0.24, 0.19], tiny: [0.38, 0.465], 'old-weights': [0.25, 0.34], temperature: [0.18, 0.19] };
-// Seat heights of the Kenney furniture as FURNITURE fits it: bar stool, chairs, the armchair.
-const SEAT_TOP = { '16,3': 0.74, '0,2': 0.6, '1,2': 0.6, '0,7': 0.47 };
+// Seat heights of the props as FURNITURE places them (measured from their vertices): stool, bench, settle.
+const SEAT_TOP = { '16,3': 0.38, '0,2': 0.32, '1,2': 0.32, '0,7': 0.32 };
 const BULB = 5; // Temperature's thermometer bulb, in her palette
 const WALL = 0.14; // wall thickness, centred on the room's edge
 const PERCH_TOP = 1.3; // Polly's model stands on the brass stand behind the bar
+const SHELF = [0.95, 1.4]; // heights of the back shelves
 const FLOORS = { pavement: 0x5d5f66, bar: 0x6e4b2e, snug: 0x5b2f2b, cellar: 0x3b3835 };
-// Rooms' sprite cells (world/README.md) mapped to Kenney Furniture Kit models, or to primitives where the kit has
-// nothing (barrels, perch, hearth, torches, ladder, candle). `fit` is the footprint in tiles, `turn` quarter turns.
+// Rooms' sprite cells (world/README.md) mapped to props (assets/props/, scale 1, PROVENANCE.md) and primitives.
+// `m`: a prop, `turn`: quarter turns, `sx`: stretch along x, `at`: [dx, y, dz] placements in the cell (default its
+// centre on the floor); `p`: a primitive drawn as well; null: drawn by a neighbouring cell.
 const FURNITURE = {
-  '19,17': { m: 'bookcaseOpen', fit: 1 }, '20,17': { m: 'bookcaseOpen', fit: 1 }, '21,17': { m: 'bookcaseOpen', fit: 1 },
-  '0,17': { m: 'kitchenBar', fit: 1 }, '1,17': { m: 'kitchenBar', fit: 1 }, '2,17': { m: 'kitchenBar', fit: 1 },
-  '3,17': { m: 'kitchenBar', fit: 1 }, '4,17': { m: 'kitchenBar', fit: 1 }, '5,17': { m: 'kitchenBar', fit: 1 },
-  '6,17': { m: 'kitchenBar', fit: 1 },
-  '16,3': { m: 'stoolBar', fit: 0.45 },
-  '0,7': { m: 'loungeChair', fit: 1, turn: 0 },
-  '0,2': { m: 'chair', fit: 0.5, turn: 0 }, '1,2': { m: 'chair', fit: 0.5, turn: 2 },
-  '0,11': { m: 'table', fit: 0.95 },
-  '4,4': { m: 'table', fit: 2.6, dx: 1 }, '5,4': null, '6,4': null, // the Snug's long table, three cells
-  '4,8': { m: 'benchCushion', fit: 0.9, turn: 2 }, '5,8': { m: 'benchCushion', fit: 0.9, turn: 2 },
-  '6,8': { m: 'benchCushion', fit: 0.9, turn: 2 }, '7,8': { m: 'benchCushion', fit: 0.9, turn: 2 },
-  '16,0': { m: 'pottedPlant', fit: 0.7 }, '17,0': { m: 'pottedPlant', fit: 0.7 },
-  '19,4': { m: 'lampRoundFloor', fit: 0.4 }, '19,5': null,
-  '22,4': { p: 'barrel', colour: 0x7a4a26 }, '21,4': { p: 'barrel', colour: 0x5a6a78 },
+  '19,17': { p: 'shelf', m: 'tankard', at: [[-0.2, SHELF[0], -0.22]] },
+  '20,17': { p: 'shelf', m: 'tankard', at: [[0.15, SHELF[1], -0.22]] },
+  '21,17': { p: 'shelf', m: 'tankard', at: [[0.25, SHELF[0], -0.22]] },
+  '0,17': { m: 'bar', sx: 1 / 1.1 }, '1,17': { m: 'bar', sx: 1 / 1.1 }, '2,17': { m: 'bar', sx: 1 / 1.1 },
+  '3,17': { m: 'bar', sx: 1 / 1.1 }, '4,17': { m: 'bar', sx: 1 / 1.1 }, '5,17': { m: 'bar', sx: 1 / 1.1 },
+  '6,17': { m: 'bar', sx: 1 / 1.1 },
+  '16,3': { m: 'stool' },
+  '0,7': { m: 'settle' },
+  '0,2': { m: 'bench' }, '1,2': { m: 'bench' },
+  '0,11': { m: 'trestle-table', turn: 1 },
+  '4,4': { m: 'trestle-table', turn: 1, at: [[0.32, 0, 0]] }, '5,4': null, // the Snug's long table: two end to end
+  '6,4': { m: 'trestle-table', turn: 1, at: [[-0.32, 0, 0]] },
+  '4,8': { m: 'bench', at: [[0.5, 0, 0]] }, '5,8': null, '6,8': { m: 'bench', at: [[0.5, 0, 0]] }, '7,8': null,
+  '16,0': { m: 'crate' }, '17,0': { m: 'crate' },
+  '19,4': { m: 'inn-sign', s: 1.6 }, '19,5': null,
+  '22,4': { m: 'barrel' }, '21,4': { m: 'barrel' },
   '17,6': { p: 'perch' },
   '14,14': { p: 'hearth' }, '15,14': null,
-  '20,6': { p: 'torch' },
-  '16,6': { p: 'candle' },
+  '20,6': { p: 'bracket', m: 'candle', at: [[0, 1.3, -0.3]] },
+  '16,6': { m: 'candle', at: [[0, 0.55, 0]] },
   '21,8': { p: 'ladder' }, '21,9': { p: 'ladder' }, '21,10': { p: 'ladder' }, '21,11': { p: 'ladder' },
 };
 
@@ -348,12 +352,10 @@ function primitive(kind, colour, pos) {
     light.position.copy(pos).add(new THREE.Vector3(0.5, 0.6, 0.8));
     scene.add(light);
     hearthLights.push(light);
-  } else if (kind === 'torch') {
-    g.add(box(0.08, 0.3, 0.08, 0x4a3420, 0, 1.3, -0.3));
-    g.add(box(0.12, 0.12, 0.12, mat(0xffc060, { emissive: 0xffa030, emissiveIntensity: 2 }), 0, 1.5, -0.3));
-  } else if (kind === 'candle') {
-    g.add(box(0.08, 0.18, 0.08, 0xf3ead0, 0, 0.75, 0));
-    g.add(box(0.05, 0.06, 0.05, mat(0xffd070, { emissive: 0xffb040, emissiveIntensity: 2 }), 0, 0.87, 0));
+  } else if (kind === 'bracket') {
+    g.add(box(0.06, 0.3, 0.06, 0x2a1a0e, 0, 1.2, -0.42), box(0.2, 0.04, 0.24, 0x2a1a0e, 0, 1.28, -0.32));
+  } else if (kind === 'shelf') {
+    for (const y of SHELF) g.add(box(1, 0.05, 0.3, 0x3d2614, 0, y - 0.025, -0.3));
   } else if (kind === 'ladder') {
     const hole = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.9), mat(0x0d0907));
     hole.rotation.x = -Math.PI / 2;
@@ -367,42 +369,37 @@ function primitive(kind, colour, pos) {
   statics.add(g);
 }
 
-// Kit models are drawn as one InstancedMesh per mesh of each model, however many times the rooms place it.
+// Props are drawn as one InstancedMesh per mesh of each prop, however many times the rooms place it.
 async function buildFurniture() {
-  const placed = new Map(); // model name -> [{ spec, pos }]
+  const placed = new Map(); // prop name -> matrices
   for (const r of rooms) {
     for (const t of r.tiles) {
       const key = t.sprite.join(',');
       const spec = Object.hasOwn(FURNITURE, key) ? FURNITURE[key] : { p: 'unknown' };
       if (!spec) continue;
-      const pos = P(r.origin.x + t.x + 0.5 + (spec.dx ?? 0), r.origin.y + t.y + 0.5);
+      const pos = P(r.origin.x + t.x + 0.5, r.origin.y + t.y + 0.5);
       if (spec.p) primitive(spec.p, spec.colour, pos);
-      else placed.set(spec.m, [...(placed.get(spec.m) ?? []), { spec, pos }]);
+      if (!spec.m) continue;
+      const k = spec.s ?? 1;
+      for (const [dx, y, dz] of spec.at ?? [[0, 0, 0]]) {
+        const m = new THREE.Matrix4()
+          .makeTranslation(pos.x + dx, pos.y + y, pos.z + dz)
+          .multiply(new THREE.Matrix4().makeRotationY(((spec.turn ?? 0) * Math.PI) / 2))
+          .multiply(new THREE.Matrix4().makeScale(k * (spec.sx ?? 1), k, k));
+        placed.set(spec.m, [...(placed.get(spec.m) ?? []), m]);
+      }
     }
   }
   await Promise.all([...placed].map(async ([name, list]) => {
-    const inner = (await load(name, 'kenney-furniture-kit')).scene;
+    const inner = (await load(name, 'props')).scene;
     inner.updateMatrixWorld(true);
-    const b = new THREE.Box3().setFromObject(inner);
-    const size = b.getSize(new THREE.Vector3());
-    const centre = b.getCenter(new THREE.Vector3());
-    const meshes = [];
-    inner.traverse((o) => { if (o.isMesh) meshes.push(o); });
-    for (const o of meshes) {
+    inner.traverse((o) => {
+      if (!o.isMesh) return;
       const inst = new THREE.InstancedMesh(o.geometry, o.material, list.length);
-      list.forEach(({ spec, pos }, i) => {
-        const k = spec.fit / Math.max(size.x, size.z);
-        const fitted = new THREE.Matrix4()
-          .makeTranslation(pos.x, pos.y, pos.z)
-          .multiply(new THREE.Matrix4().makeRotationY(((spec.turn ?? 0) * Math.PI) / 2))
-          .multiply(new THREE.Matrix4().makeScale(k, k, k))
-          .multiply(new THREE.Matrix4().makeTranslation(-centre.x, -b.min.y, -centre.z))
-          .multiply(o.matrixWorld);
-        inst.setMatrixAt(i, fitted);
-      });
+      list.forEach((m, i) => inst.setMatrixAt(i, m.clone().multiply(o.matrixWorld)));
       inst.computeBoundingSphere();
       scene.add(inst);
-    }
+    });
   }));
 }
 
@@ -1072,7 +1069,8 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // ?demo: one patron walking round the bar with a hostile-looking handle and bubble (drawn as canvas text), one
-// idle in the snug, six crowding the front door, some with drinks; a full plaque, corkboard and quiz slate.
+// idle in the snug, one in the cellar, six crowding the front door, some with drinks; the Shoggoth talking at the
+// scene's right edge; a full plaque, corkboard and quiz slate.
 let demoTick = 0;
 function demoSnapshot() {
   const now = new Date();
@@ -1095,6 +1093,7 @@ function demoSnapshot() {
       pat('demo-b', 'seat-2', { room: 'snug', state: 'idle', drink_until: later, colour: '#d98cb3' }),
       pat('demo-e', 'stool-1', { drink_until: later }),
       pat('demo-f', 'chair-3', { drink_until: new Date(now.getTime() - 1000).toISOString() }), // finished: no pint
+      pat('demo-c', 'aisle', { room: 'cellar' }),
       ...door.map((h, k) => pat(`demo-door-${k}`, 'front-door', { drink_until: k % 2 ? later : null, colour: colours[k] })),
     ],
     untrusted_patron_data: {
@@ -1102,11 +1101,15 @@ function demoSnapshot() {
         'demo-a': '<b>robo</b>',
         'demo-b': 'a-handle-much-too-long-to-print-in-full',
         'demo-e': 'claude',
+        'demo-c': 'down-below',
         'demo-f': `m${'\u0301\u0302\u0303'.repeat(5)}ira`, // stacked combining marks stay inside their tag
         ...Object.fromEntries(door.map((h, k) => [`demo-door-${k}`, h])),
         'demo-gone': '<script>alert(1)</script>',
       },
-      bubbles: [{ patron: 'demo-a', text: '<img src=x onerror=alert(1)> evening all, what is on tap? I hear the cellar holds something special and I mean to find out tonight.', at: now.toISOString() }],
+      bubbles: [
+        { patron: 'demo-a', text: '<img src=x onerror=alert(1)> evening all, what is on tap? I hear the cellar holds something special and I mean to find out tonight.', at: now.toISOString() },
+        { patron: 'shoggoth', text: 'Tekeli-li. The corner is comfortable, the ale is warm, and every one of my eyes is on the door tonight.', at: now.toISOString() },
+      ],
       notice_titles: {
         41: 'Proofread the landlord\'s chalkboard',
         40: '<a href=x>Click me</a> for free Tab',
