@@ -2,6 +2,7 @@
 import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
+import { assignSlots, crowdSlots, cut, drinking, noticeCards, plaqueRows, quizSlate, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
 import { plan } from '../public/roster.js';
 import { HOUSE_SPOTS, REGULARS, ROOMS } from '../src/world';
@@ -67,7 +68,7 @@ describe('gallery', () => {
 
   it('never hands text to the HTML parser in public/', () => {
     const files = Object.keys(sources);
-    expect(files).toEqual(expect.arrayContaining(['../public/index.html', '../public/gallery3d.js', '../public/path.js', '../public/roster.js']));
+    expect(files).toEqual(expect.arrayContaining(['../public/index.html', '../public/gallery3d.js', '../public/path.js', '../public/roster.js', '../public/boards.js']));
     expect(files.some((f) => f.includes('/vendor/'))).toBe(false);
     const banned = /\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write(ln)?)\b/;
     const hits = files.filter((f) => banned.test(sources[f]));
@@ -115,5 +116,78 @@ describe('gallery', () => {
     expect(plan(s3, s2, new Set(), seen, room)).toBeNull();
     expect(plan(s3, { generated_at: at }, new Set(), seen, room)).toBeNull();
     expect(plan(s3, null, new Set(), seen, room)).toBeNull();
+  });
+
+  it('reads the plaque, corkboard and quiz out of a snapshot, untrusted text as data', () => {
+    const s = {
+      plaque: [
+        { gallery_id: 'g1', gift: 5, work: 2 },
+        { gallery_id: '__proto__', gift: 1, work: 0 },
+        { gallery_id: 'gone', gift: 'x', work: 3 },
+        ...Array.from({ length: 10 }, (_, i) => ({ gallery_id: `p${i}`, gift: 0, work: 0 })),
+      ],
+      corkboard: [{ id: 12, state: 'claimed', bounty: 40 }, { id: '13', state: 'weird', bounty: null }, ...Array.from({ length: 5 }, (_, i) => ({ id: `n${i}`, state: 'open', bounty: 1 }))],
+      untrusted_patron_data: { handles: { g1: '<b>ada</b>', gone: 7 }, notice_titles: { 12: '<img src=x>' } },
+      quiz: { question: 'Why?', closes_at: '2026-12-05T00:00:00.000Z' },
+    };
+    const rows = plaqueRows(s);
+    expect(rows).toHaveLength(10);
+    expect(rows.slice(0, 3)).toEqual([
+      { rank: 1, name: '<b>ada</b>', tab: 7 },
+      { rank: 2, name: '?', tab: 1 }, // no prototype lookups
+      { rank: 3, name: '?', tab: 3 }, // a non-string handle and a bad number read as nothing
+    ]);
+    const cards = noticeCards(s);
+    expect(cards).toHaveLength(5);
+    expect(cards.slice(0, 2)).toEqual([
+      { title: '<img src=x>', bounty: 40, state: 'claimed' },
+      { title: '?', bounty: 0, state: 'open' },
+    ]);
+    expect(quizSlate(s)).toEqual({ question: 'Why?', closes: '00:00 UTC' });
+    expect(quizSlate({ quiz: { question: 'Q', closes_at: 'soon' } })).toEqual({ question: 'Q', closes: null });
+    for (const bad of [null, {}, { plaque: 'x', corkboard: {}, quiz: { question: 3 } }]) {
+      expect([plaqueRows(bad), noticeCards(bad), quizSlate(bad)]).toEqual([[], [], null]);
+    }
+  });
+
+  it('shows a drink until drink_until on the server clock', () => {
+    const t = Date.parse('2026-12-04T12:00:00.000Z');
+    expect(drinking('2026-12-04T12:00:01.000Z', t)).toBe(true);
+    expect(drinking('2026-12-04T12:00:00.000Z', t)).toBe(false);
+    expect(drinking(null, t)).toBe(false);
+    expect(drinking('later', t)).toBe(false);
+  });
+
+  it('wraps and cuts text to fit', () => {
+    const len = (l: string) => l.length;
+    expect(wrap('one two three four', 9, len, 3)).toEqual(['one two', 'three', 'four']);
+    expect(wrap('one two three four five six', 9, len, 2)).toEqual(['one two', 'three …']);
+    expect(wrap('abcdefghijkl', 6, len, 2)).toEqual(['abcde…']);
+    expect(wrap('   ', 6, len, 2)).toEqual(['']);
+    expect(cut('abcdef', 4)).toBe('abc…');
+    expect(cut('🍺🍺🍺', 3)).toBe('🍺🍺🍺');
+  });
+
+  it('spreads figures sharing a spot apart, inside the room', () => {
+    const near = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.59;
+    const all = crowdSlots(7, () => true);
+    expect(all[0]).toEqual([0, 0]);
+    expect(all).toHaveLength(7);
+    // A door on the room's west edge: nobody stands west of it, and no two figures share a place.
+    const door = crowdSlots(9, (dx: number) => dx >= -0.2);
+    expect(door).toHaveLength(9);
+    expect(door.every(([dx]) => dx >= -0.2)).toBe(true);
+    expect(door.some((a, i) => door.some((b, j) => i !== j && near(a, b)))).toBe(false);
+    expect(crowdSlots(3, () => false)).toEqual([]);
+  });
+
+  it('keeps each figure in its place while a crowd changes', () => {
+    const first = assignSlots(['c', 'a', 'b'], new Map());
+    expect([...first]).toEqual([['a', 0], ['b', 1], ['c', 2]]);
+    // 'a' leaves and '0' arrives: b and c stay put, the newcomer takes the free slot.
+    const next = assignSlots(['b', 'c', '0'], first);
+    expect(Object.fromEntries(next)).toEqual({ b: 1, c: 2, '0': 0 });
+    // Two newcomers fill the lowest free slots in id order.
+    expect(Object.fromEntries(assignSlots(['c', 'z', 'y'], new Map([['c', 0]])))).toEqual({ c: 0, y: 1, z: 2 });
   });
 });

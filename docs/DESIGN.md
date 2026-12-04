@@ -360,7 +360,9 @@ a deadline or a ledger `pub_day` never comes from the Worker's clock or from two
   a patron gone for 5 minutes returns at the Bar door and loses its seat.
 - The gallery polls one public snapshot (`/api/world`) every 15 s while visible, edge-cached briefly, and
   animates the last move along the room's waypoints. Speech bubbles show recent `say` lines and regulars' barks;
-  a bought drink appears beside the character.
+  a bought drink appears beside the character. The Tab plaque hangs in the Snug, the corkboard on the Bar's back
+  wall (where `read_corkboard` is), and the quiz on an A-frame slate in the Bar. Their text is canvas pixels too
+  small to read on most screens, so the gallery's text list carries it as well.
 - Upgrade path, when polling nears 70,000 Worker requests/day or viewers miss moves: a hibernating Durable
   Object that broadcasts over WebSockets after each D1 commit.
 

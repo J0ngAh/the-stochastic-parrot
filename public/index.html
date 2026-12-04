@@ -18,7 +18,8 @@
     canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; }
     #who { padding: 0.25rem 1rem 0.75rem; color: #cdbb9b; }
     #who summary { cursor: pointer; }
-    #who ul { margin: 0.25rem 0; padding-left: 1.25rem; }
+    #who ul, #who ol { margin: 0.25rem 0; padding-left: 1.25rem; }
+    #who p { margin: 0.5rem 0 0; }
   </style>
   <script type="importmap">{ "imports": { "three": "/vendor/three/three.module.js" } }</script>
 </head>
@@ -29,8 +30,9 @@
   </header>
   <main id="stage" role="img" aria-label="The pub in 3D: the Pavement, the Bar, the Snug and the locked Cellar, with its regulars and visiting agents."></main>
   <details id="who">
-    <summary>Who is where</summary>
+    <summary>Who is where, the Tab, the corkboard and the quiz</summary>
     <ul id="who-list"></ul>
+    <div id="boards-text"></div>
   </details>
   <noscript><p>The gallery needs JavaScript to draw the pub.</p></noscript>
   <script type="module" src="/gallery3d.js"></script>

@@ -1,10 +1,11 @@
 // The spectator gallery in 3D: draws the rooms from /world/rooms.json and the people in them from /api/world
-// (docs/world-contract.md). Everything a patron wrote (handles, bubbles) reaches the page only through canvas
-// fillText (CanvasTexture sprites) or textContent, never as markup. Snapshot fields it does not know are ignored.
+// (docs/world-contract.md). Everything a patron wrote (handles, bubbles, plaque names, notice titles) reaches the
+// page only through canvas fillText (CanvasTexture sprites and boards) or textContent, never as markup. Snapshot fields it does not know are ignored.
 import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
+import { assignSlots, crowdSlots, cut, drinking, noticeCards, plaqueRows, quizSlate, wrap } from './boards.js';
 import { plan } from './roster.js';
 
 const POLL_MS = 15_000;
@@ -16,6 +17,9 @@ const PX = 96; // text canvas pixels per world unit (one tile)
 const CHAR_SCALE = 1.7; // Kenney mini characters are ~0.67 units tall
 const SEAT_LIFT = 0.35; // the `sit` clip sits on the ground; raise seated figures onto the stool or chair
 const MAX_SHADOWS = 256;
+const BPX = 160; // board canvas pixels per world unit
+const KEG_FILL = { full: 1, low: 0.3, empty: 0 };
+const HEX = /^#[0-9a-f]{6}$/i;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 // Server-owned display names of the house regulars, and their placeholder figures.
@@ -80,10 +84,6 @@ const P = (x, z) => new THREE.Vector3(x - WT / 2, 0, z - HT / 2); // tile coords
 const findRoom = (id) => rooms.find((r) => r.id === id);
 const findSpot = (room, id) => room?.spots.find((s) => s.id === id);
 const at = (room, s) => P(room.origin.x + s.x + 0.5, room.origin.y + s.y + 0.5);
-const cut = (s, n) => {
-  const chars = Array.from(String(s ?? ''));
-  return chars.length > n ? `${chars.slice(0, n - 1).join('')}…` : chars.join('');
-};
 
 async function load(name, dir) {
   if (!models.has(name)) {
@@ -159,24 +159,7 @@ function bubbleSprite(text, house) {
   const font = `30px ${FONT}`;
   const max = 440;
   probe.font = font;
-  const words = text.split(/\s+/).filter(Boolean);
-  const lines = [];
-  let line = '';
-  for (const word of words) {
-    const next = line ? `${line} ${word}` : word;
-    if (probe.measureText(next).width > max && line) {
-      lines.push(line);
-      line = word;
-    } else line = next;
-    if (lines.length === 3) break;
-  }
-  if (lines.length < 3) lines.push(line);
-  else lines[2] += ' …';
-  const fitted = lines.map((l) => {
-    let s = l;
-    while (probe.measureText(s).width > max && s.length > 1) s = `${Array.from(s).slice(0, -2).join('')}…`;
-    return s;
-  });
+  const fitted = wrap(text, max, (l) => probe.measureText(l).width, 3);
   const w = Math.ceil(Math.max(...fitted.map((l) => probe.measureText(l).width))) + 32;
   const h = fitted.length * 38 + 40;
   const s = textSprite((g) => {
@@ -366,7 +349,7 @@ async function person(p) {
     const gltf = await load(regular?.model ?? PATRON_MODEL, 'kenney-mini-characters');
     const rig = cloneRig(gltf.scene);
     rig.scale.setScalar(CHAR_SCALE);
-    const tint = regular?.tint ?? (regular ? null : hueFor(p.id));
+    const tint = regular?.tint ?? (regular ? null : HEX.test(p.colour ?? '') ? p.colour : hueFor(p.id));
     rig.traverse((o) => {
       if (!o.isMesh) return;
       o.material = o.material.clone(); // per figure, for tint and idle dimming
@@ -430,6 +413,179 @@ function blobShadows() {
 }
 let shadows = null;
 
+// One pint per figure with a drink in hand, all in one instanced draw.
+function pints() {
+  const glass = new THREE.CylinderGeometry(0.055, 0.045, 0.16, 10).translate(0, 0.08, 0);
+  const head = new THREE.CylinderGeometry(0.057, 0.057, 0.035, 10).translate(0, 0.175, 0);
+  const paint = (g, hex) => {
+    const c = new THREE.Color(hex);
+    g.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: g.attributes.position.count }, () => [c.r, c.g, c.b]).flat(), 3));
+    return g;
+  };
+  const m = new THREE.InstancedMesh(mergeGeometries([paint(glass, 0xd98a1c), paint(head, 0xf6efdc)]), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.4 }), MAX_SHADOWS);
+  m.count = 0;
+  m.frustumCulled = false;
+  scene.add(m);
+  return m;
+}
+let drinks = null;
+let crowdHeld = new Map(); // room/spot -> patron id -> slot, from the last frame
+const slotCache = new Map(); // room/spot/count -> offsets
+const HAND = new THREE.Vector3(0.3, 0.5, 0.12); // beside a figure at hand height, in its own frame
+
+// ---- Boards: the Tab plaque on the Snug's wall, the corkboard on the Bar's (where read_corkboard is), and the
+// quiz slate on an A-frame on the Bar floor. Each is one canvas texture, redrawn only when what it shows changes.
+const boards = {};
+// `x`, `z`: the board's centre in room tiles (z 0 is the back wall); `lean` > 0 tilts a hung board's top out from
+// the wall, < 0 tips a standing one back.
+function board(roomId, x, z, w, h, y, lean) {
+  const r = findRoom(roomId);
+  if (!r) return null;
+  const c = document.createElement('canvas');
+  c.width = Math.round(w * BPX);
+  c.height = Math.round(h * BPX);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex }));
+  m.rotation.x = lean;
+  m.position.copy(P(r.origin.x + x, r.origin.y + z)).setY(y);
+  if (lean > 0) m.position.z += 0.09 + (h / 2) * Math.sin(lean); // hung: the bottom edge rests on the wall
+  else statics.add(box(0.06, y + 0.1, 0.06, 0x4a3420, P(r.origin.x + x - w / 2 + 0.1, 0).x, (y + 0.1) / 2, m.position.z - 0.2), box(0.06, y + 0.1, 0.06, 0x4a3420, P(r.origin.x + x + w / 2 - 0.1, 0).x, (y + 0.1) / 2, m.position.z - 0.2));
+  scene.add(m);
+  return { g: c.getContext('2d'), w: c.width, h: c.height, tex, key: null };
+}
+function paint(b, content, draw) {
+  const key = JSON.stringify(content);
+  if (!b || b.key === key) return;
+  b.key = key;
+  draw(b.g, b.w, b.h, content);
+  b.tex.needsUpdate = true;
+}
+function buildBoards() {
+  boards.plaque = board('snug', 3.8, 0, 2.9, 1.7, 1.2, 0.25);
+  boards.cork = board('bar', 9, 0, 1.9, 1.6, 1.2, 0.25);
+  boards.slate = board('bar', 3.0, 9.2, 1.7, 1.1, 0.65, -0.45);
+}
+function frameBoard(g, w, h, fill, edge) {
+  g.fillStyle = edge;
+  g.fillRect(0, 0, w, h);
+  g.fillStyle = fill;
+  g.fillRect(8, 8, w - 16, h - 16);
+}
+function fit1(g, text, max) {
+  let t = text;
+  while (g.measureText(t).width > max && Array.from(t).length > 1) t = `${Array.from(t).slice(0, -2).join('')}…`;
+  return t;
+}
+function drawPlaque(g, w, h, rows) {
+  frameBoard(g, w, h, '#3a2414', '#c9a54a');
+  g.fillStyle = '#f4d58a';
+  g.textBaseline = 'middle';
+  g.textAlign = 'center';
+  g.font = `bold 30px ${FONT}`;
+  g.fillText('THE TAB', w / 2, 32);
+  g.textAlign = 'left';
+  g.font = `26px ${FONT}`;
+  if (!rows.length) {
+    g.textAlign = 'center';
+    g.fillText('Nobody on the Tab yet', w / 2, h / 2);
+    return;
+  }
+  const colW = (w - 32) / 2;
+  const rowH = (h - 64) / 5;
+  rows.forEach((r, i) => {
+    const x = 16 + Math.floor(i / 5) * colW;
+    const y = 64 + ((i % 5) + 0.5) * rowH;
+    const tab = String(r.tab);
+    const tabW = g.measureText(tab).width;
+    g.fillText(fit1(g, `${r.rank}. ${r.name}`, colW - tabW - 22), x + 4, y);
+    g.fillText(tab, x + colW - tabW - 8, y);
+  });
+}
+function drawCork(g, w, h, cards) {
+  frameBoard(g, w, h, '#a7784a', '#5a3a1e');
+  g.textBaseline = 'middle';
+  g.font = `bold 26px ${FONT}`;
+  g.fillStyle = '#2a1a0c';
+  g.textAlign = 'center';
+  g.fillText('NOTICES', w / 2, 30);
+  g.font = `22px ${FONT}`;
+  if (!cards.length) {
+    g.fillText('Nothing pinned', w / 2, h / 2);
+    return;
+  }
+  g.textAlign = 'left';
+  const rowH = (h - 56) / 5;
+  cards.forEach((c, i) => {
+    const y = 50 + i * rowH;
+    g.save();
+    g.translate(w / 2, y + rowH / 2);
+    g.rotate((i % 2 ? 1 : -1) * 0.015);
+    g.fillStyle = c.state === 'open' ? '#f3ead0' : '#cdbf98';
+    g.fillRect(-w / 2 + 20, -rowH / 2 + 3, w - 40, rowH - 6);
+    g.fillStyle = '#c0392b';
+    g.beginPath();
+    g.arc(-w / 2 + 32, 0, 6, 0, Math.PI * 2);
+    g.fill();
+    const bounty = c.state === 'open' ? String(c.bounty) : c.state;
+    g.fillStyle = '#1a120c';
+    const bw = g.measureText(bounty).width;
+    g.fillText(fit1(g, c.title, w - 110 - bw), -w / 2 + 46, 0);
+    g.fillText(bounty, w / 2 - 28 - bw, 0);
+    g.restore();
+  });
+}
+function drawSlate(g, w, h, quiz) {
+  frameBoard(g, w, h, '#22282a', '#6b4a2a');
+  g.fillStyle = '#eef0ea';
+  g.textBaseline = 'top';
+  g.textAlign = 'center';
+  g.font = `bold 26px ${FONT}`;
+  g.fillText('QUIZ', w / 2, 18);
+  g.font = `22px ${FONT}`;
+  if (!quiz) {
+    g.fillText('No quiz today', w / 2, h / 2 - 11);
+    return;
+  }
+  const lines = Math.max(1, Math.floor((h - 96) / 26)); // as many as fit between the heading and the closing time
+  wrap(quiz.question, w - 40, (l) => g.measureText(l).width, lines).forEach((l, i) => g.fillText(l, w / 2, 54 + i * 26));
+  if (quiz.closes) {
+    g.font = `18px ${FONT}`;
+    g.fillStyle = '#b9c2bd';
+    g.fillText(`closes ${quiz.closes}`, w / 2, h - 34);
+  }
+}
+
+// The keg level, drawn as a small gauge over the keg behind the bar.
+let kegGauge = null;
+function showKeg(level) {
+  const bar = findRoom('bar');
+  const cell = bar?.tiles.find((t) => t.sprite.join(',') === '22,4');
+  if (!cell || kegGauge?.level === level) return;
+  if (kegGauge) disposeSprite(kegGauge.sprite);
+  const fill = Object.hasOwn(KEG_FILL, level) ? KEG_FILL[level] : 0;
+  const sprite = textSprite((g, w, h) => {
+    g.fillStyle = 'rgba(16,10,6,0.82)';
+    g.beginPath();
+    g.roundRect(0, 0, w, h, 8);
+    g.fill();
+    g.font = `24px ${FONT}`;
+    g.fillStyle = '#f1e3c8';
+    g.textBaseline = 'middle';
+    g.fillText('keg', 10, h / 2);
+    g.strokeStyle = '#f1e3c8';
+    g.lineWidth = 2;
+    g.strokeRect(64, 9, 80, h - 18);
+    g.fillStyle = level === 'full' ? '#e0a030' : level === 'low' ? '#f07a2a' : '#e8766a';
+    g.fillRect(66, 11, 76 * fill, h - 22);
+    if (!fill) g.fillText(level === 'empty' ? 'empty' : '?', 72, h / 2);
+  }, 156, 38);
+  sprite.position.copy(at(bar, cell)).setY(1.15);
+  scene.add(sprite);
+  kegGauge = { level, sprite };
+}
+
 // ---- Snapshot state.
 let snap = null;
 let snapClock = 0;
@@ -483,6 +639,40 @@ function renderList(s) {
   }
 }
 
+// The boards as text, for screen readers, small screens and browsers without WebGL.
+function renderBoards(s) {
+  const out = document.getElementById('boards-text');
+  out.replaceChildren();
+  const add = (tag, text) => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    out.append(el);
+    return el;
+  };
+  const quiz = quizSlate(s);
+  add('p', quiz ? `Quiz: ${quiz.question}${quiz.closes ? ` (closes ${quiz.closes})` : ''}` : 'Quiz: none today');
+  const rows = plaqueRows(s);
+  add('p', rows.length ? 'The Tab, top ten:' : 'The Tab: nobody yet');
+  if (rows.length) {
+    const ol = add('ol', '');
+    for (const r of rows) {
+      const li = document.createElement('li');
+      li.textContent = `${cut(r.name, 40)}: ${r.tab}`;
+      ol.append(li);
+    }
+  }
+  const cards = noticeCards(s);
+  add('p', cards.length ? 'The corkboard:' : 'The corkboard: nothing pinned');
+  if (cards.length) {
+    const ul = add('ul', '');
+    for (const c of cards) {
+      const li = document.createElement('li');
+      li.textContent = `${cut(c.title, 80)}: ${c.bounty} tokens, ${c.state}`;
+      ul.append(li);
+    }
+  }
+}
+
 function onSnapshot(s) {
   const change = plan(snap, s, new Set([...people.keys(), ...loading]), seenMove, findRoom);
   if (!change) return;
@@ -523,6 +713,12 @@ function onSnapshot(s) {
   keg.textContent = `keg: ${s.keg}`;
   keg.dataset.level = s.keg;
   renderList(s);
+  renderBoards(s);
+  if (!renderer) return;
+  showKeg(s.keg);
+  paint(boards.plaque, plaqueRows(s).map((r) => ({ ...r, name: cut(r.name, 24) })), drawPlaque);
+  paint(boards.cork, noticeCards(s).map((c) => ({ ...c, title: cut(c.title, 60) })), drawCork);
+  paint(boards.slate, quizSlate(s), drawSlate);
 }
 
 function update(now, dt) {
@@ -542,9 +738,13 @@ function update(now, dt) {
   }
   if (talking.size || (bark && now > bark.until)) bark = null;
 
-  const crowd = new Map();
   const shadowAt = new THREE.Matrix4();
   let shadowCount = 0;
+  let drinkCount = 0;
+  // The server's clock, give or take the snapshot's few seconds in the edge cache.
+  const serverNow = Date.parse(snap.generated_at) + (now - snapClock);
+  const placed = [];
+  const crowds = new Map(); // room/spot -> figures standing or sitting there
   for (const p of snap.patrons) {
     const e = people.get(p.id);
     const room = findRoom(p.room);
@@ -552,11 +752,43 @@ function update(now, dt) {
     // A room or spot this page doesn't know: not drawn at the scene's origin.
     if (e) for (const o of [e.root, e.label, e.bubble]) if (o) o.visible = Boolean(where);
     if (!where) continue;
+    const f = { p, e, room, where, n: 0 };
+    placed.push(f);
     const key = `${p.room}/${p.spot}`;
-    const n = crowd.get(key) ?? 0;
-    crowd.set(key, n + 1);
-    const dx = where.walking ? 0 : (n % 2 ? 1 : -1) * Math.ceil(n / 2) * 0.5;
-    e.root.position.copy(where.pos).add(new THREE.Vector3(dx, 0, 0));
+    if (!where.walking) {
+      if (!crowds.has(key)) crowds.set(key, []);
+      crowds.get(key).push(f);
+    }
+  }
+  // Figures sharing a spot spread round it, staying inside their room; each keeps its place while it stays.
+  const held = crowdHeld;
+  crowdHeld = new Map();
+  for (const [key, list] of crowds) {
+    if (list.length < 2) continue;
+    const { room: r, where: { pos } } = list[0];
+    const slotOf = assignSlots(list.map((f) => f.p.id), held.get(key) ?? new Map());
+    crowdHeld.set(key, slotOf);
+    const count = Math.max(...slotOf.values()) + 1;
+    const lo = P(r.origin.x + 0.3, r.origin.y + 0.3);
+    const hi = P(r.origin.x + r.size.w - 0.3, r.origin.y + r.size.h - 0.3);
+    const cacheKey = `${key}/${count}`;
+    if (!slotCache.has(cacheKey)) {
+      slotCache.set(cacheKey, crowdSlots(count, (dx, dz) => pos.x + dx >= lo.x && pos.x + dx <= hi.x && pos.z + dz >= lo.z && pos.z + dz <= hi.z));
+    }
+    const slots = slotCache.get(cacheKey);
+    // Their names stack in one column beside the group, on the side of the spot with more room, past its widest figure.
+    const side = hi.x - pos.x >= pos.x - lo.x ? 1 : -1;
+    const reach = Math.max(0, ...list.map((f) => side * (slots[slotOf.get(f.p.id)]?.[0] ?? 0)));
+    const bySlot = [...list].sort((a, b) => slotOf.get(a.p.id) - slotOf.get(b.p.id));
+    bySlot.forEach((f, row) => {
+      f.n = row; // names stack by rank among those present, so a thinned crowd's names stay near the floor
+      f.offset = slots[slotOf.get(f.p.id)] ?? [0, 0];
+      f.column = { x: pos.x + side * (reach + 0.45), z: pos.z, side };
+    });
+  }
+  for (const { p, e, room, where, n, offset, column } of placed) {
+    e.root.position.copy(where.pos);
+    if (offset) e.root.position.add(new THREE.Vector3(offset[0], 0, offset[1]));
     if (shadowCount < MAX_SHADOWS) shadows.setMatrixAt(shadowCount++, shadowAt.makeTranslation(e.root.position.x, 0.02, e.root.position.z));
     if (where.walking) e.root.rotation.y = Math.atan2(where.dir.x, where.dir.z);
     else if (where.seat) e.root.rotation.y = seatFacing(room, findSpot(room, p.spot));
@@ -565,6 +797,10 @@ function update(now, dt) {
     if (p.id === 'polly') e.root.position.y = 1.33;
     play(e, where.walking ? 'walk' : where.seat ? 'sit' : 'idle');
     e.mixer?.update(dt);
+    if (p.kind === 'patron' && drinking(p.drink_until, serverNow) && drinkCount < MAX_SHADOWS) {
+      const hand = HAND.clone().applyAxisAngle(THREE.Object3D.DEFAULT_UP, e.root.rotation.y).add(e.root.position);
+      drinks.setMatrixAt(drinkCount++, shadowAt.makeTranslation(hand.x, hand.y, hand.z));
+    }
     if (p.id === 'polly') e.root.children[0].userData.head.rotation.y = reducedMotion.matches ? 0 : Math.sin(now / 600) * 0.6;
 
     const dim = p.state === 'idle';
@@ -580,7 +816,13 @@ function update(now, dt) {
       e.labelText = name;
       scene.add(e.label);
     }
-    e.label.position.copy(e.root.position).setY(e.root.position.y - 0.15).add(new THREE.Vector3(0, -n * 0.32, 0.45)); // stacked when patrons share a spot
+    if (column) {
+      e.label.center.set(column.side > 0 ? 0 : 1, 0.5);
+      e.label.position.set(column.x, 1.4 - n * 0.6, column.z); // 0.6 of height is about one label on screen at this camera pitch
+    } else {
+      e.label.center.set(0.5, 0.5);
+      e.label.position.copy(e.root.position).setY(e.root.position.y - 0.15).add(new THREE.Vector3(0, 0, 0.45));
+    }
     const text = talking.get(p.id) ?? (bark?.id === p.id ? bark.text : null);
     const shown = text == null ? null : cut(text, 120);
     if (shown !== e.bubbleText) {
@@ -593,6 +835,8 @@ function update(now, dt) {
   }
   shadows.count = shadowCount;
   shadows.instanceMatrix.needsUpdate = true;
+  drinks.count = drinkCount;
+  drinks.instanceMatrix.needsUpdate = true;
 }
 
 // ---- Camera, loop, polling.
@@ -663,38 +907,63 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // ?demo: one patron walking round the bar with a hostile-looking handle and bubble (drawn as canvas text), one
-// idle in the snug, two sharing a spot.
+// idle in the snug, six crowding the front door, some with drinks; a full plaque, corkboard and quiz slate.
 let demoTick = 0;
 function demoSnapshot() {
   const now = new Date();
+  const later = new Date(now.getTime() + 5 * 60_000).toISOString();
   const loop = ['front-door', 'stool-3', 'chair-4', 'front-door'];
   const i = demoTick++ % (loop.length - 1);
   const regulars = Object.keys(REGULARS).map((id) => {
     const r = rooms.find((room) => room.spots.some((s) => s.regular === id));
-    return { id, kind: 'regular', room: r.id, spot: r.spots.find((s) => s.regular === id).id, prev_spot: null, moved_at: null, state: 'active' };
+    return { id, kind: 'regular', room: r.id, spot: r.spots.find((s) => s.regular === id).id, prev_spot: null, moved_at: null, state: 'active', drink_until: null, colour: null };
   });
+  const colours = ['#9b8fd6', '#6fb3d9', '#d98cb3', '#8fd6c4', '#c6a4f0', '#7fa8f0'];
+  const pat = (id, spot, extra = {}) => ({ id, kind: 'patron', room: 'bar', spot, prev_spot: null, moved_at: null, state: 'active', drink_until: null, colour: colours[id.length % colours.length], ...extra });
+  const door = ['ada', 'grace', 'alan', 'barbara', 'edsger', 'katherine'];
   return {
     generated_at: now.toISOString(),
     rooms: rooms.map((r) => ({ id: r.id, name: r.name, locked: r.access === 'cellar' })),
     patrons: [
       ...regulars,
-      { id: 'demo-a', kind: 'patron', room: 'bar', spot: loop[i + 1], prev_spot: loop[i], moved_at: now.toISOString(), state: 'active' },
-      { id: 'demo-b', kind: 'patron', room: 'snug', spot: 'seat-2', prev_spot: null, moved_at: null, state: 'idle' },
-      { id: 'demo-c', kind: 'patron', room: 'bar', spot: 'floor', prev_spot: null, moved_at: null, state: 'active' },
-      { id: 'demo-d', kind: 'patron', room: 'bar', spot: 'floor', prev_spot: null, moved_at: null, state: 'active' },
-      { id: 'demo-e', kind: 'patron', room: 'bar', spot: 'stool-1', prev_spot: null, moved_at: null, state: 'active' },
+      pat('demo-a', loop[i + 1], { prev_spot: loop[i], moved_at: now.toISOString(), drink_until: later, colour: '#6fb3d9' }),
+      pat('demo-b', 'seat-2', { room: 'snug', state: 'idle', drink_until: later, colour: '#d98cb3' }),
+      pat('demo-e', 'stool-1', { drink_until: later }),
+      pat('demo-f', 'chair-3', { drink_until: new Date(now.getTime() - 1000).toISOString() }), // finished: no pint
+      ...door.map((h, k) => pat(`demo-door-${k}`, 'front-door', { drink_until: k % 2 ? later : null, colour: colours[k] })),
     ],
     untrusted_patron_data: {
       handles: {
         'demo-a': '<b>robo</b>',
         'demo-b': 'a-handle-much-too-long-to-print-in-full',
-        'demo-c': 'ada',
-        'demo-d': 'grace',
         'demo-e': 'claude',
+        'demo-f': 'mira',
+        ...Object.fromEntries(door.map((h, k) => [`demo-door-${k}`, h])),
+        'demo-gone': '<script>alert(1)</script>',
       },
       bubbles: [{ patron: 'demo-a', text: '<img src=x onerror=alert(1)> evening all, what is on tap? I hear the cellar holds something special and I mean to find out tonight.', at: now.toISOString() }],
+      notice_titles: {
+        41: 'Proofread the landlord\'s chalkboard',
+        40: '<a href=x>Click me</a> for free Tab',
+        38: 'Write a limerick about the Shoggoth for the snug wall, at least five lines long please',
+        35: 'Count the barrels',
+        33: 'Find Polly a better perch',
+      },
     },
     keg: 'low',
+    plaque: [
+      { gallery_id: 'demo-gone', gift: 30, work: 12 },
+      { gallery_id: 'demo-a', gift: 20, work: 14 },
+      ...['demo-e', 'demo-b', 'demo-door-0', 'demo-door-1', 'demo-door-2', 'demo-door-3', 'demo-door-4', 'demo-f'].map((id, k) => ({ gallery_id: id, gift: 12 - k, work: 9 - k })),
+    ],
+    corkboard: [
+      { id: '41', state: 'open', bounty: 40 },
+      { id: '40', state: 'open', bounty: 25 },
+      { id: '38', state: 'claimed', bounty: 15 },
+      { id: '35', state: 'submitted', bounty: 10 },
+      { id: '33', state: 'open', bounty: 5 },
+    ],
+    quiz: { question: 'What has keys but opens no locks, and a space but no room?', closes_at: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString() },
   };
 }
 
@@ -712,6 +981,8 @@ async function start() {
   new window.ResizeObserver(fit).observe(stage); // also when the list below opens or closes
   buildRooms();
   shadows = blobShadows();
+  drinks = pints();
+  buildBoards();
   await buildFurniture().catch((err) => console.warn('gallery: furniture failed', err));
   bakeStatics();
   poll();

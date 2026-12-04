@@ -1,0 +1,110 @@
+// What the gallery shows of a snapshot's features (the Tab plaque, the corkboard, the quiz slate, drinks, crowds),
+// as plain strings and numbers, without touching the scene, so tests can run it. Patron text comes back as data to
+// draw with fillText or set with textContent; nothing here builds markup. Malformed fields read as empty.
+
+const own = (o, k) => o != null && typeof o === 'object' && Object.hasOwn(o, k);
+const num = (n) => (Number.isFinite(n) ? n : 0);
+
+export function cut(s, n) {
+  const chars = Array.from(String(s ?? ''));
+  return chars.length > n ? `${chars.slice(0, n - 1).join('')}…` : chars.join('');
+}
+
+// Greedy word wrap to at most `lines` lines no wider than `max` by `measure`; a cut-off tail ends in an ellipsis.
+export function wrap(text, max, measure, lines) {
+  const out = [];
+  let line = '';
+  let more = false;
+  for (const word of String(text ?? '').split(/\s+/).filter(Boolean)) {
+    const next = line ? `${line} ${word}` : word;
+    if (measure(next) <= max || !line) line = next;
+    else if (out.length === lines - 1) {
+      more = true;
+      break;
+    } else {
+      out.push(line);
+      line = word;
+    }
+  }
+  if (line || !out.length) out.push(line);
+  if (more) out[out.length - 1] += ' …';
+  return out.map((l) => {
+    let s = l;
+    while (measure(s) > max && Array.from(s).length > 1) s = `${Array.from(s).slice(0, -2).join('')}…`;
+    return s;
+  });
+}
+
+const handleOf = (s, id) => {
+  const handles = s?.untrusted_patron_data?.handles;
+  return own(handles, id) && typeof handles[id] === 'string' ? handles[id] : '?';
+};
+
+// The top ten by Tab, in the server's order: rank, name (untrusted) and Tab.
+export function plaqueRows(s) {
+  const rows = Array.isArray(s?.plaque) ? s.plaque.slice(0, 10) : [];
+  return rows.map((r, i) => ({ rank: i + 1, name: handleOf(s, r?.gallery_id), tab: num(r?.gift) + num(r?.work) }));
+}
+
+const NOTICE_STATES = new Set(['open', 'claimed', 'submitted']);
+// The five newest live notices: title (untrusted), bounty and state.
+export function noticeCards(s) {
+  const cards = Array.isArray(s?.corkboard) ? s.corkboard.slice(0, 5) : [];
+  const titles = s?.untrusted_patron_data?.notice_titles;
+  return cards.map((c) => {
+    const id = String(c?.id);
+    return {
+      title: own(titles, id) && typeof titles[id] === 'string' ? titles[id] : '?',
+      bounty: num(c?.bounty),
+      state: NOTICE_STATES.has(c?.state) ? c.state : 'open',
+    };
+  });
+}
+
+// Today's question (landlord text) and its closing time in UTC, or null.
+export function quizSlate(s) {
+  const q = s?.quiz;
+  if (typeof q?.question !== 'string') return null;
+  const closes = Date.parse(q.closes_at);
+  return { question: q.question, closes: Number.isNaN(closes) ? null : `${new Date(closes).toISOString().slice(11, 16)} UTC` };
+}
+
+// Whether a drink shows at `nowMs` on the server's clock (generated_at plus time since the snapshot arrived).
+export const drinking = (until, nowMs) => Date.parse(until) > nowMs;
+
+// Offsets (in tiles) for `count` figures sharing one spot: the spot itself, then rings outward in a hex pattern,
+// skipping any place `inside(dx, dz)` refuses (a wall, the room's edge), so a crowd at a door stays in the room.
+export function crowdSlots(count, inside, gap = 0.6) {
+  const out = [];
+  for (let ring = 0; out.length < count && ring < 20; ring++) {
+    const n = ring ? ring * 6 : 1;
+    for (let i = 0; i < n && out.length < count; i++) {
+      const a = (i / n) * Math.PI * 2 + Math.PI / 2;
+      const dx = ring ? Math.cos(a) * ring * gap : 0;
+      const dz = ring ? Math.sin(a) * ring * gap : 0;
+      if (inside(dx, dz)) out.push([dx, dz]);
+    }
+  }
+  return out;
+}
+
+// Slot numbers for the figures on one spot: each keeps the slot it held (`held`, id -> slot) while it stays, and
+// newcomers, in id order, take the lowest free ones, so nobody jumps when someone joins or leaves.
+export function assignSlots(ids, held) {
+  const out = new Map();
+  const used = new Set();
+  for (const id of ids) {
+    const s = held.get(id);
+    if (s !== undefined && !used.has(s)) {
+      out.set(id, s);
+      used.add(s);
+    }
+  }
+  let next = 0;
+  for (const id of ids.filter((i) => !out.has(i)).sort()) {
+    while (used.has(next)) next++;
+    out.set(id, next);
+    used.add(next);
+  }
+  return out;
+}
