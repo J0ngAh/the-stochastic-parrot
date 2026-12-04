@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, within, wrap } from './boards.js';
+import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, within, wrap } from './boards.js';
 import { plan } from './roster.js';
 
 const POLL_MS = 15_000;
@@ -37,7 +37,8 @@ const SEAT_TOP = { '16,3': 0.38, '0,2': 0.32, '1,2': 0.32, '0,7': 0.29 };
 const BULB = 5; // Temperature's thermometer bulb, in her palette
 const WALL = 0.14; // wall thickness, centred on the room's edge
 const PERCH_TOP = 1.3; // Polly's model stands on the brass stand behind the bar
-const SHELF = [0.8, 1.15]; // heights of the back shelves (the Cellar's racks too, so they stay under the Bar's floor)
+const SHELF = [0.8, 1.15]; // heights of the back shelves (the Cellar's racks too, so they and the tankards on the lower
+// one stay under the street)
 // Rooms sunk below the street, by how far: the Cellar, seen through the cut-away front of the Bar's floor.
 const SUNK = { cellar: 1.2 };
 const FLOORS = { pavement: 'cobbles', bar: 'flags', snug: 'boards', cellar: 'cellar' };
@@ -49,7 +50,7 @@ const BRICK = 0x8a4630;
 // centre on the floor); `p`: a primitive drawn as well; null: drawn by a neighbouring cell.
 const FURNITURE = {
   '19,17': { p: 'shelf', m: 'tankard', at: [[-0.2, SHELF[0], -0.22]] },
-  '20,17': { p: 'shelf', m: 'tankard', at: [[0.15, SHELF[1], -0.22]] },
+  '20,17': { p: 'shelf', m: 'tankard', at: [[0.15, SHELF[0], -0.22]] },
   '21,17': { p: 'shelf', m: 'tankard', at: [[0.25, SHELF[0], -0.22]] },
   '0,17': { m: 'bar', sx: 1 / 1.1 }, '1,17': { m: 'bar', sx: 1 / 1.1 }, '2,17': { m: 'bar', sx: 1 / 1.1 },
   '3,17': { m: 'bar', sx: 1 / 1.1 }, '4,17': { m: 'bar', sx: 1 / 1.1 }, '5,17': { m: 'bar', sx: 1 / 1.1 },
@@ -392,10 +393,10 @@ function walls(r) {
   const lowBox = (bw, bd, x, z) => statics.add(box(bw, 0.35, bd, low, x, base + 0.175, z));
   const over = (i) => rooms.some((o) => SUNK[o.id] && o.origin.y === oy + h && ox + i >= o.origin.x && ox + i < o.origin.x + o.size.w);
   const timbered = oy === 0;
-  const tall = timbered ? 2.2 : sunk || 0.35;
+  const tall = timbered ? 2.2 : sunk ? sunk - 0.01 : 0.35; // a sunk back wall stops just under the floor above it
   edge(w, (i) => `${i},0`, (a, b) => {
     statics.add(box(b - a, tall, t, timbered ? plaster : low, X((a + b) / 2), base + tall / 2, Z(0)));
-    if (timbered) for (const y of [0.15, 1.1, 2.12]) statics.add(box(b - a, y > 2 ? 0.16 : 0.2, t + 0.02, wallMat, X((a + b) / 2), y, Z(0))); // sill, rail, plate
+    if (timbered) for (const y of [0.15, 1.1, 2.13]) statics.add(box(b - a, y > 2 ? 0.16 : 0.2, t + 0.02, wallMat, X((a + b) / 2), y, Z(0))); // sill, rail, plate
   });
   if (timbered) {
     // Posts at the corners and every two tiles, kept off the hung boards and the hearth.
@@ -417,20 +418,10 @@ function walls(r) {
   }
 }
 
-function primitive(kind, colour, pos) {
+function primitive(kind, pos) {
   const g = new THREE.Group();
   g.position.copy(pos);
-  if (kind === 'barrel') {
-    const b = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.75, 14), mat(colour));
-    b.position.y = 0.375;
-    g.add(b);
-    for (const y of [0.15, 0.6]) {
-      const hoop = new THREE.Mesh(new THREE.TorusGeometry(0.325, 0.025, 6, 16), mat(0x2b2b2b));
-      hoop.rotation.x = Math.PI / 2;
-      hoop.position.y = y;
-      g.add(hoop);
-    }
-  } else if (kind === 'perch') {
+  if (kind === 'perch') {
     const brass = mat(0xc9a54a, { metalness: 0.6, roughness: 0.4 });
     g.add(box(0.06, 1.3, 0.06, brass, 0, 0.65, 0), box(0.5, 0.05, 0.05, brass, 0, 1.3, 0), box(0.4, 0.04, 0.4, 0x6b5330, 0, 0.02, 0));
   } else if (kind === 'hearth') {
@@ -470,7 +461,7 @@ async function buildFurniture() {
       const spec = Object.hasOwn(FURNITURE, key) ? FURNITURE[key] : { p: 'unknown' };
       if (!spec) continue;
       const pos = P(r.origin.x + t.x + 0.5, r.origin.y + t.y + 0.5).setY(floorY(r));
-      if (spec.p) primitive(spec.p, spec.colour, pos);
+      if (spec.p) primitive(spec.p, pos);
       if (!spec.m) continue;
       const k = spec.s ?? 1;
       for (const [dx, y, dz] of spec.at ?? [[0, 0, 0]]) {
@@ -1069,9 +1060,7 @@ function update(now, dt) {
       // 1/16 steps) to keep pointing at the speaker; never past the speaker, so an off-screen speaker's stays off.
       bubbleAt.copy(e.root.position).setY(e.root.position.y + top);
       const x = tagAt.copy(bubbleAt).applyMatrix4(camera.matrixWorldInverse).x;
-      const bw = e.bubble.scale.x;
-      const slid = Math.min(1, Math.max(0, Math.min(Math.max(0.5, 1 - (camera.right - x) / bw), (x - camera.left) / bw)));
-      const tail = Math.round(slid * 16) / 16;
+      const tail = Math.round(slide(x, camera.left, camera.right, e.bubble.scale.x) * 16) / 16;
       if (tail !== e.bubbleTail) {
         disposeSprite(e.bubble);
         e.bubble = bubbleSprite(shown, p.kind === 'regular', tail);

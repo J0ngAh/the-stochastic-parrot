@@ -2,7 +2,7 @@
 import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
-import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, within, wrap } from '../public/boards.js';
+import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, within, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
 import { plan } from '../public/roster.js';
 import { HOUSE_SPOTS, REGULARS, ROOMS } from '../src/world';
@@ -170,6 +170,15 @@ describe('gallery', () => {
     expect([dx, y, dz].map((n) => Number(n.toFixed(3)))).toEqual([0, 0.55, -0.24]);
     expect(seated(0.6, [0.24, 0.19], 0).map((n) => Number(n.toFixed(3)))).toEqual([0, 0.41, 0.24]); // a chair, facing its table (+z)
     expect(seated(0.32, [0.38, 0.465], 0)[1]).toBe(0); // Tiny on a bench lower than his clip's seat: feet stay on the floor
+  });
+
+  it('slides a bubble over its speaker to stay on screen, never past the speaker', () => {
+    expect(slide(0, -10, 10, 4)).toBe(0.5); // mid-screen: centred
+    expect(slide(9, -10, 10, 4)).toBe(0.75); // near the right edge: the speaker under its right part
+    expect(slide(-9, -10, 10, 4)).toBe(0.25); // near the left edge
+    expect(slide(12, -10, 10, 4)).toBe(1); // speaker off screen: the bubble stays over it, off screen too
+    expect(slide(-12, -10, 10, 4)).toBe(0);
+    expect(slide(0, -1, 1, 4)).toBe(0.25); // wider than the view: its left edge wins
   });
 
   it('keeps a span inside its bounds, centred when it cannot fit', () => {
