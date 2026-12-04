@@ -3,6 +3,7 @@ import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
 import { route } from '../public/path.js';
+import { plan } from '../public/roster.js';
 import { HOUSE_SPOTS, REGULARS, ROOMS } from '../src/world';
 import { send } from './helpers';
 
@@ -66,7 +67,7 @@ describe('gallery', () => {
 
   it('never hands text to the HTML parser in public/', () => {
     const files = Object.keys(sources);
-    expect(files).toEqual(expect.arrayContaining(['../public/index.html', '../public/gallery3d.js', '../public/path.js']));
+    expect(files).toEqual(expect.arrayContaining(['../public/index.html', '../public/gallery3d.js', '../public/path.js', '../public/roster.js']));
     expect(files.some((f) => f.includes('/vendor/'))).toBe(false);
     const banned = /\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write(ln)?)\b/;
     const hits = files.filter((f) => banned.test(sources[f]));
@@ -79,5 +80,40 @@ describe('gallery', () => {
     expect(route(bar.waypoints, 'stool-3', 'stool-3')).toEqual(['stool-3']);
     expect(route(bar.waypoints, 'chair-4', 'perch')).toEqual(['chair-4', 'floor', 'bar-end', 'taps', 'perch']);
     expect(route([['a', 'b']], 'a', 'c')).toBeNull();
+  });
+  it('turns each snapshot into figures to add and remove and walks to start', () => {
+    const bar = ROOMS.find((r) => r.id === 'bar')!;
+    const room = (id: string) => ROOMS.find((r) => r.id === id);
+    const at = '2026-12-04T12:00:00.000Z';
+    const pat = (id: string, extra = {}) => ({ id, kind: 'patron', room: 'bar', spot: 'stool-3', prev_spot: null, moved_at: null, ...extra });
+    const seen = new Map<string, number>();
+
+    // First sight: everyone is added; a move 10 s old is walked along the waypoints, one 60 s old is not.
+    const s1 = { generated_at: at, patrons: [pat('a', { prev_spot: 'front-door', moved_at: '2026-12-04T11:59:50.000Z' }), pat('b', { prev_spot: 'front-door', moved_at: '2026-12-04T11:59:00.000Z' }), pat('c')] };
+    const p1 = plan(null, s1, new Set(), seen, room)!;
+    expect(p1.add.map((p: { id: string }) => p.id)).toEqual(['a', 'b', 'c']);
+    expect(p1.remove).toEqual([]);
+    expect([...p1.walks]).toEqual([['a', route(bar.waypoints, 'front-door', 'stool-3')]]);
+    expect(p1.moved).toEqual(['a']);
+
+    // Next poll: the same move is not walked twice; b leaves and is removed; d arrives.
+    const s2 = { generated_at: '2026-12-04T12:00:15.000Z', patrons: [s1.patrons[0], s1.patrons[2], pat('d')] };
+    const p2 = plan(s1, s2, new Set(['a', 'b', 'c']), seen, room)!;
+    expect(p2.add.map((p: { id: string }) => p.id)).toEqual(['d']);
+    expect(p2.remove).toEqual(['b']);
+    expect(p2.moved).toEqual([]);
+    expect(p2.walks.size).toBe(0);
+
+    // A later move by a is walked, even past 30 s old, since a was already in view; an unknown spot falls back to a straight line.
+    const s3 = { generated_at: '2026-12-04T12:05:00.000Z', patrons: [pat('a', { spot: 'nowhere', prev_spot: 'stool-3', moved_at: '2026-12-04T12:01:00.000Z' })] };
+    const p3 = plan(s2, s3, new Set(['a', 'c', 'd']), seen, room)!;
+    expect([...p3.walks]).toEqual([['a', ['stool-3', 'nowhere']]]);
+    expect(p3.remove).toEqual(['c', 'd']);
+    expect([...seen.keys()]).toEqual(['a']);
+
+    // Older or malformed snapshots change nothing.
+    expect(plan(s3, s2, new Set(), seen, room)).toBeNull();
+    expect(plan(s3, { generated_at: at }, new Set(), seen, room)).toBeNull();
+    expect(plan(s3, null, new Set(), seen, room)).toBeNull();
   });
 });

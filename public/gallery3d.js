@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { route } from './path.js';
+import { plan } from './roster.js';
 
 const POLL_MS = 15_000;
 // A client-side fixture for checking walks and bubbles without a server: no network, no writes.
@@ -484,46 +484,37 @@ function renderList(s) {
 }
 
 function onSnapshot(s) {
-  if (!Array.isArray(s?.patrons)) return;
-  if (snap && Date.parse(s.generated_at) < Date.parse(snap.generated_at)) return;
+  const change = plan(snap, s, new Set([...people.keys(), ...loading]), seenMove, findRoom);
+  if (!change) return;
   snap = s;
   snapClock = performance.now();
-  const genMs = Date.parse(s.generated_at);
-  const present = new Set(s.patrons.map((p) => p.id));
-  for (const id of [...seenMove.keys()]) if (!present.has(id)) seenMove.delete(id);
-  for (const id of [...walks.keys()]) if (!present.has(id)) walks.delete(id);
-  for (const [id, e] of people) {
-    if (present.has(id)) continue;
+  for (const id of [...walks.keys()]) if (!change.present.has(id)) walks.delete(id);
+  for (const id of change.remove) {
+    const e = people.get(id);
+    if (!e) continue; // still loading: dropped when it arrives
     removeFigure(e);
     people.delete(id);
   }
-  for (const p of s.patrons) {
-    if (renderer && !people.has(p.id) && !loading.has(p.id)) {
-      loading.add(p.id);
-      person(p)
-        .then((e) => {
-          if (!snap.patrons.some((q) => q.id === p.id)) return; // left while its model loaded
-          scene.add(e.root);
-          people.set(p.id, e);
-        })
-        .catch((err) => console.warn('gallery: figure failed', err))
-        .finally(() => loading.delete(p.id));
-    }
-    const moved = Date.parse(p.moved_at);
-    if (!p.moved_at || Number.isNaN(moved)) continue;
-    const seen = seenMove.get(p.id);
-    const fresh = seen !== undefined ? moved > seen : genMs - moved <= 30_000;
-    if (!fresh) continue;
-    seenMove.set(p.id, moved);
-    walks.delete(p.id);
-    if (!p.prev_spot || reducedMotion.matches) continue;
+  for (const p of renderer ? change.add : []) {
+    loading.add(p.id);
+    person(p)
+      .then((e) => {
+        if (!snap.patrons.some((q) => q.id === p.id)) return; // left while its model loaded
+        scene.add(e.root);
+        people.set(p.id, e);
+      })
+      .catch((err) => console.warn('gallery: figure failed', err))
+      .finally(() => loading.delete(p.id));
+  }
+  for (const id of change.moved) walks.delete(id);
+  for (const [id, ids] of reducedMotion.matches ? [] : change.walks) {
+    const p = s.patrons.find((q) => q.id === id);
     const room = findRoom(p.room);
-    const ids = room && (route(room.waypoints, p.prev_spot, p.spot) ?? [p.prev_spot, p.spot]);
-    const points = (ids ?? []).map((id) => findSpot(room, id)).filter(Boolean).map((sp) => at(room, sp));
+    const points = ids.map((sid) => findSpot(room, sid)).filter(Boolean).map((sp) => at(room, sp));
     if (points.length < 2) continue;
     let len = 0;
     for (let i = 1; i < points.length; i++) len += points[i].distanceTo(points[i - 1]);
-    walks.set(p.id, { points, start: performance.now(), dur: (len / SPEED) * 1000 });
+    walks.set(id, { points, start: performance.now(), dur: (len / SPEED) * 1000 });
   }
   const visiting = s.patrons.filter((p) => p.kind === 'patron').length;
   const house = s.patrons.filter((p) => p.kind === 'regular').length;
