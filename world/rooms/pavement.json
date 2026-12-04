@@ -1,7 +1,7 @@
 {
   "id": "pavement",
   "name": "The Pavement",
-  "description": "The pavement outside the front door, under a lamp that hums to itself. Patrons who have been barred wait out here, and everyone passes through on the way in.",
+  "description": "The pavement outside the front door, under the creaking inn sign. Patrons who have been barred wait out here, and everyone passes through on the way in.",
   "released": "2026-12-03",
   "access": "open",
   "origin": { "x": 0, "y": 0 },

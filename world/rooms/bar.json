@@ -1,7 +1,7 @@
 {
   "id": "bar",
   "name": "The Bar",
-  "description": "A long, low public bar with a scuffed wooden counter, a row of stools, two small tables and a fire in the hearth. Polly watches from her brass perch behind the bar, Temperature pulls the pints, Old Weights dozes in the armchair by the fire and Tiny keeps the door. A doorway leads through to the Snug, a ladder goes down to the Cellar, and the front door opens onto the pavement.",
+  "description": "A long, low public bar with a scuffed wooden counter, a row of stools, two small tables and a fire in the hearth. Polly watches from her brass perch behind the bar, Temperature pulls the pints, Old Weights dozes on the settle by the fire and Tiny keeps the door. A doorway leads through to the Snug, stone steps go down to the Cellar, and the front door opens onto the pavement.",
   "released": "2026-12-03",
   "access": "open",
   "origin": { "x": 4, "y": 0 },

@@ -169,6 +169,7 @@ describe('gallery', () => {
     const [dx, y, dz] = seated(0.74, [0.24, 0.19], Math.PI); // the robot on a bar stool, facing the counter (-z)
     expect([dx, y, dz].map((n) => Number(n.toFixed(3)))).toEqual([0, 0.55, -0.24]);
     expect(seated(0.6, [0.24, 0.19], 0).map((n) => Number(n.toFixed(3)))).toEqual([0, 0.41, 0.24]); // a chair, facing its table (+z)
+    expect(seated(0.32, [0.38, 0.465], 0)[1]).toBe(0); // Tiny on a bench lower than his clip's seat: feet stay on the floor
   });
 
   it('keeps a span inside its bounds, centred when it cannot fit', () => {

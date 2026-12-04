@@ -68,7 +68,7 @@ const FURNITURE = {
   '14,14': { p: 'hearth' }, '15,14': null,
   '20,6': { p: 'bracket', m: 'candle', at: [[0, 1.3, -0.3]] },
   '16,6': { m: 'candle', at: [[0, 0.55, 0]] },
-  '21,8': null, '21,9': null, '21,10': { p: 'stairs' }, '21,11': null, // the Bar's floor is cut away above the stairs
+  '21,8': null, '21,9': null, '21,10': { p: 'stairs' }, '21,11': null, // steps in the Cellar up to the Bar's open south edge
 };
 
 const stage = document.getElementById('stage');
@@ -232,6 +232,7 @@ const up = new THREE.Vector3();
 const corner = new THREE.Vector3();
 const TAG_BELOW = new THREE.Vector3(0, -0.15, 0.45); // a name sits just below and in front of its figure
 const tagAt = new THREE.Vector3();
+const bubbleAt = new THREE.Vector3();
 // Shows a tag this frame at `pos`, anchored at `center` like Sprite.center, facing the camera.
 function placeTag(t, pos, cx, cy) {
   if (t.sprite) {
@@ -252,22 +253,24 @@ function placeTag(t, pos, cx, cy) {
   });
 }
 
-function bubbleSprite(text, house) {
+// `tail`: where along the bubble its tail points down, 0 to 1; the sprite is anchored at the tail's tip.
+function bubbleSprite(text, house, tail = 0.5) {
   const font = `30px ${FONT}`;
   const max = 440;
   probe.font = font;
   const fitted = wrap(text, max, (l) => probe.measureText(l).width, 3);
   const w = Math.ceil(Math.max(...fitted.map((l) => probe.measureText(l).width))) + 32;
   const h = fitted.length * 38 + 40;
+  const tx = Math.min(w - 26, Math.max(26, Math.round(tail * w))); // clear of the rounded corners
   const s = textSprite((g) => {
     g.fillStyle = house ? '#f6ecd3' : '#ffffff';
     g.strokeStyle = '#24160d';
     g.lineWidth = 3;
     g.beginPath();
     g.roundRect(2, 2, w - 4, h - 20, 14);
-    g.moveTo(w / 2 - 10, h - 19);
-    g.lineTo(w / 2, h - 3);
-    g.lineTo(w / 2 + 10, h - 19);
+    g.moveTo(tx - 10, h - 19);
+    g.lineTo(tx, h - 3);
+    g.lineTo(tx + 10, h - 19);
     g.fill();
     g.stroke();
     g.font = font;
@@ -275,7 +278,7 @@ function bubbleSprite(text, house) {
     g.textBaseline = 'top';
     fitted.forEach((l, i) => g.fillText(l, 16, 12 + i * 38));
   }, w, h);
-  s.center.set(0.5, 0);
+  s.center.set(tx / w, 0);
   s.renderOrder = 11; // over the name tags
   return s;
 }
@@ -298,7 +301,7 @@ function floorMat(kind) {
     for (let row = 0; row < rows; row++) {
       // widths that sum to 256 per row, so the texture tiles seamlessly
       const n = round ? 6 : 2 + Math.floor(rnd() * 2);
-      const cuts = Array.from({ length: n - 1 }, () => rnd()).sort();
+      const cuts = Array.from({ length: n - 1 }, () => rnd()).sort((a, b) => a - b);
       const xs = [0, ...cuts.map((t, i) => Math.round(256 * ((i + 1 + (t - 0.5) * 0.6) / n))), 256];
       const shift = round ? (row % 2) * (128 / n) : rnd() * 256;
       for (let i = 0; i < n; i++) {
@@ -398,7 +401,7 @@ function walls(r) {
     // Posts at the corners and every two tiles, kept off the hung boards and the hearth.
     const clear = [...Object.values(BOARDS).filter(([id, , z]) => id === r.id && z === 0).map(([, x, , bw]) => [x - bw / 2, x + bw / 2]),
       ...r.tiles.filter((c) => FURNITURE[c.sprite.join(',')]?.p === 'hearth').map((c) => [c.x, c.x + 2])];
-    for (let i = 0; i <= w; i += 2) {
+    for (const i of new Set([...Array.from({ length: Math.floor(w / 2) + 1 }, (_, k) => k * 2), w])) {
       if (clear.some(([lo, hi]) => i > lo - 0.15 && i < hi + 0.15)) continue;
       statics.add(box(0.16, 2.2, t + 0.02, wallMat, X(i), 1.1, Z(0)));
     }
@@ -1059,14 +1062,23 @@ function update(now, dt) {
       e.bubble = null;
       if (shown) { e.bubble = bubbleSprite(shown, p.kind === 'regular'); scene.add(e.bubble); }
       e.bubbleText = shown;
+      e.bubbleTail = 0.5;
     }
     if (e.bubble) {
-      e.bubble.position.copy(e.root.position).setY(e.root.position.y + top);
-      // Slide a bubble sideways over its speaker so it stays inside the view's left and right edges, never past
-      // the speaker: one whose speaker is off screen stays off screen.
-      const x = tagAt.copy(e.bubble.position).applyMatrix4(camera.matrixWorldInverse).x;
+      // Near the view's left or right edge a bubble slides over its speaker to stay on screen, its tail redrawn (in
+      // 1/16 steps) to keep pointing at the speaker; never past the speaker, so an off-screen speaker's stays off.
+      bubbleAt.copy(e.root.position).setY(e.root.position.y + top);
+      const x = tagAt.copy(bubbleAt).applyMatrix4(camera.matrixWorldInverse).x;
       const bw = e.bubble.scale.x;
-      e.bubble.center.x = Math.min(1, Math.max(0, Math.min(Math.max(0.5, 1 - (camera.right - x) / bw), (x - camera.left) / bw)));
+      const slid = Math.min(1, Math.max(0, Math.min(Math.max(0.5, 1 - (camera.right - x) / bw), (x - camera.left) / bw)));
+      const tail = Math.round(slid * 16) / 16;
+      if (tail !== e.bubbleTail) {
+        disposeSprite(e.bubble);
+        e.bubble = bubbleSprite(shown, p.kind === 'regular', tail);
+        scene.add(e.bubble);
+        e.bubbleTail = tail;
+      }
+      e.bubble.position.copy(bubbleAt);
     }
   }
   shadows.count = shadowCount;
