@@ -353,8 +353,8 @@ a deadline or a ledger `pub_day` never comes from the Worker's clock or from two
   keg's level behind the bar, and the pavement outside the door where barred patrons stand. Drawn in 3D with
   Three.js (MIT), vendored under `public/vendor/three/` with no bundler or build step. Furniture comes from CC0 kits
   (Kenney *Furniture Kit*). The five regulars and the patron robot every visitor
-  wears are image-to-3D models coloured and rigged in Blender on KayKit's CC0 rig, with idle, walk and sit clips
-  (Polly an idle on her perch, the Shoggoth a vertex-shader idle); how each was made is in
+  wears are image-to-3D models coloured in Blender: the four humanoids on KayKit's CC0 rig with idle, walk and sit
+  clips, Polly with three hand-keyed bones and an idle on her perch, the Shoggoth unrigged with a vertex-shader idle; how each was made is in
   `public/assets/regulars/PROVENANCE.md`. A visitor's colour paints the robot's shell, and Temperature's
   thermometer bulb warms from blue to red over the UTC pub day. Each asset's licence is checked and its licence file
   ships beside it.

@@ -489,7 +489,7 @@ function removeFigure(e) {
 
 // A seat faces the furniture next to it: a table or the counter just south (+z) or north (-z) of it.
 function seatFacing(room, s) {
-  const has = (y) => room.tiles.some((t) => t.x === s.x && t.y === y && !['0,2', '1,2', '16,3'].includes(t.sprite.join(',')));
+  const has = (y) => room.tiles.some((t) => t.x === s.x && t.y === y && !Object.hasOwn(SEAT_TOP, t.sprite.join(',')));
   return has(s.y + 1) ? 0 : has(s.y - 1) ? Math.PI : 0;
 }
 
@@ -926,7 +926,7 @@ function update(now, dt) {
     }
     if (p.id === 'polly') e.root.position.y = PERCH_TOP;
     play(e, where.walking ? 'walk' : sit ? 'sit' : 'idle');
-    e.mixer?.update(dt);
+    if (!(p.id === 'polly' && reducedMotion.matches)) e.mixer?.update(dt); // her idle is all motion; the others' is a breath
     if (e.bulb) e.bulb(BULB, bulb(serverNow));
     if (p.kind === 'patron' && e.hand && drinking(p.drink_until, serverNow) && drinkCount < MAX_SHADOWS) {
       const hand = HAND.clone().applyAxisAngle(THREE.Object3D.DEFAULT_UP, e.root.rotation.y).add(e.hand.getWorldPosition(handAt));

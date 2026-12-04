@@ -58,7 +58,8 @@ const NOW = `strftime(${ISO}, 'now')`;
 /**
  * Visitor tints, painted on the patron robot's pale shell. Mid-to-light only, and clear of near-black, wood
  * browns and the regulars' signal colours (Polly's red, Old Weights' green phosphor, the Shoggoth's yellow, Tiny's
- * amber, Temperature's pale-blue-to-hot range): teals, sages, violets, lilacs, mauves, a slate blue and a silver.
+ * amber; Temperature's bulb sweeps blue to red fully saturated, these are muted): teals, sages, violets, lilacs, mauves,
+ * a slate blue and a silver.
  */
 export const PATRON_COLOURS = [
   '#5fa8a0', '#8fd1c4', '#8fb87a', '#b5d9a8', '#6f86c6', '#9b8fd6',
