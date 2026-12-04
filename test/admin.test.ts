@@ -50,6 +50,8 @@ describe('/admin', () => {
 
   it('refuses a request without an Access JWT through the Worker', async () => {
     expect((await send('/admin/invites', { method: 'POST' })).status).toBe(403);
+    expect((await send('/admin/wall')).status).toBe(403);
+    expect((await send('/admin/wall/addresses', { method: 'POST' })).status).toBe(403);
   });
 
   it('mints invites for a valid Access JWT, shown once, and they work for join', async () => {
@@ -67,7 +69,7 @@ describe('/admin', () => {
     ['a same-site but other-origin post', { 'Sec-Fetch-Site': 'same-site' }],
     ['a foreign Origin without fetch metadata', { Origin: 'https://evil.test' }],
   ])('refuses %s, even with a valid Access JWT', async (_, extra) => {
-    for (const path of ['/admin/invites', '/admin/quiz/bank', '/admin/notices']) {
+    for (const path of ['/admin/invites', '/admin/quiz/bank', '/admin/notices', '/admin/wall/addresses']) {
       const res = await handleAdmin(
         new Request(`https://pub.test${path}`, {
           method: 'POST',

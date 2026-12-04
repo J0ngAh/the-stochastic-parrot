@@ -1,5 +1,6 @@
 import { quizAdmin } from './admin/quiz';
 import { adminNotices } from './admin/notices';
+import { wallAdmin } from './admin/wall';
 import { newSecret, sha256Hex } from './auth';
 
 // The landlord's door. Cloudflare Access sits in front of /admin, and the origin verifies its JWT too, so
@@ -63,6 +64,7 @@ export async function handleAdmin(request: Request, env: AccessEnv, fetchCerts: 
   const { pathname } = new URL(request.url);
   if (pathname === '/admin/notices') return adminNotices(request, env);
   if (pathname === '/admin/quiz' || pathname.startsWith('/admin/quiz/')) return quizAdmin(request, env.DB);
+  if (pathname === '/admin/wall' || pathname.startsWith('/admin/wall/')) return wallAdmin(request, env.DB);
   if (pathname === '/admin/invites' && request.method === 'POST') {
     const body = (await request.json().catch(() => ({}))) as { count?: unknown; expires_days?: unknown };
     const count = Number(body.count ?? 1);
