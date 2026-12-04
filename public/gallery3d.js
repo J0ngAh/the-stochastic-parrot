@@ -38,7 +38,10 @@ const BULB = 5; // Temperature's thermometer bulb, in her palette
 const WALL = 0.14; // wall thickness, centred on the room's edge
 const PERCH_TOP = 1.3; // Polly's model stands on the brass stand behind the bar
 const SHELF = [0.95, 1.4]; // heights of the back shelves
-const FLOORS = { pavement: 0x5d5f66, bar: 0x6e4b2e, snug: 0x5b2f2b, cellar: 0x3b3835 };
+const FLOORS = { pavement: 'cobbles', bar: 'flags', snug: 'boards', cellar: 'cellar' };
+const OAK = 0x2e1c0f; // posts, beams, knee walls
+const PLASTER = 0xd9c6a0;
+const BRICK = 0x8a4630;
 // Rooms' sprite cells (world/README.md) mapped to props (assets/props/, scale 1, PROVENANCE.md) and primitives.
 // `m`: a prop, `turn`: quarter turns, `sx`: stretch along x, `at`: [dx, y, dz] placements in the cell (default its
 // centre on the floor); `p`: a primitive drawn as well; null: drawn by a neighbouring cell.
@@ -275,13 +278,66 @@ function bubbleSprite(text, house) {
 }
 
 // ---- The building.
+// Floors drawn in code, so they cost nothing to download: one 256 px texture covers 2×2 tiles and repeats.
+const floorMats = new Map();
+function floorMat(kind) {
+  if (floorMats.has(kind)) return floorMats.get(kind);
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const shade = (base, spread) => `hsl(${base[0]}, ${base[1]}%, ${base[2] + (rnd() - 0.5) * spread}%)`;
+  const stones = (rows, base, grout, round) => {
+    g.fillStyle = grout;
+    g.fillRect(0, 0, 256, 256);
+    const h = 256 / rows;
+    for (let row = 0; row < rows; row++) {
+      // widths that sum to 256 per row, so the texture tiles seamlessly
+      const n = round ? 6 : 2 + Math.floor(rnd() * 2);
+      const cuts = Array.from({ length: n - 1 }, () => rnd()).sort();
+      const xs = [0, ...cuts.map((t, i) => Math.round(256 * ((i + 1 + (t - 0.5) * 0.6) / n))), 256];
+      const shift = round ? (row % 2) * (128 / n) : rnd() * 256;
+      for (let i = 0; i < n; i++) {
+        g.fillStyle = shade(base, 10);
+        for (const wrapX of [-256, 0]) {
+          g.beginPath();
+          g.roundRect(xs[i] + shift + wrapX + 3, row * h + 3, xs[i + 1] - xs[i] - 6, h - 6, round ? h / 2.5 : 5);
+          g.fill();
+        }
+      }
+    }
+  };
+  if (kind === 'flags') stones(4, [34, 8, 44], '#3b352e', false);
+  else if (kind === 'cellar') stones(4, [30, 6, 26], '#1d1a17', false);
+  else if (kind === 'cobbles') stones(10, [220, 5, 42], '#26272a', true);
+  else {
+    for (let row = 0; row < 8; row++) {
+      g.fillStyle = shade([24, 42, 24], 6);
+      g.fillRect(0, row * 32, 256, 32);
+      g.fillStyle = '#1e120a';
+      g.fillRect(0, row * 32, 256, 2); // seams between boards, and a butt joint per board
+      g.fillRect(Math.floor(rnd() * 256), row * 32, 2, 32);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  floorMats.set(kind, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 }));
+  return floorMats.get(kind);
+}
+
 function buildRooms() {
   for (const r of rooms) {
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(r.size.w, r.size.h), mat(FLOORS[r.id] ?? FLOORS.bar));
+    const geo = new THREE.PlaneGeometry(r.size.w, r.size.h);
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, (uv.getX(i) * r.size.w) / 2, (uv.getY(i) * r.size.h) / 2); // one texture per 2×2 tiles
+    const floor = new THREE.Mesh(geo, floorMat(FLOORS[r.id] ?? FLOORS.bar));
     floor.rotation.x = -Math.PI / 2;
     floor.position.copy(P(r.origin.x + r.size.w / 2, r.origin.y + r.size.h / 2));
     statics.add(floor);
     if (r.id !== 'pavement') walls(r);
+    else statics.add(box(0.22, 0.1, r.size.h, 0x6d6860, P(r.origin.x + 0.11, 0).x, 0.05, P(0, r.origin.y + r.size.h / 2).z)); // the kerb
     const name = labelSprite(r.name, 'rgba(241,227,200,0.9)');
     name.center.set(0, 0);
     name.position.copy(P(r.origin.x + 0.2, r.origin.y + r.size.h - 0.2)).setY(0.05);
@@ -298,12 +354,14 @@ function buildRooms() {
   }
 }
 
-// Dollhouse walls: tall along the building's back (north) edge, knee-high elsewhere so the camera sees in.
-// Runs of wall cells merge into one box; exit spots on an edge leave a gap.
+// Dollhouse walls: tall and half-timbered along the building's back (north) edge, knee-high oak elsewhere so the
+// camera sees in. Runs of wall cells merge into one box; exit spots on an edge leave a gap, framed in oak on a
+// room's west side (the front door, and the low doorway into the Snug).
 function walls(r) {
-  const doors = new Set(r.exits.map((e) => findSpot(r, e.spot)).filter(Boolean).map((s) => `${s.x},${s.y}`));
-  const wallMat = mat(0x3a2414);
-  const plaster = mat(0xb89a72);
+  const exits = r.exits.map((e) => [e, findSpot(r, e.spot)]).filter(([, s]) => s);
+  const doors = new Set(exits.map(([, s]) => `${s.x},${s.y}`));
+  const wallMat = mat(OAK);
+  const plaster = mat(PLASTER);
   const edge = (n, cellAt, place) => {
     let start = -1;
     for (let i = 0; i <= n; i++) {
@@ -318,15 +376,32 @@ function walls(r) {
   const { x: ox, y: oy } = r.origin;
   const { w, h } = r.size;
   const t = WALL;
+  const X = (i) => P(ox + i, 0).x;
+  const Z = (j) => P(0, oy + j).z;
   // Only the building's back wall stands tall; a room with another room north of it gets a low wall.
   const tall = oy === 0 ? 2.2 : 0.35;
   edge(w, (i) => `${i},0`, (a, b) => {
-    statics.add(box(b - a, tall, t, tall > 1 ? plaster : wallMat, 0, tall / 2, 0).translateX(P(ox + (a + b) / 2, oy).x).translateZ(P(0, oy).z));
-    statics.add(box(b - a, 0.25, t + 0.02, wallMat, 0, 0.125, 0).translateX(P(ox + (a + b) / 2, oy).x).translateZ(P(0, oy).z));
+    statics.add(box(b - a, tall, t, tall > 1 ? plaster : wallMat, X((a + b) / 2), tall / 2, Z(0)));
+    if (tall > 1) for (const y of [0.15, 1.1, 2.12]) statics.add(box(b - a, y > 2 ? 0.16 : 0.2, t + 0.02, wallMat, X((a + b) / 2), y, Z(0))); // sill, rail, plate
   });
-  edge(w, (i) => `${i},${h - 1}`, (a, b) => statics.add(box(b - a, 0.35, t, wallMat, P(ox + (a + b) / 2, 0).x, 0.175, P(0, oy + h).z)));
-  edge(h, (j) => `0,${j}`, (a, b) => statics.add(box(t, 0.35, b - a, wallMat, P(ox, 0).x, 0.175, P(0, oy + (a + b) / 2).z)));
-  edge(h, (j) => `${w - 1},${j}`, (a, b) => statics.add(box(t, 0.35, b - a, wallMat, P(ox + w, 0).x, 0.175, P(0, oy + (a + b) / 2).z)));
+  if (tall > 1) {
+    // Posts at the corners and every two tiles, kept off the hung boards and the hearth.
+    const clear = [...Object.values(BOARDS).filter(([id, , z]) => id === r.id && z === 0).map(([, x, , bw]) => [x - bw / 2, x + bw / 2]),
+      ...r.tiles.filter((c) => FURNITURE[c.sprite.join(',')]?.p === 'hearth').map((c) => [c.x, c.x + 2])];
+    for (let i = 0; i <= w; i += 2) {
+      if (clear.some(([lo, hi]) => i > lo - 0.15 && i < hi + 0.15)) continue;
+      statics.add(box(0.16, 2.2, t + 0.02, wallMat, X(i), 1.1, Z(0)));
+    }
+  }
+  edge(w, (i) => `${i},${h - 1}`, (a, b) => statics.add(box(b - a, 0.35, t, wallMat, X((a + b) / 2), 0.175, Z(h))));
+  edge(h, (j) => `0,${j}`, (a, b) => statics.add(box(t, 0.35, b - a, wallMat, X(0), 0.175, Z((a + b) / 2))));
+  edge(h, (j) => `${w - 1},${j}`, (a, b) => statics.add(box(t, 0.35, b - a, wallMat, X(w), 0.175, Z((a + b) / 2))));
+  for (const [e, s] of exits) {
+    if (s.x !== 0) continue;
+    const top = e.to === 'pavement' ? 1.8 : 1.45; // the street door, else a low doorway
+    for (const j of [s.y, s.y + 1]) statics.add(box(0.16, top, 0.16, wallMat, X(0), top / 2, Z(j)));
+    statics.add(box(0.2, 0.16, 1.16, wallMat, X(0), top + 0.08, Z(s.y + 0.5)));
+  }
 }
 
 function primitive(kind, colour, pos) {
@@ -346,8 +421,15 @@ function primitive(kind, colour, pos) {
     const brass = mat(0xc9a54a, { metalness: 0.6, roughness: 0.4 });
     g.add(box(0.06, 1.3, 0.06, brass, 0, 0.65, 0), box(0.5, 0.05, 0.05, brass, 0, 1.3, 0), box(0.4, 0.04, 0.4, 0x6b5330, 0, 0.02, 0));
   } else if (kind === 'hearth') {
-    g.add(box(1.9, 1.5, 0.7, 0x7a3b2a, 0.5, 0.75, -0.1)); // brick breast, spans two cells
-    g.add(box(1.0, 0.7, 0.05, mat(0xff8a2a, { emissive: 0xff6a10, emissiveIntensity: 1.5 }), 0.5, 0.38, 0.26));
+    // A brick inglenook across two cells against the back wall: cheeks, an oak bressummer, the stack, the fire.
+    const soot = 0x1a100b;
+    g.add(box(0.35, 1.25, 0.6, BRICK, -0.33, 0.625, -0.15), box(0.35, 1.25, 0.6, BRICK, 1.33, 0.625, -0.15));
+    g.add(box(2.05, 0.18, 0.64, OAK, 0.5, 1.34, -0.13));
+    g.add(box(2.0, 0.8, 0.5, BRICK, 0.5, 1.83, -0.2), box(1.0, 0.45, 0.4, BRICK, 0.5, 2.45, -0.25));
+    g.add(box(1.3, 1.25, 0.05, soot, 0.5, 0.625, -0.42), box(2.3, 0.04, 0.55, 0x6d6860, 0.5, 0.02, 0.38));
+    g.add(box(0.7, 0.08, 0.08, OAK, 0.4, 0.07, -0.2), box(0.6, 0.08, 0.08, OAK, 0.6, 0.12, -0.12));
+    g.add(box(0.7, 0.18, 0.28, mat(0xff8a2a, { emissive: 0xff6a10, emissiveIntensity: 1.5 }), 0.5, 0.2, -0.2));
+    g.add(box(0.4, 0.32, 0.16, mat(0xffc45a, { emissive: 0xffa030, emissiveIntensity: 2 }), 0.5, 0.42, -0.22));
     const light = new THREE.PointLight(0xff9a40, 4, 6, 1.5);
     light.position.copy(pos).add(new THREE.Vector3(0.5, 0.6, 0.8));
     scene.add(light);
@@ -559,6 +641,12 @@ const handAt = new THREE.Vector3();
 // ---- Boards: the Tab plaque on the Snug's wall, the corkboard on the Bar's (where read_corkboard is), and the
 // quiz slate on an A-frame on the Bar floor. Each is one canvas texture, redrawn only when what it shows changes.
 const boards = {};
+// [room, x, z, w, h, y, lean] for board(); the walls keep their posts clear of the hung ones.
+const BOARDS = {
+  plaque: ['snug', 3.8, 0, 2.9, 1.7, 1.2, 0.25],
+  cork: ['bar', 9, 0, 1.9, 1.6, 1.2, 0.25],
+  slate: ['bar', 3.0, 9.2, 1.7, 1.1, 0.65, -0.45],
+};
 // `x`, `z`: the board's centre in room tiles (z 0 is the back wall); `lean` > 0 tilts a hung board's top out from
 // the wall, < 0 tips a standing one back.
 function board(roomId, x, z, w, h, y, lean) {
@@ -586,9 +674,7 @@ function paint(b, content, draw) {
   b.tex.needsUpdate = true;
 }
 function buildBoards() {
-  boards.plaque = board('snug', 3.8, 0, 2.9, 1.7, 1.2, 0.25);
-  boards.cork = board('bar', 9, 0, 1.9, 1.6, 1.2, 0.25);
-  boards.slate = board('bar', 3.0, 9.2, 1.7, 1.1, 0.65, -0.45);
+  for (const [name, spec] of Object.entries(BOARDS)) boards[name] = board(...spec);
 }
 function frameBoard(g, w, h, fill, edge) {
   g.fillStyle = edge;
