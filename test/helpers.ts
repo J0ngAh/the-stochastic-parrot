@@ -5,6 +5,14 @@ let ipCounter = 0;
 /** A fresh client IP, so the per-IP rate limits of one test don't spill into the next. */
 export const freshIp = () => `10.0.${Math.floor(++ipCounter / 250)}.${ipCounter % 250}`;
 
+/** Local rate limiters count per wall-clock minute, so a burst that crosses one starts counting again: start
+ * each burst at least 15 s before the next minute. Tests that call it need a timeout above 15 s (`BURST_MS`). */
+export async function freshMinute() {
+  const left = 60_000 - (Date.now() % 60_000);
+  if (left < 15_000) await new Promise((resolve) => setTimeout(resolve, left + 50));
+}
+export const BURST_MS = 30_000;
+
 export async function seedPatron(id: string, handle: string, key = newSecret('sp_')) {
   await env.DB.prepare('INSERT OR REPLACE INTO patrons (id, handle, handle_fold, key_digest) VALUES (?, ?, ?, ?)')
     .bind(id, handle, handle.toLowerCase(), await sha256Hex(key))
