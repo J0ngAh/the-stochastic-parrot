@@ -32,7 +32,6 @@
     "tris": 4000,
     "palette": {"hair": "e8deb4", "blouse": "b2ced7", "dark": "252c30", "skin": "e6b395", "apron": "e7e7e7", "skin-shade": "b78065", "skin-light": "c3a493", "bulb": "c2423f", "pencil": "a97910"},
     "merge": {"skin-shade": "skin", "skin-light": "skin", "pencil": "hair"},
-    "materials": {"signal": ["bulb"]},
     "mesh": "raw20k/temperature-v2-rgba-s42-20k.glb",
     "ref": "references/temperature-v2-rgba.png",
     "rig": {"pelvis": 0.24, "neck": [0, 0.0, 0.55], "top": 1.1, "shoulder": [0.1, 0.0, 0.5], "elbow": [0.2, 0.0, 0.37], "wrist": [0.24, 0.0, 0.25], "hand": [0.25, -0.02, 0.18], "hip": [0.06, 0.0, 0.22], "knee": [0.06, 0.0, 0.12], "ankle": [0.06, 0.02, 0.05], "toe": [0.06, -0.12, 0.01]}
@@ -46,7 +45,6 @@
     "palette": {"shell": "b8b9b3", "shell-2": "abada7", "shell-3": "9b9c96", "shell-4": "848580", "dark": "282d31", "joint": "42464a", "joint-2": "6d6e67", "joint-3": "6b6f73"},
     "merge": {"shell-2": "shell", "shell-3": "shell", "shell-4": "shell", "joint-2": "joint", "joint-3": "joint"},
     "out": {"shell": "e6e6e0"},
-    "materials": {"body": ["shell"]},
     "mesh": "raw20k/patron-robot-v1-rgba-s7-20k.glb",
     "ref": "references/patron-robot-v1-rgba.png",
     "rig": {"pelvis": 0.22, "neck": [0, 0.0, 0.76], "top": 1.1, "shoulder": [0.17, 0.0, 0.62], "elbow": [0.28, 0.0, 0.47], "wrist": [0.33, 0.0, 0.36], "hand": [0.38, 0.0, 0.15], "hip": [0.09, 0.0, 0.2], "knee": [0.09, 0.0, 0.12], "ankle": [0.09, 0.0, 0.05], "toe": [0.09, -0.18, 0.02]}

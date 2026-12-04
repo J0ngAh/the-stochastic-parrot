@@ -20,8 +20,8 @@ scripts, not drawn by a person:
 |---|---|---|---|---|---|---|
 | `regulars/tiny.glb` | `tiny.prompt.txt` | `tiny-back.prompt.txt` | 42 | 3,999 | 212,880 | idle, walk, sit |
 | `regulars/old-weights.glb` | `old-weights.prompt.txt` | `old-weights-back.prompt.txt` | 42 | 3,997 | 216,616 | idle, walk, sit |
-| `regulars/temperature.glb` | `temperature-v2.prompt.txt` | none (refused) | 42 | 3,997 | 199,244 | idle, walk, sit |
-| `regulars/patron-robot.glb` | `patron-robot.prompt.txt` | `patron-robot-back.prompt.txt` | 7 | 3,998 | 207,408 | idle, walk, sit |
+| `regulars/temperature.glb` | `temperature-v2.prompt.txt` | none (refused) | 42 | 3,997 | 198,036 | idle, walk, sit |
+| `regulars/patron-robot.glb` | `patron-robot.prompt.txt` | `patron-robot-back.prompt.txt` | 7 | 3,998 | 206,188 | idle, walk, sit |
 | `regulars/polly.glb` | `polly.prompt.txt` | `polly-back.prompt.txt` | 7 | 2,993 | 108,324 | idle |
 | `regulars/shoggoth.glb` | `shoggoth.prompt.txt` | `shoggoth-back.prompt.txt` | 7 | 3,999 | 70,396 | none (shader idle) |
 | `props/bar.glb` | `prop-bar.prompt.txt` | none | 7 | 1,999 | 37,356 | |
@@ -45,10 +45,12 @@ takes the nearest colour seen from the front.
   scale. Load them at scale 1 (the Kenney figures needed `CHAR_SCALE` 1.7).
 - **No normals:** GLTFLoader turns `flatShading` on when a mesh has none, which gives the faceted look and saves
   about 33 KB per character.
-- **One palette texture per model** (an N×1 PNG, nearest filtering), so one draw call each, except:
-  - `patron-robot.glb` has a second, untextured material named `body` (the pale shell). Tint that material only:
-    tinting the palette material too would recolour the joints and visor.
-  - `temperature.glb` has a material named `signal` (the thermometer's bulb), for the colour that follows the clock.
+- **One mesh, one material, one palette texture per model** (an N×1 PNG, nearest filtering), so each figure is
+  one draw call. Colours that change are texels, not materials:
+  - `patron-robot.glb`: the pale shell is texel 0 of 3 (`e6e6e0`; then visor `282d31`, joints `42464a`). To tint a
+    visitor, clone the material with its own copy of the texture and rewrite texel 0; tinting the material colour
+    would recolour the joints and visor too.
+  - `temperature.glb`: the thermometer's bulb is texel 5 of 6 (`c2423f`), for the colour that follows the clock.
 - **Clips:** `idle`, `walk` and `sit` on the four humanoids, retargeted from KayKit's `Idle`, `Walking_A` and
   `Sit_Chair_Idle` (30 fps). The walk stays in place. `sit` moves the hips back and slightly up (KayKit's figure
   starts in front of its chair), and the feet leave the floor: place a seated figure that far in front of its seat
