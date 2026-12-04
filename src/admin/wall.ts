@@ -9,6 +9,8 @@ import { poolAddress } from '../wall/bech32';
 const noStore = { 'Cache-Control': 'no-store' };
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: noStore });
 const MAX_LOAD = 500;
+// The last non-hardened BIP32 child index: a wallet can derive nothing past it.
+const MAX_INDEX = 2 ** 31 - 1;
 // D1 binds at most 100 parameters per statement: two per address.
 const ROWS_PER_INSERT = 50;
 
@@ -30,6 +32,7 @@ async function load(db: D1Database, body: Record<string, unknown>): Promise<Resp
   if (!Array.isArray(raw) || !raw.length || raw.length > MAX_LOAD) {
     return json({ error: `addresses is a list of 1 to ${MAX_LOAD} receive addresses.` }, 400);
   }
+  if ((first as number) + raw.length - 1 > MAX_INDEX) return json({ error: `Wallet indexes stop at ${MAX_INDEX}.` }, 400);
   const addresses: string[] = [];
   for (const [i, a] of raw.entries()) {
     const address = typeof a === 'string' ? poolAddress(a.trim()) : null;
@@ -53,18 +56,7 @@ async function load(db: D1Database, body: Record<string, unknown>): Promise<Resp
     await db.batch(statements);
   } catch (error) {
     if (!String(error).includes('UNIQUE')) throw error;
-    // A retry after a lost response finds every pair already there; anything else is a different load.
-    const stored = new Map(
-      (
-        await db
-          .prepare('SELECT wallet_index, address FROM wall_addresses WHERE wallet_index BETWEEN ? AND ?')
-          .bind(start, last)
-          .all<{ wallet_index: number; address: string }>()
-      ).results.map((r) => [r.wallet_index, r.address]),
-    );
-    const differs = addresses.findIndex((a, j) => stored.get(start + j) !== a);
-    if (differs === -1) return json({ error: 'already_loaded', first_index: start, last_index: last }, 409);
-    return json({ error: 'conflict', index: start + differs, message: 'That index or address is already loaded differently.' }, 409);
+    return json(await clash(db, addresses, start), 409);
   }
   return json({ loaded: addresses.length, first_index: start, last_index: last, first_address: addresses[0], last_address: addresses.at(-1) });
 }
@@ -94,4 +86,46 @@ async function list(db: D1Database, state: string | null): Promise<Response> {
     return facts;
   });
   return json({ pool: pool.results[0], entries: out, untrusted_patron_data: { entries: text } });
+}
+
+
+/**
+ * Why a load hit a UNIQUE key: every pair already stored (a retry after a lost response), some stored and the rest
+ * free (an overlapping retry: load from `first_missing_index`), or a real clash, named by its position and the
+ * stored pair it hit.
+ */
+async function clash(db: D1Database, addresses: string[], start: number) {
+  const byIndex = new Map<number, string>();
+  const byAddress = new Map<string, number>();
+  const range = await db
+    .prepare('SELECT wallet_index, address FROM wall_addresses WHERE wallet_index BETWEEN ? AND ?')
+    .bind(start, start + addresses.length - 1)
+    .all<{ wallet_index: number; address: string }>();
+  for (const r of range.results) byIndex.set(r.wallet_index, r.address);
+  for (let i = 0; i < addresses.length; i += 100) {
+    const chunk = addresses.slice(i, i + 100);
+    const found = await db
+      .prepare(`SELECT wallet_index, address FROM wall_addresses WHERE address IN (${chunk.map(() => '?').join(', ')})`)
+      .bind(...chunk)
+      .all<{ wallet_index: number; address: string }>();
+    for (const r of found.results) byAddress.set(r.address, r.wallet_index);
+  }
+  for (const [j, address] of addresses.entries()) {
+    const index = start + j;
+    const atIndex = byIndex.get(index);
+    const indexOf = byAddress.get(address);
+    if ((atIndex !== undefined && atIndex !== address) || (indexOf !== undefined && indexOf !== index)) {
+      return {
+        error: 'conflict',
+        index,
+        address,
+        stored: atIndex !== undefined && atIndex !== address ? { index, address: atIndex } : { index: indexOf, address },
+        message: 'That index or address is already loaded differently.',
+      };
+    }
+  }
+  const missing = addresses.findIndex((_, j) => !byIndex.has(start + j));
+  return missing === -1
+    ? { error: 'already_loaded', first_index: start, last_index: start + addresses.length - 1 }
+    : { error: 'partly_loaded', first_missing_index: start + missing, message: 'Load again from first_missing_index.' };
 }

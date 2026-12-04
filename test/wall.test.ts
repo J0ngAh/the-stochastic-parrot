@@ -105,7 +105,9 @@ describe('/admin/wall/addresses', () => {
     const other = await post({ first_index: 2001, addresses: [addr(2000), addr(2001)] }); // shifted by one
     expect(await other.json()).toMatchObject({ error: 'conflict', index: 2001 });
     const reused = await post({ first_index: 2100, addresses: [addr(2100), addr(2000)] }); // an address loaded at 2000
-    expect(await reused.json()).toMatchObject({ error: 'conflict', index: 2100 });
+    expect(await reused.json()).toMatchObject({ error: 'conflict', index: 2101, stored: { index: 2000, address: addr(2000) } });
+    const overlap = await post({ first_index: 2000, addresses: [addr(2000), addr(2001), addr(2002)] });
+    expect(await overlap.json()).toMatchObject({ error: 'partly_loaded', first_missing_index: 2002 });
     expect(await pool()).toEqual(before);
   });
 
@@ -116,6 +118,7 @@ describe('/admin/wall/addresses', () => {
     expect(await bad.json()).toMatchObject({ error: 'bad_address', position: 1 });
     expect(await (await post({ first_index: 3000, addresses: [addr(3000), addr(3000)] })).json()).toMatchObject({ position: 1 });
     expect((await post({ first_index: 0, addresses: [addr(3000)] })).status).toBe(400);
+    expect((await post({ first_index: 2 ** 31 - 1, addresses: [addr(3000), addr(3001)] })).status).toBe(400);
     expect((await post({ first_index: 3000, addresses: [] })).status).toBe(400);
     expect((await post({ first_index: 3000, addresses: Array.from({ length: 501 }, (_, i) => addr(4000 + i)) })).status).toBe(400);
     expect(await pool()).toEqual(before);
@@ -124,6 +127,31 @@ describe('/admin/wall/addresses', () => {
   it('accepts an all-upper-case address, stored lower-case', async () => {
     expect((await post({ first_index: 5000, addresses: [addr(5000).toUpperCase()] })).status).toBe(200);
     expect(await env.DB.prepare('SELECT address FROM wall_addresses WHERE wallet_index = 5000').first('address')).toBe(addr(5000));
+  });
+});
+
+describe('GET /admin/wall', () => {
+  it('keeps patron text inside untrusted_patron_data and filters by moderation state', async () => {
+    await post({ first_index: 7000, addresses: [addr(7000), addr(7001)] });
+    const add = (address: string, payId: string, moderation: string) =>
+      env.DB.prepare(
+        `INSERT INTO wall_entries (pay_id, name, message, address, created_at, expires_at, moderation)
+         VALUES (?, 'A name', 'Remember me', ?, '2026-12-04T00:00:00.000Z', '2026-12-05T00:00:00.000Z', ?) RETURNING id`,
+      )
+        .bind(payId, address, moderation)
+        .first<{ id: number }>();
+    const shown = (await add(addr(7000), 'p7000', 'visible'))!.id;
+    const queued = (await add(addr(7001), 'p7001', 'review'))!.id;
+    const get = async (query = '') => wallAdmin(new Request(`https://pub.test/admin/wall${query}`), env.DB);
+
+    const all = (await (await get()).json()) as { entries: Record<string, unknown>[]; untrusted_patron_data: { entries: Record<string, unknown> } };
+    for (const e of all.entries) expect(Object.keys(e)).not.toEqual(expect.arrayContaining(['name']));
+    expect(JSON.stringify(all.entries)).not.toContain('Remember me');
+    expect(all.untrusted_patron_data.entries[shown]).toEqual({ name: 'A name', message: 'Remember me' });
+
+    const review = (await (await get('?state=review')).json()) as { entries: { id: number }[] };
+    expect(review.entries.map((e) => e.id)).toEqual([queued]);
+    expect((await get('?state=bogus')).status).toBe(400);
   });
 });
 
