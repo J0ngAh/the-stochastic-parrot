@@ -60,6 +60,14 @@ describe('/mcp', () => {
     for (const t of tools) expect(t.outputSchema?.type, t.name).toBe('object');
   });
 
+  // Clients cache tools/list and validate replies against it: a field added later must not fail their check.
+  it('lets every output schema carry fields a cached client does not know yet', async () => {
+    const { body } = await rpc('tools/list');
+    for (const t of body.result.tools as { name: string; outputSchema: unknown }[]) {
+      expect(JSON.stringify(t.outputSchema), t.name).not.toContain('"additionalProperties":false');
+    }
+  });
+
   it.each(TOOLS)('%s answers with framed text equal to its structuredContent', async (name) => {
     const { body, raw } = await rpc('tools/call', { name, arguments: ARGS[name] });
     const result = body.result;
