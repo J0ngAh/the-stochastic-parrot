@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { assignSlots, crowdSlots, cut, drinking, noticeCards, plaqueRows, quizSlate, wrap } from './boards.js';
+import { assignSlots, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, wrap } from './boards.js';
 import { plan } from './roster.js';
 
 const POLL_MS = 15_000;
@@ -138,21 +138,102 @@ function disposeSprite(s) {
   s.material.dispose();
 }
 
+const LABEL_FONT = `28px ${FONT}`;
+const LABEL_MAX = 388; // text width cap, so a label fits its atlas slot
+function labelWidth(text) {
+  probe.font = LABEL_FONT;
+  return Math.min(Math.ceil(probe.measureText(text).width), LABEL_MAX) + 16;
+}
+function drawLabel(g, text, colour, w) {
+  g.fillStyle = 'rgba(16,10,6,0.78)';
+  g.beginPath();
+  g.roundRect(0, 0, w, 38, 8);
+  g.fill();
+  g.font = LABEL_FONT;
+  g.fillStyle = colour;
+  g.textBaseline = 'middle';
+  g.fillText(text, 8, 20, LABEL_MAX);
+}
 function labelSprite(text, colour) {
-  const font = `28px ${FONT}`;
-  probe.font = font;
-  const max = 400;
-  const w = Math.min(Math.ceil(probe.measureText(text).width), max) + 16;
-  return textSprite((g) => {
-    g.fillStyle = 'rgba(16,10,6,0.78)';
-    g.beginPath();
-    g.roundRect(0, 0, w, 38, 8);
-    g.fill();
-    g.font = font;
-    g.fillStyle = colour;
-    g.textBaseline = 'middle';
-    g.fillText(text, 8, 20, max);
-  }, w, 38);
+  const w = labelWidth(text);
+  return textSprite((g) => drawLabel(g, text, colour, w), w, 38);
+}
+
+// ---- Figure names: every label drawn into one atlas texture and shown as quads of one mesh, one draw call for
+// all of them. A label past the atlas's 255 slots falls back to its own sprite.
+const ATLAS = 2048;
+const SLOT_W = 408; // 5 slots across
+const SLOT_H = 40; // 51 rows: 38 px labels with a 1 px gap above and below
+const SLOT_COLS = Math.floor(ATLAS / SLOT_W);
+const SLOTS = SLOT_COLS * Math.floor(ATLAS / SLOT_H);
+// shortcut: any name change re-uploads the whole atlas (16 MB); upload just the slot if arrivals ever stutter.
+let tags = null;
+function makeTags() {
+  const c = document.createElement('canvas');
+  c.width = c.height = ATLAS;
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false; // mip levels would bleed neighbouring slots into each other
+  tex.minFilter = THREE.LinearFilter;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SLOTS * 12), 3).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(SLOTS * 8), 2).setUsage(THREE.DynamicDrawUsage));
+  geo.setIndex(Array.from({ length: SLOTS }, (_, i) => [0, 2, 1, 2, 3, 1].map((k) => i * 4 + k)).flat());
+  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false }));
+  mesh.renderOrder = 10.5; // over room labels, under bubbles: as one mesh it can't be depth-sorted per name
+  mesh.frustumCulled = false;
+  return { g: c.getContext('2d'), tex, geo, mesh, pool: slotPool(SLOTS), quads: 0, dirty: false };
+}
+
+// A figure's name tag: a slot in the atlas, or its own sprite when the atlas is full.
+function makeTag(text, colour) {
+  const w = labelWidth(text);
+  const slot = tags.pool.take();
+  if (slot === null) {
+    const sprite = labelSprite(text, colour);
+    scene.add(sprite);
+    return { sprite };
+  }
+  const x = (slot % SLOT_COLS) * SLOT_W;
+  const y = Math.floor(slot / SLOT_COLS) * SLOT_H;
+  tags.g.clearRect(x, y, SLOT_W, SLOT_H);
+  tags.g.save();
+  tags.g.translate(x, y + 1);
+  tags.g.beginPath();
+  tags.g.rect(0, -1, SLOT_W, SLOT_H); // a name's glyphs (stacked combining marks) never reach a neighbour's slot
+  tags.g.clip();
+  drawLabel(tags.g, text, colour, w);
+  tags.g.restore();
+  tags.dirty = true;
+  return { slot, w, u0: x / ATLAS, u1: (x + w) / ATLAS, v0: 1 - (y + 39) / ATLAS, v1: 1 - (y + 1) / ATLAS };
+}
+function freeTag(t) {
+  if (t?.sprite) disposeSprite(t.sprite);
+  else if (t) tags.pool.give(t.slot);
+}
+const right = new THREE.Vector3();
+const up = new THREE.Vector3();
+const corner = new THREE.Vector3();
+const TAG_BELOW = new THREE.Vector3(0, -0.15, 0.45); // a name sits just below and in front of its figure
+const tagAt = new THREE.Vector3();
+// Shows a tag this frame at `pos`, anchored at `center` like Sprite.center, facing the camera.
+function placeTag(t, pos, cx, cy) {
+  if (t.sprite) {
+    t.sprite.visible = true;
+    t.sprite.center.set(cx, cy);
+    t.sprite.position.copy(pos);
+    return;
+  }
+  const w = t.w / PX;
+  const h = 38 / PX;
+  const p = tags.geo.attributes.position;
+  const uv = tags.geo.attributes.uv;
+  const i = tags.quads++ * 4;
+  [[0, 1], [1, 1], [0, 0], [1, 0]].forEach(([u, v], k) => {
+    corner.copy(pos).addScaledVector(right, (u - cx) * w).addScaledVector(up, (v - cy) * h);
+    p.setXYZ(i + k, corner.x, corner.y, corner.z);
+    uv.setXY(i + k, u ? t.u1 : t.u0, v ? t.v1 : t.v0);
+  });
 }
 
 function bubbleSprite(text, house) {
@@ -179,6 +260,7 @@ function bubbleSprite(text, house) {
     fitted.forEach((l, i) => g.fillText(l, 16, 12 + i * 38));
   }, w, h);
   s.center.set(0.5, 0);
+  s.renderOrder = 11; // over the name tags
   return s;
 }
 
@@ -342,7 +424,7 @@ const loading = new Set(); // patron ids whose model is still loading
 async function person(p) {
   const regular = p.kind === 'regular' ? REGULARS[p.id] : null;
   const root = new THREE.Group();
-  const entry = { root, mixer: null, actions: {}, current: null, label: null, labelText: null, bubble: null, bubbleText: null };
+  const entry = { root, mixer: null, actions: {}, current: null, tag: null, labelText: null, bubble: null, bubbleText: null };
   if (p.id === 'polly') {
     root.add(parrot());
   } else {
@@ -366,7 +448,8 @@ async function person(p) {
 }
 
 function removeFigure(e) {
-  for (const sprite of [e.label, e.bubble]) if (sprite) disposeSprite(sprite);
+  freeTag(e.tag);
+  if (e.bubble) disposeSprite(e.bubble);
   scene.remove(e.root);
   // Rigged figures own cloned materials and skeletons; Polly's materials are shared, so only those go.
   if (e.mixer) e.root.traverse((o) => { if (o.isMesh) { o.material.dispose(); o.skeleton?.dispose(); } });
@@ -722,6 +805,9 @@ function onSnapshot(s) {
 }
 
 function update(now, dt) {
+  tags.quads = 0;
+  right.setFromMatrixColumn(camera.matrixWorld, 0);
+  up.setFromMatrixColumn(camera.matrixWorld, 1);
   if (!snap) return;
   const handles = snap.untrusted_patron_data?.handles ?? {};
   const age = (iso) => (Date.parse(snap.generated_at) - Date.parse(iso)) / 1000 + (now - snapClock) / 1000;
@@ -750,7 +836,7 @@ function update(now, dt) {
     const room = findRoom(p.room);
     const where = e && room && position(p, room, now);
     // A room or spot this page doesn't know: not drawn at the scene's origin.
-    if (e) for (const o of [e.root, e.label, e.bubble]) if (o) o.visible = Boolean(where);
+    if (e) for (const o of [e.root, e.tag?.sprite, e.bubble]) if (o) o.visible = Boolean(where);
     if (!where) continue;
     const f = { p, e, room, where, n: 0 };
     placed.push(f);
@@ -810,18 +896,16 @@ function update(now, dt) {
     }
     const top = p.id === 'polly' ? 0.6 : 1.25;
     const name = displayName(p, handles);
-    if (e.labelText !== name || !e.label) {
-      if (e.label) disposeSprite(e.label);
-      e.label = labelSprite(name, p.kind === 'regular' ? '#f4b860' : '#bff3ec');
+    if (e.labelText !== name || !e.tag) {
+      freeTag(e.tag);
+      e.tag = makeTag(name, p.kind === 'regular' ? '#f4b860' : '#bff3ec');
       e.labelText = name;
-      scene.add(e.label);
     }
     if (column) {
-      e.label.center.set(column.side > 0 ? 0 : 1, 0.5);
-      e.label.position.set(column.x, 1.4 - n * 0.6, column.z); // 0.6 of height is about one label on screen at this camera pitch
+      // 0.6 of height is about one label on screen at this camera pitch
+      placeTag(e.tag, tagAt.set(column.x, 1.4 - n * 0.6, column.z), column.side > 0 ? 0 : 1, 0.5);
     } else {
-      e.label.center.set(0.5, 0.5);
-      e.label.position.copy(e.root.position).setY(e.root.position.y - 0.15).add(new THREE.Vector3(0, 0, 0.45));
+      placeTag(e.tag, tagAt.copy(e.root.position).add(TAG_BELOW), 0.5, 0.5);
     }
     const text = talking.get(p.id) ?? (bark?.id === p.id ? bark.text : null);
     const shown = text == null ? null : cut(text, 120);
@@ -834,6 +918,13 @@ function update(now, dt) {
     if (e.bubble) e.bubble.position.copy(e.root.position).setY(e.root.position.y + top);
   }
   shadows.count = shadowCount;
+  tags.geo.setDrawRange(0, tags.quads * 6);
+  tags.geo.attributes.position.needsUpdate = true;
+  tags.geo.attributes.uv.needsUpdate = true;
+  if (tags.dirty) {
+    tags.tex.needsUpdate = true;
+    tags.dirty = false;
+  }
   shadows.instanceMatrix.needsUpdate = true;
   drinks.count = drinkCount;
   drinks.instanceMatrix.needsUpdate = true;
@@ -937,7 +1028,7 @@ function demoSnapshot() {
         'demo-a': '<b>robo</b>',
         'demo-b': 'a-handle-much-too-long-to-print-in-full',
         'demo-e': 'claude',
-        'demo-f': 'mira',
+        'demo-f': `m${'\u0301\u0302\u0303'.repeat(5)}ira`, // stacked combining marks stay inside their tag
         ...Object.fromEntries(door.map((h, k) => [`demo-door-${k}`, h])),
         'demo-gone': '<script>alert(1)</script>',
       },
@@ -981,6 +1072,8 @@ async function start() {
   new window.ResizeObserver(fit).observe(stage); // also when the list below opens or closes
   buildRooms();
   shadows = blobShadows();
+  tags = makeTags();
+  scene.add(tags.mesh);
   drinks = pints();
   buildBoards();
   await buildFurniture().catch((err) => console.warn('gallery: furniture failed', err));

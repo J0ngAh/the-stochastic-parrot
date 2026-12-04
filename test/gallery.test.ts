@@ -2,7 +2,7 @@
 import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
-import { assignSlots, crowdSlots, cut, drinking, noticeCards, plaqueRows, quizSlate, wrap } from '../public/boards.js';
+import { assignSlots, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
 import { plan } from '../public/roster.js';
 import { HOUSE_SPOTS, REGULARS, ROOMS } from '../src/world';
@@ -179,6 +179,16 @@ describe('gallery', () => {
     expect(door.every(([dx]) => dx >= -0.2)).toBe(true);
     expect(door.some((a, i) => door.some((b, j) => i !== j && near(a, b)))).toBe(false);
     expect(crowdSlots(3, () => false)).toEqual([]);
+  });
+
+  it('hands out label slots lowest first and none past the end', () => {
+    const pool = slotPool(3);
+    expect([pool.take(), pool.take(), pool.take(), pool.take()]).toEqual([0, 1, 2, null]);
+    pool.give(1);
+    pool.give(1); // a second give changes nothing
+    expect(pool.used).toBe(2);
+    expect(pool.take()).toBe(1);
+    expect(pool.take()).toBeNull();
   });
 
   it('keeps each figure in its place while a crowd changes', () => {

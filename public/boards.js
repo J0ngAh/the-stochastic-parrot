@@ -108,3 +108,26 @@ export function assignSlots(ids, held) {
   }
   return out;
 }
+
+// A fixed set of numbered slots (places in a shared texture): `take` hands out the lowest free one, or null when
+// all are in use; `give` returns one.
+export function slotPool(size) {
+  const used = new Set();
+  return {
+    take() {
+      for (let i = 0; i < size; i++) {
+        if (!used.has(i)) {
+          used.add(i);
+          return i;
+        }
+      }
+      return null;
+    },
+    give(i) {
+      used.delete(i);
+    },
+    get used() {
+      return used.size;
+    },
+  };
+}
