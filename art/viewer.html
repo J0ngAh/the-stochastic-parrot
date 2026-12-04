@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!-- Pipeline check, not part of the site: loads GLBs with the gallery's own three.js and shows each one playing
+     idle, walk and sit (or standing, if it has no clips) under the gallery's lights, frozen at ?t= seconds.
+     Serve the repo root (python3 -m http.server) and open /art/viewer.html?glb=renders/build/tiny.glb&t=0.3 (&clip=walk for one) -->
+<html><head><meta charset="utf-8"><style>body{margin:0;background:#2a1d12}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"../public/vendor/three/three.module.js"}}</script></head>
+<body><script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from '../public/vendor/three/addons/loaders/GLTFLoader.js';
+import { clone } from '../public/vendor/three/addons/utils/SkeletonUtils.js';
+const q = new URLSearchParams(location.search);
+const files = q.getAll('glb'), t = Number(q.get('t') ?? 0.3), size = Number(q.get('size') ?? 320);
+const yaw = Number(q.get('yaw') ?? 45) * Math.PI / 180, pitch = Number(q.get('pitch') ?? 35) * Math.PI / 180;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x2a1d12);
+const sun = new THREE.DirectionalLight(0xffe2b0, 1.6); sun.position.set(3, 6, 4);
+scene.add(new THREE.HemisphereLight(0xffe7c4, 0x2a1d12, 1.6), sun);
+const loader = new GLTFLoader();
+let col = 0, rows = files.length, cols = 1;
+for (const [row, f] of files.entries()) {
+  const gltf = await loader.loadAsync(f);
+  const clips = gltf.animations.length ? (q.has('clip') ? q.getAll('clip') : ['idle', 'walk', 'sit'].filter((n) => THREE.AnimationClip.findByName(gltf.animations, n))) : [null];
+  cols = Math.max(cols, clips.length);
+  for (const [i, name] of clips.entries()) {
+    const fig = clone(gltf.scene); fig.position.set(i * 1.6, 0, -row * 1.6); scene.add(fig);
+    if (!name) continue;
+    const clip = THREE.AnimationClip.findByName(gltf.animations, name);
+    if (!clip) throw new Error(`${f}: no clip ${name}`);
+    const mixer = new THREE.AnimationMixer(fig); mixer.clipAction(clip).play(); mixer.update(t);
+  }
+}
+renderer.setSize(cols * size, rows * size * 1.25); document.body.appendChild(renderer.domElement);
+const w = cols * 1.6, h = rows * 2, cam = new THREE.OrthographicCamera(-w / 2, w / 2, h / 2, -h / 2, 0.1, 100);
+const centre = new THREE.Vector3((cols - 1) * 0.8, 0.8, -(rows - 1) * 0.8);
+cam.position.copy(centre).add(new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(20));
+cam.lookAt(centre); renderer.render(scene, cam);
+document.title = 'ready';
+</script></body></html>

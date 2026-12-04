@@ -1,0 +1,7 @@
+The armature and the idle, walk and sit clips of the humanoid models (Tiny, Old Weights, Temperature, the patron
+robot) come from KayKit : Adventurers Character Pack (1.0) by Kay Lousberg (www.kaylousberg.com), Knight.glb from
+https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0 at commit
+672074b73ba276876a19e8816ecdc5241817ab47 (clips renamed: Idle -> idle, Walking_A -> walk, Sit_Chair_Idle -> sit).
+
+License: Creative Commons Zero, CC0 (http://creativecommons.org/publicdomain/zero/1.0/).
+"This content is free to use in personal, educational and commercial projects."
