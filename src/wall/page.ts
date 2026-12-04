@@ -36,7 +36,6 @@ export function payFacts(r: PayRow, origin: string) {
     qualifying_sats: r.qualifying_sats,
     confirmed_unverified_sats: Math.max(0, r.confirmed_sats - r.qualifying_sats),
     mempool_sats: r.mempool_sats,
-    rules: RULES,
   };
 }
 
@@ -48,7 +47,7 @@ export async function wallPage(request: Request, db: D1Database, payId: string):
     ? await db.prepare(`SELECT ${PAY_COLUMNS} FROM wall_entries WHERE pay_id = ?`).bind(payId).first<PayRow>()
     : null;
   if (!row) return new Response('Not found\n', { status: 404, headers: HEADERS });
-  const facts = payFacts(row, new URL(request.url).origin);
+  const facts = { ...payFacts(row, new URL(request.url).origin), rules: RULES };
   if ((request.headers.get('Accept') ?? '').includes('application/json')) return Response.json(facts, { headers: HEADERS });
   const e = (v: string | number) => escape(String(v));
   const prompt = facts.bip21

@@ -138,7 +138,7 @@ registerAction('wall_draft', {
       // Resolved now, so a replay shows today's payment figures and drops text the landlord has since hidden.
       const row = await db.prepare(`${ENTRY} WHERE id = ?`).bind(Number(o.entry_id)).first<Row>();
       const texts: Record<string, Text> = {};
-      return { action_id: terms.action_id, result: { ...o, ...authorView(row!, origin, texts) }, untrusted_patron_data: { entries: texts } };
+      return { action_id: terms.action_id, result: { ...o, ...authorView(row!, origin, texts), rules: RULES }, untrusted_patron_data: { entries: texts } };
     });
   },
 });
