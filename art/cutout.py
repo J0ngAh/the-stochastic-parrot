@@ -2,7 +2,8 @@
 import sys
 from collections import deque
 from PIL import Image, ImageFilter
-src, dst, tol = sys.argv[1], sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 18
+args = [a for a in sys.argv[1:] if a != '--islands']
+src, dst, tol = args[0], args[1], int(args[2]) if len(args) > 2 else 18
 islands = '--islands' in sys.argv  # props only: characters have light patches that match the background
 im = Image.open(src).convert('RGB'); w, h = im.size; px = im.load()
 border = [px[x, 0] for x in range(w)] + [px[x, h - 1] for x in range(w)]
