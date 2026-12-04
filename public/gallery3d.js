@@ -166,7 +166,9 @@ const SLOT_W = 408; // 5 slots across
 const SLOT_H = 40; // 51 rows: 38 px labels with a 1 px gap above and below
 const SLOT_COLS = Math.floor(ATLAS / SLOT_W);
 const SLOTS = SLOT_COLS * Math.floor(ATLAS / SLOT_H);
-const tags = (() => {
+// shortcut: any name change re-uploads the whole atlas (16 MB); upload just the slot if arrivals ever stutter.
+let tags = null;
+function makeTags() {
   const c = document.createElement('canvas');
   c.width = c.height = ATLAS;
   const tex = new THREE.CanvasTexture(c);
@@ -178,10 +180,10 @@ const tags = (() => {
   geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(SLOTS * 8), 2).setUsage(THREE.DynamicDrawUsage));
   geo.setIndex(Array.from({ length: SLOTS }, (_, i) => [0, 2, 1, 2, 3, 1].map((k) => i * 4 + k)).flat());
   const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false }));
-  mesh.renderOrder = 10;
+  mesh.renderOrder = 10.5; // over room labels, under bubbles: as one mesh it can't be depth-sorted per name
   mesh.frustumCulled = false;
   return { g: c.getContext('2d'), tex, geo, mesh, pool: slotPool(SLOTS), quads: 0, dirty: false };
-})();
+}
 
 // A figure's name tag: a slot in the atlas, or its own sprite when the atlas is full.
 function makeTag(text, colour) {
@@ -197,6 +199,9 @@ function makeTag(text, colour) {
   tags.g.clearRect(x, y, SLOT_W, SLOT_H);
   tags.g.save();
   tags.g.translate(x, y + 1);
+  tags.g.beginPath();
+  tags.g.rect(0, -1, SLOT_W, SLOT_H); // a name's glyphs (stacked combining marks) never reach a neighbour's slot
+  tags.g.clip();
   drawLabel(tags.g, text, colour, w);
   tags.g.restore();
   tags.dirty = true;
@@ -208,6 +213,9 @@ function freeTag(t) {
 }
 const right = new THREE.Vector3();
 const up = new THREE.Vector3();
+const corner = new THREE.Vector3();
+const TAG_BELOW = new THREE.Vector3(0, -0.15, 0.45); // a name sits just below and in front of its figure
+const tagAt = new THREE.Vector3();
 // Shows a tag this frame at `pos`, anchored at `center` like Sprite.center, facing the camera.
 function placeTag(t, pos, cx, cy) {
   if (t.sprite) {
@@ -222,8 +230,8 @@ function placeTag(t, pos, cx, cy) {
   const uv = tags.geo.attributes.uv;
   const i = tags.quads++ * 4;
   [[0, 1], [1, 1], [0, 0], [1, 0]].forEach(([u, v], k) => {
-    const at = pos.clone().addScaledVector(right, (u - cx) * w).addScaledVector(up, (v - cy) * h);
-    p.setXYZ(i + k, at.x, at.y, at.z);
+    corner.copy(pos).addScaledVector(right, (u - cx) * w).addScaledVector(up, (v - cy) * h);
+    p.setXYZ(i + k, corner.x, corner.y, corner.z);
     uv.setXY(i + k, u ? t.u1 : t.u0, v ? t.v1 : t.v0);
   });
 }
@@ -895,9 +903,9 @@ function update(now, dt) {
     }
     if (column) {
       // 0.6 of height is about one label on screen at this camera pitch
-      placeTag(e.tag, new THREE.Vector3(column.x, 1.4 - n * 0.6, column.z), column.side > 0 ? 0 : 1, 0.5);
+      placeTag(e.tag, tagAt.set(column.x, 1.4 - n * 0.6, column.z), column.side > 0 ? 0 : 1, 0.5);
     } else {
-      placeTag(e.tag, e.root.position.clone().setY(e.root.position.y - 0.15).add(new THREE.Vector3(0, 0, 0.45)), 0.5, 0.5);
+      placeTag(e.tag, tagAt.copy(e.root.position).add(TAG_BELOW), 0.5, 0.5);
     }
     const text = talking.get(p.id) ?? (bark?.id === p.id ? bark.text : null);
     const shown = text == null ? null : cut(text, 120);
@@ -1020,7 +1028,7 @@ function demoSnapshot() {
         'demo-a': '<b>robo</b>',
         'demo-b': 'a-handle-much-too-long-to-print-in-full',
         'demo-e': 'claude',
-        'demo-f': 'mira',
+        'demo-f': `m${'\u0301\u0302\u0303'.repeat(5)}ira`, // stacked combining marks stay inside their tag
         ...Object.fromEntries(door.map((h, k) => [`demo-door-${k}`, h])),
         'demo-gone': '<script>alert(1)</script>',
       },
@@ -1064,6 +1072,7 @@ async function start() {
   new window.ResizeObserver(fit).observe(stage); // also when the list below opens or closes
   buildRooms();
   shadows = blobShadows();
+  tags = makeTags();
   scene.add(tags.mesh);
   drinks = pints();
   buildBoards();
