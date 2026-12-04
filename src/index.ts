@@ -88,7 +88,7 @@ export default {
     if (url.protocol !== 'https:' && !local) return Response.json({ error: 'Use HTTPS.' }, { status: 400 });
     const post = request.method === 'POST';
     // The payment page: a public locator for one entry's address, limited per IP like the gallery's reads.
-    if (url.pathname.startsWith('/wall/pay/') && request.method === 'GET') {
+    if (url.pathname.startsWith('/wall/pay/') && (request.method === 'GET' || request.method === 'HEAD')) {
       if (!(await env.RL_READS.limit({ key: `wall:${ip}` })).success) return slowDown();
       return wallPage(request, env.DB, url.pathname.slice('/wall/pay/'.length));
     }

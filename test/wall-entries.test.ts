@@ -297,7 +297,8 @@ describe('act wall_rewrite', () => {
     const a = await patron();
     const b = await patron();
     const hidden = await publish({ author: a.id, moderation: 'hidden' });
-    await db.prepare('UPDATE wall_entries SET mod_version = 3 WHERE id = ?').bind(hidden.id).run();
+    await db.prepare("UPDATE wall_entries SET mod_version = 3, mod_reason = 'abuse' WHERE id = ?").bind(hidden.id).run();
+    const unpaid = await seedEntry({ author: a.id, moderation: 'hidden' });
     const shown = await seedEntry({ author: a.id });
     const rewrite = (p: typeof a, r: string, entry_id: number, expected_version: number) =>
       p.act('wall_rewrite', r, { entry_id, expected_version, name: 'Better', message: 'Kinder words' });
@@ -308,12 +309,13 @@ describe('act wall_rewrite', () => {
     expect(code(stale)).toBe('stale_version');
     expect(stale.structuredContent.error.message).toContain('version 3');
     expect(code(await rewrite(a, 'x4', 424242, 0))).toBe('not_yours');
+    expect(code(await rewrite(a, 'x7', unpaid.id, 0))).toBe('not_paid');
 
     const done = await rewrite(a, 'x5', hidden.id, 3);
     expect(done.structuredContent.result).toEqual({ entry_id: String(hidden.id), moderation: 'review', mod_version: 4 });
     expect(JSON.stringify(done)).not.toMatch(/Better|Kinder/);
-    const row = await db.prepare('SELECT name, message, moderation, mod_version, payment FROM wall_entries WHERE id = ?').bind(hidden.id).first();
-    expect(row).toEqual({ name: 'Better', message: 'Kinder words', moderation: 'review', mod_version: 4, payment: 'paid' });
+    const row = await db.prepare('SELECT name, message, moderation, mod_version, mod_reason, payment FROM wall_entries WHERE id = ?').bind(hidden.id).first();
+    expect(row).toEqual({ name: 'Better', message: 'Kinder words', moderation: 'review', mod_version: 4, mod_reason: null, payment: 'paid' });
     expect(code(await rewrite(a, 'x6', hidden.id, 4))).toBe('not_hidden');
   });
 });
@@ -345,6 +347,7 @@ describe('GET /wall/pay/<pay_id>', () => {
       qualifying_sats: 4000,
       confirmed_unverified_sats: 2000,
       mempool_sats: 1000,
+      note: 'Send at least 3000 sats more to this address.',
       rules: RULES,
     });
 
@@ -357,11 +360,30 @@ describe('GET /wall/pay/<pay_id>', () => {
     for (const r of [json.raw, html.raw]) expect(r).not.toContain('Secret');
   });
 
-  it('drops the payment prompt once covered', async () => {
+  it('drops the payment prompt once covered, and never calls unconfirmed coins covered', async () => {
     const e = await seedEntry({ payment: 'seen' });
     await db.prepare('UPDATE wall_entries SET confirmed_sats = 7000, mempool_sats = 3000 WHERE id = ?').bind(e.id).run();
-    expect((await page(e.pay_id, true)).body).toMatchObject({ remainder_sats: 0, bip21: null });
-    expect((await page(e.pay_id)).raw).not.toContain('bitcoin:');
+    const body = (await page(e.pay_id, true)).body as { note: string };
+    expect(body).toMatchObject({ remainder_sats: 0, bip21: null });
+    expect(body.note).toContain('not yet confirmed');
+    const html = (await page(e.pay_id)).raw;
+    expect(html).not.toContain('bitcoin:');
+    expect(html).not.toContain('covered');
+  });
+
+  it('asks for nothing once the checkout has closed or the payment was lost', async () => {
+    for (const payment of ['expired', 'reversed']) {
+      const e = await seedEntry({ payment });
+      await db.prepare('UPDATE wall_entries SET confirmed_sats = 6000 WHERE id = ?').bind(e.id).run();
+      const body = (await page(e.pay_id, true)).body as { note: string };
+      expect(body, payment).toMatchObject({ payment, remainder_sats: 0, bip21: null });
+      expect(body.note).toMatch(/send nothing more/i);
+      expect((await page(e.pay_id)).raw).not.toContain('bitcoin:');
+    }
+    // An open checkout past its deadline reads expired too.
+    const late = await seedEntry();
+    await db.prepare("UPDATE wall_entries SET expires_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").bind(late.id).run();
+    expect((await page(late.pay_id, true)).body).toMatchObject({ payment: 'expired', bip21: null });
   });
 
   it('answers 404 to an unknown or malformed id', async () => {

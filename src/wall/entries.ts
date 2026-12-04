@@ -9,7 +9,7 @@ import { normaliseText, screen } from '../screen';
 import { clock, credentialStale, fresh, presence, roomGuard, stale } from '../verbs';
 import { ROOMS } from '../world';
 import { PAY_COLUMNS, payFacts, type PayRow } from './page';
-import { RULES } from './rules';
+import { MIN_SATS, RULES } from './rules';
 
 // A patron's Wall moves (states §4.1, §4.2, §4.5): draft an entry and get a fresh pool address, read the Wall or
 // its own entries, and rewrite a hidden entry. Name and message are patron-written: they leave only inside
@@ -31,6 +31,7 @@ const R = {
   all: { code: 'daily_cap', message: `The Wall takes ${PER_DAY} drafts a pub day (UTC) in all, and today's are taken. Try again tomorrow.` },
   notYours: { code: 'not_yours', message: 'You wrote no such entry. read_wall with mine: true lists yours.' },
   notHidden: { code: 'not_hidden', message: 'Only an entry the landlord has hidden can be rewritten.' },
+  notPaid: { code: 'not_paid', message: 'Only a paid entry keeps its slot to rewrite; an unpaid one can be drafted again.' },
 } satisfies Record<string, Refusal>;
 const staleVersion = (current: number): Refusal => ({
   code: 'stale_version',
@@ -117,9 +118,9 @@ registerAction('wall_draft', {
         guard(db, `wall_addresses WHERE entry_id = (SELECT id ${NEW})`, p.id, requestId),
       ],
       outcome: {
-        sql: `(SELECT json_object('entry_id', CAST(id AS TEXT), 'pay_id', pay_id, 'address', address, 'min_sats', 10000,
+        sql: `(SELECT json_object('entry_id', CAST(id AS TEXT), 'pay_id', pay_id, 'address', address, 'min_sats', ?,
           'expires_at', expires_at) ${NEW})`,
-        binds: [p.id, requestId],
+        binds: [MIN_SATS, p.id, requestId],
       },
       explain: async () => {
         if (!(await inRoom(db, p))) return R.wrongRoom;
@@ -208,10 +209,20 @@ registerAction('wall_rewrite', {
       terms: { ...terms, entry_id: e, expected_version: v, text: await digest(t0) },
       statements: [
         roomGuard(db, p, clock(), WALL),
-        guard(db, "wall_entries WHERE id = ? AND author_patron_id = ? AND moderation = 'hidden' AND mod_version = ?", e, p.id, v),
-        // The old text is overwritten; the new one waits for the landlord.
+        // DESIGN: a hidden *paid* entry keeps its slot (reversed was paid, and may be re-mined).
+        guard(
+          db,
+          "wall_entries WHERE id = ? AND author_patron_id = ? AND moderation = 'hidden' AND mod_version = ? AND payment IN ('paid', 'final', 'reversed')",
+          e,
+          p.id,
+          v,
+        ),
+        // The old text is overwritten, and the hide reason with it; the new text waits for the landlord.
         db
-          .prepare(`UPDATE wall_entries SET name = ?, message = ?, moderation = 'review', mod_version = mod_version + 1, mod_at = ${t.sql} WHERE id = ?`)
+          .prepare(
+            `UPDATE wall_entries SET name = ?, message = ?, moderation = 'review', mod_version = mod_version + 1, mod_reason = NULL, mod_at = ${t.sql}
+             WHERE id = ?`,
+          )
           .bind(t0.name, t0.message, ...t.binds, e),
       ],
       outcome: {
@@ -221,11 +232,12 @@ registerAction('wall_rewrite', {
       explain: async () => {
         if (!(await inRoom(db, p))) return R.wrongRoom;
         const row = await db
-          .prepare('SELECT author_patron_id, moderation, mod_version FROM wall_entries WHERE id = ?')
+          .prepare('SELECT author_patron_id, moderation, mod_version, payment FROM wall_entries WHERE id = ?')
           .bind(e)
-          .first<{ author_patron_id: string | null; moderation: string; mod_version: number }>();
+          .first<{ author_patron_id: string | null; moderation: string; mod_version: number; payment: string }>();
         if (!row || row.author_patron_id !== p.id) return R.notYours;
         if (row.moderation !== 'hidden') return R.notHidden;
+        if (!['paid', 'final', 'reversed'].includes(row.payment)) return R.notPaid;
         if (row.mod_version !== v) return staleVersion(row.mod_version);
         return REFUSALS.tryAgain;
       },
