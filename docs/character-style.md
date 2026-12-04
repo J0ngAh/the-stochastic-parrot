@@ -189,12 +189,11 @@ Room mood target: [Irish Pub – PBR Diorama](https://sketchfab.com/3d-models/ir
 
 - One base: a **chunky little pub robot** on the same KayKit rig: capsule body, round head with one visor
   strip, mitten hands, stubby legs.
-- Split the materials: a **pale neutral grey body** that the visitor's colour multiplies into, and a
-  **separate dark untinted visor and joints**, so every tint still reads as a robot.
+- A **pale neutral grey shell** that the visitor's colour replaces (one texel of the palette texture), and a
+  **dark untinted visor and joints**, so every tint still reads as a robot.
 - Clamp tints on the server: no near-black or wood-brown, and none of the regulars' signal colours.
 - Colour-swap technique: [Low Poly City People (Easy Palette Switch)](https://sketchfab.com/3d-models/low-poly-city-people-easy-palette-switch-c3eaa35d2ffa44aabdfe7adeb38765a5)
   (look only).
-- Placeholder until it is built: [Kenney Mini Characters](https://kenney.nl/assets/mini-characters) (CC0).
 
 ## 5. Licences
 
@@ -205,7 +204,7 @@ The repo goes public, so only CC0 (or equally clear) assets are committed.
 | Pack | Licence | Use |
 |---|---|---|
 | [Kenney Furniture Kit](https://kenney.nl/assets/furniture-kit) | CC0 | furniture |
-| [Kenney Mini Characters](https://kenney.nl/assets/mini-characters), [Blocky Characters](https://kenney.nl/assets/blocky-characters) | CC0 | placeholder patrons |
+| [Kenney Mini Characters](https://kenney.nl/assets/mini-characters), [Blocky Characters](https://kenney.nl/assets/blocky-characters) | CC0 | placeholder patrons (slice 1, removed in slice 4) |
 | [KayKit Adventurers](https://kaylousberg.itch.io/kaykit-adventurers) + [KayKit Character Animations](https://kaylousberg.itch.io/kaykit-character-animations) | CC0 | base rig and idle/walk/sit clips |
 | [Quaternius Universal Base Characters](https://quaternius.com/packs/universalbasecharacters.html), [UAL 2](https://quaternius.com/packs/universalanimationlibrary2.html) | CC0 | alternative rig and animations |
 | [TRELLIS](https://github.com/microsoft/TRELLIS) / [TRELLIS.2](https://github.com/microsoft/TRELLIS.2) | MIT (read on the repos) | the tool, not an asset; its README says some dependencies (nvdiffrast, nvdiffrec) carry their own NVIDIA licences |

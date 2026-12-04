@@ -131,3 +131,16 @@ export function slotPool(size) {
     },
   };
 }
+
+// Temperature's thermometer bulb follows the UTC pub day as her sampling temperature does (0.2 at opening, 1.4 by
+// last orders): a saturated hue from cool blue at 00:00 UTC through violet to hot red by midnight, never passing
+// the green, yellow or amber of the other regulars. `nowMs` is the server's clock; a canvas fillStyle.
+const DAY = 86_400_000;
+export function bulb(nowMs) {
+  const t = (((num(nowMs) % DAY) + DAY) % DAY) / DAY;
+  return `hsl(${Math.round(205 + 155 * t) % 360}, 85%, 55%)`;
+}
+
+// Where a seated figure's root goes, as [dx, y, dz] from its seat: ahead along its facing by as far as the sit clip
+// moves the hips back, and raised so the clip's seat height (`butt`, above the feet) meets the seat's `top`.
+export const seated = (top, [back, butt], facing) => [Math.sin(facing) * back, top - butt, Math.cos(facing) * back];
