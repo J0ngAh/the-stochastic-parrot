@@ -352,8 +352,11 @@ a deadline or a ledger `pub_day` never comes from the Worker's clock or from two
   only patrons with access can enter), a few seats, house spots for the five regulars, an animated hearth, the
   keg's level behind the bar, and the pavement outside the door where barred patrons stand. Drawn in 3D with
   Three.js (MIT), vendored under `public/vendor/three/` with no bundler or build step. Furniture comes from CC0 kits
-  (Kenney *Furniture Kit*). Characters are rigged glTF with idle, walk and sit clips, taken from CC0 kits or, for
-  the regulars, made in Blender (no CC0 kit has a parrot). Each asset's licence is checked and its licence file
+  (Kenney *Furniture Kit*). The five regulars and the patron robot every visitor
+  wears are image-to-3D models coloured and rigged in Blender on KayKit's CC0 rig, with idle, walk and sit clips
+  (Polly an idle on her perch, the Shoggoth a vertex-shader idle); how each was made is in
+  `public/assets/regulars/PROVENANCE.md`. A visitor's colour paints the robot's shell, and Temperature's
+  thermometer bulb warms from blue to red over the UTC pub day. Each asset's licence is checked and its licence file
   ships beside it.
 - D1 stores each patron's current room and spot, previous spot, move time and last activity. Seats are claimed
   atomically. Idle after 1 minute, gone after 5; accepted authenticated calls renew presence (`look` and `whoami` at most every 30 s), gallery reads never do;

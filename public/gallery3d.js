@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { assignSlots, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, wrap } from './boards.js';
+import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, wrap } from './boards.js';
 import { plan } from './roster.js';
 
 const POLL_MS = 15_000;
@@ -14,23 +14,28 @@ const DEMO = new URLSearchParams(location.search).has('demo');
 const SPEED = DEMO ? 1.2 : 4; // tiles per second
 const FONT = 'ui-monospace, Menlo, Consolas, monospace';
 const PX = 96; // text canvas pixels per world unit (one tile)
-const CHAR_SCALE = 1.7; // Kenney mini characters are ~0.67 units tall
-const SEAT_LIFT = 0.35; // the `sit` clip sits on the ground; raise seated figures onto the stool or chair
 const MAX_SHADOWS = 256;
 const BPX = 160; // board canvas pixels per world unit
 const KEG_FILL = { full: 1, low: 0.3, empty: 0 };
 const HEX = /^#[0-9a-f]{6}$/i;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
-// Server-owned display names of the house regulars, and their placeholder figures.
+// Server-owned display names of the house regulars. Each one's figure is assets/regulars/<id>.glb.
 const REGULARS = {
   polly: { name: 'Polly' },
-  'old-weights': { name: 'Old Weights', model: 'character-male-e' },
-  shoggoth: { name: 'The Shoggoth', model: 'character-alien', tint: 0x7fd18a },
-  temperature: { name: 'Temperature', model: 'character-female-a' },
-  tiny: { name: 'Tiny', model: 'character-raider', tint: 0x9a9aa4 },
+  'old-weights': { name: 'Old Weights' },
+  shoggoth: { name: 'The Shoggoth' },
+  temperature: { name: 'Temperature' },
+  tiny: { name: 'Tiny' },
 };
-const PATRON_MODEL = 'character-robot';
+const PATRON_MODEL = 'patron-robot'; // every visitor, its shell (palette texel 0) painted in the visitor's colour
+// The figures load at scale 1, feet at y 0, facing +z (assets/regulars/PROVENANCE.md). Per humanoid: how far the sit
+// clip moves the hips back, and its seat height above the feet, measured from the clip.
+const SIT = { 'patron-robot': [0.24, 0.19], tiny: [0.38, 0.465], 'old-weights': [0.25, 0.34], temperature: [0.18, 0.19] };
+// Seat heights of the Kenney furniture as FURNITURE fits it: bar stool, chairs, the armchair.
+const SEAT_TOP = { '16,3': 0.74, '0,2': 0.6, '1,2': 0.6, '0,7': 0.47 };
+const BULB = 5; // Temperature's thermometer bulb, in her palette
+const PERCH_TOP = 1.3; // Polly's model stands on the brass stand behind the bar
 const FLOORS = { pavement: 0x5d5f66, bar: 0x6e4b2e, snug: 0x5b2f2b, cellar: 0x3b3835 };
 // Rooms' sprite cells (world/README.md) mapped to Kenney Furniture Kit models, or to primitives where the kit has
 // nothing (barrels, perch, hearth, torches, ladder, candle). `fit` is the footprint in tiles, `turn` quarter turns.
@@ -401,43 +406,65 @@ async function buildFurniture() {
 }
 
 // ---- People.
-function parrot() {
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), mat(0x9aa3ad));
-  body.scale.set(1, 1.4, 1);
-  body.position.y = 0.2;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), mat(0xc9cfd6));
-  head.position.set(0, 0.45, 0.04);
-  const beak = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.1, 8), mat(0x1a1a1a));
-  beak.rotation.x = Math.PI / 2;
-  beak.position.set(0, 0.43, 0.16);
-  const tail = box(0.12, 0.2, 0.05, 0xd8443a, 0, 0.04, -0.12);
-  tail.rotation.x = -0.5;
-  g.add(body, head, beak, tail);
-  g.userData.head = head;
-  return g;
-}
-
 const people = new Map(); // patron id -> figure, once its model has loaded
 const loading = new Set(); // patron ids whose model is still loading
+const ooze = { value: 0 }; // the Shoggoth's clock in seconds, still under reduced motion
+
+// A figure's own copy of its N×1 palette texture, so one texel (a visitor's shell, Temperature's bulb) can change
+// without touching the rest of the figure or any other figure. Returns paint(texel, '#rrggbb').
+function ownPalette(material) {
+  const src = material.map;
+  const c = document.createElement('canvas');
+  c.width = src.image.width;
+  c.height = src.image.height;
+  const g = c.getContext('2d');
+  g.drawImage(src.image, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  Object.assign(tex, { colorSpace: src.colorSpace, flipY: src.flipY, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter, generateMipmaps: false });
+  material.map = tex;
+  const shown = [];
+  return (texel, colour) => {
+    if (shown[texel] === colour) return;
+    shown[texel] = colour;
+    g.fillStyle = colour;
+    g.fillRect(texel, 0, 1, c.height);
+    tex.needsUpdate = true;
+  };
+}
+
+// The Shoggoth's idle: a slow swell and lean in the vertex shader, more towards the top, the base kept on the floor.
+function oozing(material) {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.ooze = ooze;
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nuniform float ooze;').replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      float k = clamp(position.y / 1.3, 0.0, 1.0);
+      transformed.xz *= 1.0 + 0.08 * k * sin(ooze * 0.9 - position.y * 4.0);
+      transformed.x += 0.1 * k * k * sin(ooze * 0.45);
+      transformed.z += 0.05 * k * k * sin(ooze * 0.33 + 1.0);`,
+    );
+  };
+}
 
 async function person(p) {
-  const regular = p.kind === 'regular' ? REGULARS[p.id] : null;
+  const model = p.kind === 'regular' && Object.hasOwn(REGULARS, p.id) ? p.id : PATRON_MODEL;
+  const gltf = await load(model, 'regulars');
+  const rig = cloneRig(gltf.scene);
   const root = new THREE.Group();
+  root.add(rig);
   const entry = { root, mixer: null, actions: {}, current: null, tag: null, labelText: null, bubble: null, bubbleText: null };
-  if (p.id === 'polly') {
-    root.add(parrot());
-  } else {
-    const gltf = await load(regular?.model ?? PATRON_MODEL, 'kenney-mini-characters');
-    const rig = cloneRig(gltf.scene);
-    rig.scale.setScalar(CHAR_SCALE);
-    const tint = regular?.tint ?? (regular ? null : HEX.test(p.colour ?? '') ? p.colour : hueFor(p.id));
-    rig.traverse((o) => {
-      if (!o.isMesh) return;
-      o.material = o.material.clone(); // per figure, for tint and idle dimming
-      if (tint != null) o.material.color.set(tint);
-    });
-    root.add(rig);
+  entry.top = new THREE.Box3().setFromObject(gltf.scene).max.y;
+  entry.sit = SIT[model];
+  entry.hand = rig.getObjectByName('handr'); // GLTFLoader drops the dot from hand.r
+  rig.traverse((o) => {
+    if (!o.isMesh) return;
+    o.material = o.material.clone(); // per figure, for its palette and idle dimming
+    if (p.kind === 'patron') ownPalette(o.material)(0, `#${new THREE.Color(HEX.test(p.colour ?? '') ? p.colour : hueFor(p.id)).getHexString()}`);
+    if (p.id === 'temperature') entry.bulb = ownPalette(o.material);
+    if (p.id === 'shoggoth') oozing(o.material);
+  });
+  if (gltf.animations.length) {
     entry.mixer = new THREE.AnimationMixer(rig);
     for (const name of ['idle', 'walk', 'sit']) {
       const clip = THREE.AnimationClip.findByName(gltf.animations, name);
@@ -451,14 +478,26 @@ function removeFigure(e) {
   freeTag(e.tag);
   if (e.bubble) disposeSprite(e.bubble);
   scene.remove(e.root);
-  // Rigged figures own cloned materials and skeletons; Polly's materials are shared, so only those go.
-  if (e.mixer) e.root.traverse((o) => { if (o.isMesh) { o.material.dispose(); o.skeleton?.dispose(); } });
+  // Each figure owns its cloned material, skeleton and any palette copy; the loaded model's own stay for the next.
+  e.root.traverse((o) => {
+    if (!o.isMesh) return;
+    if (o.material.map?.isCanvasTexture) o.material.map.dispose();
+    o.material.dispose();
+    o.skeleton?.dispose();
+  });
 }
 
 // A seat faces the furniture next to it: a table or the counter just south (+z) or north (-z) of it.
 function seatFacing(room, s) {
   const has = (y) => room.tiles.some((t) => t.x === s.x && t.y === y && !['0,2', '1,2', '16,3'].includes(t.sprite.join(',')));
   return has(s.y + 1) ? 0 : has(s.y - 1) ? Math.PI : 0;
+}
+
+// How high a figure sits on this spot: the seat furniture on its tile, or a chair's height for a seat with none; null
+// to stand.
+function seatTop(room, s) {
+  const t = room.tiles.find((c) => c.x === s.x && c.y === s.y && Object.hasOwn(SEAT_TOP, c.sprite.join(',')));
+  return t ? SEAT_TOP[t.sprite.join(',')] : s.kind === 'seat' ? SEAT_TOP['0,2'] : null;
 }
 
 function hueFor(id) {
@@ -514,7 +553,8 @@ function pints() {
 let drinks = null;
 let crowdHeld = new Map(); // room/spot -> patron id -> slot, from the last frame
 const slotCache = new Map(); // room/spot/count -> offsets
-const HAND = new THREE.Vector3(0.3, 0.5, 0.12); // beside a figure at hand height, in its own frame
+const HAND = new THREE.Vector3(-0.1, -0.04, 0.03); // a pint's base from the robot's right hand bone: beside the mitten, outboard
+const handAt = new THREE.Vector3();
 
 // ---- Boards: the Tab plaque on the Snug's wall, the corkboard on the Bar's (where read_corkboard is), and the
 // quiz slate on an A-frame on the Bar floor. Each is one canvas texture, redrawn only when what it shows changes.
@@ -693,7 +733,7 @@ function position(p, room, now) {
     }
   }
   if (walk) walks.delete(p.id);
-  return spot ? { pos: at(room, spot), walking: false, seat: spot.kind === 'seat' } : null;
+  return spot ? { pos: at(room, spot), walking: false, seat: seatTop(room, spot) } : null;
 }
 
 const displayName = (p, handles) =>
@@ -876,25 +916,29 @@ function update(now, dt) {
     e.root.position.copy(where.pos);
     if (offset) e.root.position.add(new THREE.Vector3(offset[0], 0, offset[1]));
     if (shadowCount < MAX_SHADOWS) shadows.setMatrixAt(shadowCount++, shadowAt.makeTranslation(e.root.position.x, 0.02, e.root.position.z));
+    const sit = where.seat != null && e.sit;
     if (where.walking) e.root.rotation.y = Math.atan2(where.dir.x, where.dir.z);
-    else if (where.seat) e.root.rotation.y = seatFacing(room, findSpot(room, p.spot));
+    else if (sit) e.root.rotation.y = seatFacing(room, findSpot(room, p.spot));
     else e.root.rotation.y = 0;
-    if (where.seat) e.root.position.y = SEAT_LIFT;
-    if (p.id === 'polly') e.root.position.y = 1.33;
-    play(e, where.walking ? 'walk' : where.seat ? 'sit' : 'idle');
+    if (sit) {
+      const [dx, y, dz] = seated(where.seat, e.sit, e.root.rotation.y);
+      e.root.position.add(new THREE.Vector3(dx, y, dz));
+    }
+    if (p.id === 'polly') e.root.position.y = PERCH_TOP;
+    play(e, where.walking ? 'walk' : sit ? 'sit' : 'idle');
     e.mixer?.update(dt);
-    if (p.kind === 'patron' && drinking(p.drink_until, serverNow) && drinkCount < MAX_SHADOWS) {
-      const hand = HAND.clone().applyAxisAngle(THREE.Object3D.DEFAULT_UP, e.root.rotation.y).add(e.root.position);
+    if (e.bulb) e.bulb(BULB, bulb(serverNow));
+    if (p.kind === 'patron' && e.hand && drinking(p.drink_until, serverNow) && drinkCount < MAX_SHADOWS) {
+      const hand = HAND.clone().applyAxisAngle(THREE.Object3D.DEFAULT_UP, e.root.rotation.y).add(e.hand.getWorldPosition(handAt));
       drinks.setMatrixAt(drinkCount++, shadowAt.makeTranslation(hand.x, hand.y, hand.z));
     }
-    if (p.id === 'polly') e.root.children[0].userData.head.rotation.y = reducedMotion.matches ? 0 : Math.sin(now / 600) * 0.6;
 
     const dim = p.state === 'idle';
     if (e.dim !== dim) {
-      e.root.traverse((o) => { if (o.isMesh && p.id !== 'polly') { o.material.transparent = dim; o.material.opacity = dim ? 0.55 : 1; o.material.needsUpdate = true; } });
+      e.root.traverse((o) => { if (o.isMesh) { o.material.transparent = dim; o.material.opacity = dim ? 0.55 : 1; o.material.needsUpdate = true; } });
       e.dim = dim;
     }
-    const top = p.id === 'polly' ? 0.6 : 1.25;
+    const top = e.top + 0.1;
     const name = displayName(p, handles);
     if (e.labelText !== name || !e.tag) {
       freeTag(e.tag);
@@ -968,6 +1012,7 @@ function frame(now) {
   last = now;
   const still = reducedMotion.matches;
   aim(still ? view.az : view.az + Math.sin(now / 9000) * 0.06); // a gentle sway in place of free orbit
+  if (!still) ooze.value = now / 1000;
   const s = now / 1000;
   for (const l of hearthLights) l.intensity = still ? 4 : 4 + Math.sin(s * 7.1) * 0.9 + Math.sin(s * 13.7 + 1) * 0.5;
   update(now, dt);

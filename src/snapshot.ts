@@ -56,7 +56,7 @@ const CORKBOARD = 5;
 const NOW = `strftime(${ISO}, 'now')`;
 
 /**
- * Visitor tints, multiplied into the robot's pale grey body. Mid-to-light only, and clear of near-black, wood
+ * Visitor tints, painted on the patron robot's pale shell. Mid-to-light only, and clear of near-black, wood
  * browns and the regulars' signal colours (Polly's red, Old Weights' green phosphor, the Shoggoth's yellow, Tiny's
  * amber, Temperature's pale-blue-to-hot range): teals, sages, violets, lilacs, mauves, a slate blue and a silver.
  */

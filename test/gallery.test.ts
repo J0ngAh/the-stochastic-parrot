@@ -2,7 +2,7 @@
 import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
-import { assignSlots, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, wrap } from '../public/boards.js';
+import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
 import { plan } from '../public/roster.js';
 import { HOUSE_SPOTS, REGULARS, ROOMS } from '../src/world';
@@ -156,6 +156,19 @@ describe('gallery', () => {
     expect(drinking('2026-12-04T12:00:00.000Z', t)).toBe(false);
     expect(drinking(null, t)).toBe(false);
     expect(drinking('later', t)).toBe(false);
+  });
+
+  it("warms Temperature's bulb from cool blue at opening to hot red by last orders, UTC", () => {
+    expect(bulb(Date.parse('2026-12-04T00:00:00Z'))).toBe('hsl(205, 85%, 55%)');
+    expect(bulb(Date.parse('2026-12-04T12:00:00Z'))).toBe('hsl(283, 85%, 55%)');
+    expect(bulb(Date.parse('2026-12-04T23:59:59Z'))).toBe('hsl(0, 85%, 55%)');
+    expect(bulb(Number.NaN)).toBe('hsl(205, 85%, 55%)');
+  });
+
+  it('puts a seated figure ahead of its seat and raised to meet it', () => {
+    const [dx, y, dz] = seated(0.74, [0.24, 0.19], Math.PI); // the robot on a bar stool, facing the counter (-z)
+    expect([dx, y, dz].map((n) => Number(n.toFixed(3)))).toEqual([0, 0.55, -0.24]);
+    expect(seated(0.6, [0.24, 0.19], 0).map((n) => Number(n.toFixed(3)))).toEqual([0, 0.41, 0.24]); // a chair, facing its table (+z)
   });
 
   it('wraps and cuts text to fit', () => {
