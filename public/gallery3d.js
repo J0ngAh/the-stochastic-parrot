@@ -667,7 +667,7 @@ function renderBoards(s) {
     const ul = add('ul', '');
     for (const c of cards) {
       const li = document.createElement('li');
-      li.textContent = `${cut(c.title, 80)}: ${c.bounty} Tab, ${c.state}`;
+      li.textContent = `${cut(c.title, 80)}: ${c.bounty} tokens, ${c.state}`;
       ul.append(li);
     }
   }
