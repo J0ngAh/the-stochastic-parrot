@@ -86,6 +86,7 @@ describe('/admin/wall/addresses', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       loaded: 120,
+      new: 120,
       first_index: 1000,
       last_index: 1119,
       first_address: addresses[0],
@@ -95,20 +96,26 @@ describe('/admin/wall/addresses', () => {
     expect(row).toEqual({ address: addresses[119], entry_id: null });
   });
 
-  it('answers a retry of the same load already_loaded, and a different one conflict, changing nothing', async () => {
-    const addresses = [addr(2000), addr(2001)];
-    expect((await post({ first_index: 2000, addresses })).status).toBe(200);
+  it('completes a repeated or overlapping load, skipping pairs already stored exactly', async () => {
+    expect((await post({ first_index: 2002, addresses: [addr(2002), addr(2003)] })).status).toBe(200);
+    // Indexes 2002-2003 are stored; a load of 2001-2004 is not a prefix retry, and still completes.
+    const overlap = await post({ first_index: 2001, addresses: [addr(2001), addr(2002), addr(2003), addr(2004)] });
+    expect(overlap.status).toBe(200);
+    expect(await overlap.json()).toMatchObject({ loaded: 4, new: 2, first_index: 2001, last_index: 2004 });
+    const again = await post({ first_index: 2001, addresses: [addr(2001), addr(2002), addr(2003), addr(2004)] });
+    expect(await again.json()).toMatchObject({ loaded: 4, new: 0 });
+  });
+
+  it('refuses a load that clashes with a stored pair, writing nothing', async () => {
+    expect((await post({ first_index: 2050, addresses: [addr(2050), addr(2051)] })).status).toBe(200);
     const before = await pool();
-    const again = await post({ first_index: 2000, addresses });
-    expect(again.status).toBe(409);
-    expect(await again.json()).toMatchObject({ error: 'already_loaded' });
-    const other = await post({ first_index: 2001, addresses: [addr(2000), addr(2001)] }); // shifted by one
-    expect(await other.json()).toMatchObject({ error: 'conflict', index: 2001 });
-    const reused = await post({ first_index: 2100, addresses: [addr(2100), addr(2000)] }); // an address loaded at 2000
-    expect(await reused.json()).toMatchObject({ error: 'conflict', index: 2101, stored: { index: 2000, address: addr(2000) } });
-    const overlap = await post({ first_index: 2000, addresses: [addr(2000), addr(2001), addr(2002)] });
-    expect(await overlap.json()).toMatchObject({ error: 'partly_loaded', first_missing_index: 2002 });
+    const shifted = await post({ first_index: 2051, addresses: [addr(2052), addr(2050)] }); // 2051 holds another address
+    expect(shifted.status).toBe(409);
+    expect(await shifted.json()).toMatchObject({ error: 'conflict', index: 2051, stored: { index: 2051, address: addr(2051) } });
+    const reused = await post({ first_index: 2100, addresses: [addr(2100), addr(2050)] }); // an address loaded at 2050
+    expect(await reused.json()).toMatchObject({ error: 'conflict', index: 2101, stored: { index: 2050, address: addr(2050) } });
     expect(await pool()).toEqual(before);
+    expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM wall_addresses WHERE wallet_index IN (2052, 2100)').first('n')).toBe(0);
   });
 
   it('refuses the whole request on a bad, mixed-case or repeated address, or a bad index', async () => {

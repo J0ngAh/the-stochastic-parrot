@@ -1,3 +1,4 @@
+import { guard, isGuardFailure } from '../auth';
 import { poolAddress } from '../wall/bech32';
 
 // The landlord's Wall desk, behind the Access check in src/admin.ts. JSON in and out:
@@ -11,8 +12,8 @@ const json = (body: unknown, status = 200) => Response.json(body, { status, head
 const MAX_LOAD = 500;
 // The last non-hardened BIP32 child index: a wallet can derive nothing past it.
 const MAX_INDEX = 2 ** 31 - 1;
-// D1 binds at most 100 parameters per statement: two per address.
-const ROWS_PER_INSERT = 50;
+// D1 binds at most 100 parameters per statement: two per address, plus the guard's count.
+const ROWS_PER_INSERT = 49;
 
 export async function wallAdmin(request: Request, db: D1Database): Promise<Response> {
   const url = new URL(request.url);
@@ -41,24 +42,28 @@ async function load(db: D1Database, body: Record<string, unknown>): Promise<Resp
     addresses.push(address);
   }
   const start = first as number;
-  const statements: D1PreparedStatement[] = [];
+  // Idempotent and atomic: a pair already stored exactly is skipped, so a retry (whole or overlapping) completes the
+  // range; then every requested pair must be stored exactly, or the whole load rolls back as a conflict.
+  const inserts: D1PreparedStatement[] = [];
+  const checks: D1PreparedStatement[] = [];
   for (let i = 0; i < addresses.length; i += ROWS_PER_INSERT) {
     const chunk = addresses.slice(i, i + ROWS_PER_INSERT);
+    const binds = chunk.flatMap((a, j) => [a, start + i + j]);
     const values = chunk.map(() => "(?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))").join(', ');
-    statements.push(
-      db
-        .prepare(`INSERT INTO wall_addresses (address, wallet_index, loaded_at) VALUES ${values}`)
-        .bind(...chunk.flatMap((a, j) => [a, start + i + j])),
-    );
+    inserts.push(db.prepare(`INSERT INTO wall_addresses (address, wallet_index, loaded_at) VALUES ${values} ON CONFLICT DO NOTHING`).bind(...binds));
+    const pairs = chunk.map(() => '(?, ?)').join(', ');
+    checks.push(guard(db, `(SELECT 1) WHERE (SELECT COUNT(*) FROM wall_addresses WHERE (address, wallet_index) IN (VALUES ${pairs})) = ?`, ...binds, chunk.length));
   }
-  const last = start + addresses.length - 1;
+  let results: D1Result[];
   try {
-    await db.batch(statements);
+    results = await db.batch([...inserts, ...checks]);
   } catch (error) {
-    if (!String(error).includes('UNIQUE')) throw error;
+    if (!isGuardFailure(error)) throw error;
     return json(await clash(db, addresses, start), 409);
   }
-  return json({ loaded: addresses.length, first_index: start, last_index: last, first_address: addresses[0], last_address: addresses.at(-1) });
+  const added = results.slice(0, inserts.length).reduce((n, r) => n + r.meta.changes, 0);
+  const last = start + addresses.length - 1;
+  return json({ loaded: addresses.length, new: added, first_index: start, last_index: last, first_address: addresses[0], last_address: addresses.at(-1) });
 }
 
 async function list(db: D1Database, state: string | null): Promise<Response> {
@@ -89,11 +94,7 @@ async function list(db: D1Database, state: string | null): Promise<Response> {
 }
 
 
-/**
- * Why a load hit a UNIQUE key: every pair already stored (a retry after a lost response), some stored and the rest
- * free (an overlapping retry: load from `first_missing_index`), or a real clash, named by its position and the
- * stored pair it hit.
- */
+/** The first requested pair that clashes with a stored one: its index holds another address, or its address another index. */
 async function clash(db: D1Database, addresses: string[], start: number) {
   const byIndex = new Map<number, string>();
   const byAddress = new Map<string, number>();
@@ -114,18 +115,17 @@ async function clash(db: D1Database, addresses: string[], start: number) {
     const index = start + j;
     const atIndex = byIndex.get(index);
     const indexOf = byAddress.get(address);
-    if ((atIndex !== undefined && atIndex !== address) || (indexOf !== undefined && indexOf !== index)) {
-      return {
-        error: 'conflict',
-        index,
-        address,
-        stored: atIndex !== undefined && atIndex !== address ? { index, address: atIndex } : { index: indexOf, address },
-        message: 'That index or address is already loaded differently.',
-      };
-    }
+    if (atIndex !== undefined && atIndex !== address) return conflict(index, address, { index, address: atIndex });
+    if (indexOf !== undefined && indexOf !== index) return conflict(index, address, { index: indexOf, address });
   }
-  const missing = addresses.findIndex((_, j) => !byIndex.has(start + j));
-  return missing === -1
-    ? { error: 'already_loaded', first_index: start, last_index: start + addresses.length - 1 }
-    : { error: 'partly_loaded', first_missing_index: start + missing, message: 'Load again from first_missing_index.' };
+  // A concurrent load changed the rows between the batch and this read: nothing was written; send it again.
+  return { error: 'conflict', message: 'The pool changed during this load. Nothing was written; send it again.' };
 }
+
+const conflict = (index: number, address: string, stored: { index: number; address: string }) => ({
+  error: 'conflict',
+  index,
+  address,
+  stored,
+  message: 'That index or address is already loaded differently. Nothing was written.',
+});
