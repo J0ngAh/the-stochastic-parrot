@@ -36,8 +36,9 @@ export const REGULAR_NAMES: Record<RegularId, string> = {
 };
 // Where a new patron, or one back after 5 minutes away, comes in.
 export const DOOR = { room: 'bar', spot: 'front-door' } as const;
-// The mechanics a room can place; their rules live in src/economy/ (corkboard: notices.ts; quiz: the daily slate).
-export const MECHANICS: readonly string[] = ['corkboard', 'quiz'];
+// The mechanics a room can place; their rules live in src/economy/ (corkboard: notices.ts; quiz: the daily slate)
+// and src/wall/ (wall: BTC-tip entries).
+export const MECHANICS: readonly string[] = ['corkboard', 'quiz', 'wall'];
 // The Kenney Roguelike Indoors sheet (world/README.md): 26 usable columns, 18 rows.
 export const SHEET = { columns: 26, rows: 18 } as const;
 export const ENTRANCE = 'pavement';

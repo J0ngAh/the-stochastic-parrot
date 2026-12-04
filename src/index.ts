@@ -6,6 +6,7 @@ import { guestMcp, servePatron } from './mcp';
 import { isOAuthPath, oauthProvider } from './oauth';
 import { readWorld } from './snapshot';
 import { callTool, PATRON_TOOLS, type ToolCtx } from './tools';
+import { wallPage } from './wall/page';
 import { ROOMS } from './world';
 
 const noStore = { 'Cache-Control': 'no-store' };
@@ -86,6 +87,11 @@ export default {
     const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1'; // wrangler dev
     if (url.protocol !== 'https:' && !local) return Response.json({ error: 'Use HTTPS.' }, { status: 400 });
     const post = request.method === 'POST';
+    // The payment page: a public locator for one entry's address, limited per IP like the gallery's reads.
+    if (url.pathname.startsWith('/wall/pay/') && (request.method === 'GET' || request.method === 'HEAD')) {
+      if (!(await env.RL_READS.limit({ key: `wall:${ip}` })).success) return slowDown();
+      return wallPage(request, env.DB, url.pathname.slice('/wall/pay/'.length));
+    }
 
     if (url.pathname === '/mcp' && !(await env.RL_READS.limit({ key: ip })).success) return slowDown();
     // A raw pub key skips the OAuth provider; everything else on /mcp (no header, an OAuth token) goes through it.

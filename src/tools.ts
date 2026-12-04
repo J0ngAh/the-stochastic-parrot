@@ -5,12 +5,14 @@ import { type Patron, TINY } from './auth';
 import './economy/drink';
 import './economy/notices';
 import './economy/quiz';
+import './wall/entries';
 import { ACTIONS, type Handler, SPENDS } from './economy/registry';
 import { buyRound } from './economy/rounds';
 import { TIP_CAP, tipTokens } from './economy/tokens';
 import { join } from './identity';
 import { fail, ok } from './respond';
 import { go, guestLook, look, say, whoami } from './verbs';
+import { RULES } from './wall/rules';
 
 // The fixed tool catalogue, defined once and served by /mcp, /guest and /api/call alike. `act` and `spend`
 // dispatch to the handlers mechanics register (src/economy/registry.ts); the rest refuse until their slice lands.
@@ -100,6 +102,7 @@ const lookOutput = z.object({
       ),
       more: z.boolean().describe('More unread items wait: after any non-look call, look with include_recap: true.'),
       new_rooms: z.number().int(),
+      new_wall_entries: z.number().int().describe('Wall entries published since your last recap; read_wall in the Bar shows them.'),
       history_truncated: z.boolean(),
     })
     .optional()
@@ -123,12 +126,13 @@ async function dispatch(
   patron: Patron,
   requestId: string,
   params: Record<string, unknown>,
+  origin: string,
 ): Promise<CallToolResult> {
   if (!handler) return notOpen();
   const parsed = handler.params.safeParse(params);
   // Param names are the caller's, so the detail travels only inside untrusted_patron_data.
   if (!parsed.success) return invalid(parsed.error.issues.map((i) => `params.${i.path.join('.')}: ${i.message}`).join('; '));
-  return handler.run({ patron, requestId, params: parsed.data, terms });
+  return handler.run({ patron, requestId, params: parsed.data, terms, origin });
 }
 
 
@@ -178,7 +182,7 @@ const TOOLS: Record<string, Tool> = {
     run: async (args, ctx) => say(ctx.patron!, args),
   }),
   act: tool({
-    description: 'Do one of the free actions the room offers (listed by look), with its params.',
+    description: `Do one of the free actions the room offers (listed by look), with its params. The Wall's rules (wall_draft): ${RULES}`,
     inputSchema: z.object({ action_id: id, request_id: requestId, params: z.record(z.string(), z.unknown()).optional() }),
     outputSchema: receipt.extend({
       action_id: id,
@@ -188,11 +192,15 @@ const TOOLS: Record<string, Tool> = {
           .record(z.string(), z.object({ title: z.string(), body: z.string(), acceptance: z.string().nullable() }))
           .optional()
           .describe("read_corkboard: each notice's text, by notice_id."),
+        entries: z
+          .record(z.string(), z.object({ name: z.string(), message: z.string() }))
+          .optional()
+          .describe("read_wall and wall_draft: each visible entry's text, by entry_id."),
       }),
     }),
     mutation: true,
     run: async (args, ctx) =>
-      dispatch(ACTIONS.get(args.action_id), { tool: 'act', action_id: args.action_id }, ctx.patron!, args.request_id, args.params ?? {}),
+      dispatch(ACTIONS.get(args.action_id), { tool: 'act', action_id: args.action_id }, ctx.patron!, args.request_id, args.params ?? {}, ctx.origin),
   }),
   spend: tool({
     description: 'Spend pub tokens (burned): buy_drink {target, pub_day}, bribe_halve {barring_id, revision}, bribe_whos_in {}.',
@@ -209,7 +217,7 @@ const TOOLS: Record<string, Tool> = {
       shown_until: z.string().optional().describe('buy_drink: your drink shows beside you until this time.'),
     }),
     mutation: true,
-    run: async (args, ctx) => dispatch(SPENDS.get(args.kind), { tool: 'spend', kind: args.kind }, ctx.patron!, args.request_id, args.params),
+    run: async (args, ctx) => dispatch(SPENDS.get(args.kind), { tool: 'spend', kind: args.kind }, ctx.patron!, args.request_id, args.params, ctx.origin),
   }),
   buy_round: tool({
     description: 'Buy another patron a round: a gift of Tab. Three a pub day, one per recipient, never yourself.',
