@@ -2,7 +2,7 @@
 import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
-import { crowdSlots, cut, drinking, noticeCards, plaqueRows, quizSlate, wrap } from '../public/boards.js';
+import { assignSlots, crowdSlots, cut, drinking, noticeCards, plaqueRows, quizSlate, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
 import { plan } from '../public/roster.js';
 import { HOUSE_SPOTS, REGULARS, ROOMS } from '../src/world';
@@ -179,5 +179,15 @@ describe('gallery', () => {
     expect(door.every(([dx]) => dx >= -0.2)).toBe(true);
     expect(door.some((a, i) => door.some((b, j) => i !== j && near(a, b)))).toBe(false);
     expect(crowdSlots(3, () => false)).toEqual([]);
+  });
+
+  it('keeps each figure in its place while a crowd changes', () => {
+    const first = assignSlots(['c', 'a', 'b'], new Map());
+    expect([...first]).toEqual([['a', 0], ['b', 1], ['c', 2]]);
+    // 'a' leaves and '0' arrives: b and c stay put, the newcomer takes the free slot.
+    const next = assignSlots(['b', 'c', '0'], first);
+    expect(Object.fromEntries(next)).toEqual({ b: 1, c: 2, '0': 0 });
+    // Two newcomers fill the lowest free slots in id order.
+    expect(Object.fromEntries(assignSlots(['c', 'z', 'y'], new Map([['c', 0]])))).toEqual({ c: 0, y: 1, z: 2 });
   });
 });

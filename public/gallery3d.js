@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { crowdSlots, cut, drinking, noticeCards, plaqueRows, quizSlate, wrap } from './boards.js';
+import { assignSlots, crowdSlots, cut, drinking, noticeCards, plaqueRows, quizSlate, wrap } from './boards.js';
 import { plan } from './roster.js';
 
 const POLL_MS = 15_000;
@@ -429,7 +429,9 @@ function pints() {
   return m;
 }
 let drinks = null;
-const HAND = new THREE.Vector3(0.3, 0.5, 0.12); // a figure's right hand, in its own frame
+let crowdHeld = new Map(); // room/spot -> patron id -> slot, from the last frame
+const slotCache = new Map(); // room/spot/count -> offsets
+const HAND = new THREE.Vector3(0.3, 0.5, 0.12); // beside a figure at hand height, in its own frame
 
 // ---- Boards on the walls: the Tab plaque and the corkboard in the Snug, the quiz slate in the Bar. Each is one
 // canvas texture, redrawn only when what it shows changes.
@@ -735,6 +737,7 @@ function update(now, dt) {
   const shadowAt = new THREE.Matrix4();
   let shadowCount = 0;
   let drinkCount = 0;
+  // The server's clock, give or take the snapshot's few seconds in the edge cache.
   const serverNow = Date.parse(snap.generated_at) + (now - snapClock);
   const placed = [];
   const crowds = new Map(); // room/spot -> figures standing or sitting there
@@ -748,23 +751,35 @@ function update(now, dt) {
     const f = { p, e, room, where, n: 0 };
     placed.push(f);
     const key = `${p.room}/${p.spot}`;
-    if (!where.walking) crowds.set(key, [...(crowds.get(key) ?? []), f]);
+    if (!where.walking) {
+      if (!crowds.has(key)) crowds.set(key, []);
+      crowds.get(key).push(f);
+    }
   }
-  // Figures sharing a spot spread round it in id order (stable across polls), staying inside their room.
-  for (const list of crowds.values()) {
+  // Figures sharing a spot spread round it, staying inside their room; each keeps its place while it stays.
+  const held = crowdHeld;
+  crowdHeld = new Map();
+  for (const [key, list] of crowds) {
     if (list.length < 2) continue;
-    list.sort((a, b) => (a.p.id < b.p.id ? -1 : a.p.id > b.p.id ? 1 : 0));
     const { room: r, where: { pos } } = list[0];
+    const slotOf = assignSlots(list.map((f) => f.p.id), held.get(key) ?? new Map());
+    crowdHeld.set(key, slotOf);
+    const count = Math.max(...slotOf.values()) + 1;
     const lo = P(r.origin.x + 0.3, r.origin.y + 0.3);
     const hi = P(r.origin.x + r.size.w - 0.3, r.origin.y + r.size.h - 0.3);
-    const slots = crowdSlots(list.length, (dx, dz) => pos.x + dx >= lo.x && pos.x + dx <= hi.x && pos.z + dz >= lo.z && pos.z + dz <= hi.z);
-    // Their names stack in one column beside the group, on the side with more room (away from a door's wall).
-    const side = slots.reduce((sum, [dx]) => sum + dx, 0) < -0.01 ? -1 : 1;
-    list.forEach((f, i) => {
-      f.n = i;
-      f.offset = slots[i] ?? [0, 0];
-      f.column = { x: pos.x + side * 0.95, z: pos.z, side };
-    });
+    const cacheKey = `${key}/${count}`;
+    if (!slotCache.has(cacheKey)) {
+      slotCache.set(cacheKey, crowdSlots(count, (dx, dz) => pos.x + dx >= lo.x && pos.x + dx <= hi.x && pos.z + dz >= lo.z && pos.z + dz <= hi.z));
+    }
+    const slots = slotCache.get(cacheKey);
+    // Their names stack in one column beside the group, on the side of the spot with more room, past its widest figure.
+    const side = hi.x - pos.x >= pos.x - lo.x ? 1 : -1;
+    const reach = Math.max(0, ...list.map((f) => side * (slots[slotOf.get(f.p.id)]?.[0] ?? 0)));
+    for (const f of list) {
+      f.n = slotOf.get(f.p.id);
+      f.offset = slots[f.n] ?? [0, 0];
+      f.column = { x: pos.x + side * (reach + 0.45), z: pos.z, side };
+    }
   }
   for (const { p, e, room, where, n, offset, column } of placed) {
     e.root.position.copy(where.pos);

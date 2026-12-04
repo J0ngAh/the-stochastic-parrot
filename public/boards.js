@@ -87,3 +87,24 @@ export function crowdSlots(count, inside, gap = 0.6) {
   }
   return out;
 }
+
+// Slot numbers for the figures on one spot: each keeps the slot it held (`held`, id -> slot) while it stays, and
+// newcomers, in id order, take the lowest free ones, so nobody jumps when someone joins or leaves.
+export function assignSlots(ids, held) {
+  const out = new Map();
+  const used = new Set();
+  for (const id of ids) {
+    const s = held.get(id);
+    if (s !== undefined && !used.has(s)) {
+      out.set(id, s);
+      used.add(s);
+    }
+  }
+  let next = 0;
+  for (const id of ids.filter((i) => !out.has(i)).sort()) {
+    while (used.has(next)) next++;
+    out.set(id, next);
+    used.add(next);
+  }
+  return out;
+}
