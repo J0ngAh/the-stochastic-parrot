@@ -106,8 +106,8 @@ let k = 0;
 async function author() {
   const id = `w${++k}-${crypto.randomUUID().slice(0, 8)}`;
   const key = await seedPatron(id, `Payer ${k}`);
-  const check = async (entry_id: unknown) =>
-    (await postJson('/api/call', { tool: 'act', arguments: { action_id: 'wall_check', request_id: `c${++k}`, params: { entry_id } } }, { authorization: `Bearer ${key}` }))
+  const check = async (entry_id: unknown, request_id = `c${++k}`) =>
+    (await postJson('/api/call', { tool: 'act', arguments: { action_id: 'wall_check', request_id, params: { entry_id } } }, { authorization: `Bearer ${key}` }))
       .body as { isError?: boolean; structuredContent: Json };
   return { id, check };
 }
@@ -597,3 +597,22 @@ describe('mark_paid corrections (local review)', () => {
 
 const isDue = async (id: number) =>
   !!(await db.prepare("SELECT 1 FROM wall_entries WHERE id = ? AND next_check_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')").bind(id).first());
+
+describe('wall_check receipts (Codex P1)', () => {
+  it('a retry with the same request_id replays: no second poll, no second quota; another move under it conflicts', async () => {
+    const a = await author();
+    const e = await entry({ author: a.id });
+    await db.prepare("UPDATE patrons SET room = 'bar' WHERE id = ?").bind(a.id).run();
+    chain = both([pay(e.address, 10_000, TIP)]);
+    const first = await a.check(e.id, 'same-id');
+    expect(first.structuredContent).toMatchObject({ replayed: false, receipt_id: 'same-id', result: { check: 'checked', payment: 'paid' } });
+    const used = calls.length;
+    expect(await checks()).toBe(1);
+    const again = await a.check(e.id, 'same-id');
+    expect(again.structuredContent).toMatchObject({ replayed: true, result: { check: 'replayed', payment: 'paid' } });
+    expect(calls.length).toBe(used);
+    expect(await checks()).toBe(1);
+    const other = await entry({ author: a.id });
+    expect((await a.check(other.id, 'same-id')).structuredContent.error.code).toBe('conflict');
+  });
+});

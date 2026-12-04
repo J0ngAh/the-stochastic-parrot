@@ -1,9 +1,10 @@
 import { env } from 'cloudflare:workers';
 import * as z from 'zod';
-import { guard, isGuardFailure, type Patron, writeGuard } from '../auth';
+import { guard, isGuardFailure, type Patron } from '../auth';
+import { answer, refused, runMove } from '../economy/receipts';
 import { registerAction } from '../economy/registry';
-import { fail, ok } from '../respond';
-import { type Clock, clock, credentialStale, presence, roomGuard, stale } from '../verbs';
+import { fail } from '../respond';
+import { type Clock, clock, roomGuard } from '../verbs';
 import { type Explorer, newRun, observe, type Output, type Run, type View } from './explorers';
 import { WALL } from './entries';
 import { MIN_SATS } from './rules';
@@ -269,7 +270,8 @@ const R = {
   final: { code: 'already_final', message: 'That entry is final (6 confirmations): there is nothing left to check.' },
   cap: { code: 'daily_cap', message: `The pub runs ${CHECKS_A_DAY} late checks a day (UTC) and they are used up. Try again tomorrow.` },
 };
-const NOTES: Record<PollResult, string> = {
+const NOTES: Record<PollResult | 'replayed', string> = {
+  replayed: 'This request_id was accepted before: no new check was run. These are the facts as stored now.',
   checked: 'Checked just now.',
   pending: 'The explorers could not confirm anything just now (slow, busy or disagreeing). Nothing changed; the poller tries again in 10 minutes.',
   busy: 'Being checked now. Read it again shortly.',
@@ -283,9 +285,11 @@ registerAction('wall_check', {
     const db = env.DB;
     const e = params.entry_id;
     const c = clock();
-    try {
-      await db.batch([
-        writeGuard(db, p),
+    // Receipt-backed like every act move: a retry with the same request_id replays the accepted check, with no
+    // second poll and no second quota; the terms name the entry, so a reused id for another move is a conflict.
+    const accepted = await runMove(db, p, requestId, {
+      terms: { ...terms, entry_id: e },
+      statements: [
         roomGuard(db, p, c, WALL),
         guard(
           db,
@@ -297,18 +301,15 @@ registerAction('wall_check', {
         db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), 'wall_check', 1) ON CONFLICT (day, kind) DO UPDATE SET n = n + 1"),
         guard(db, `daily_caps WHERE day = date('now') AND kind = 'wall_check' AND n <= ${CHECKS_A_DAY}`),
         db.prepare(`UPDATE wall_entries SET manual_check_at = ${NOW} WHERE id = ?`).bind(e),
-        ...presence(db, p, c, 'ack'),
-      ]);
-    } catch (error) {
-      if (!isGuardFailure(error)) throw error;
-      if (await credentialStale(p, db)) return stale();
-      const r = await refusal(db, p, e, c);
-      return fail(r.code, r.message);
-    }
+      ],
+      outcome: { sql: "json_object('entry_id', ?)", binds: [String(e)] },
+      explain: () => refusal(db, p, e, c),
+    });
+    if (refused(accepted)) return fail(accepted.code, accepted.message);
     // The check is spent once the batch above commits; a failing poll still answers with the stored facts.
-    let outcome: PollResult;
+    let outcome: PollResult | 'replayed';
     try {
-      outcome = await pollEntry(db, await newRun(db), e, false);
+      outcome = accepted.replayed ? 'replayed' : await pollEntry(db, await newRun(db), e, false);
     } catch (error) {
       console.error(JSON.stringify({ task: 'wall_check', entry_id: e, failed: String(error) }));
       outcome = 'busy';
@@ -321,8 +322,9 @@ registerAction('wall_check', {
       )
       .bind(e)
       .first<Record<string, unknown>>())!;
-    const result = { entry_id: String(e), check: outcome === 'checked' || outcome === 'pending' ? outcome : 'in_progress', note: NOTES[outcome], ...row };
-    return ok({ receipt_id: requestId, replayed: false, action_id: terms.action_id, result, untrusted_patron_data: {} });
+    const check = outcome === 'checked' || outcome === 'pending' || outcome === 'replayed' ? outcome : 'in_progress';
+    const result = { entry_id: String(e), check, note: NOTES[outcome], ...row };
+    return answer(requestId, accepted, () => ({ action_id: terms.action_id, result }));
   },
 });
 
