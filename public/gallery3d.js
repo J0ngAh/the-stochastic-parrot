@@ -919,8 +919,9 @@ function update(now, dt) {
     e.root.position.copy(where.pos);
     if (offset) e.root.position.add(new THREE.Vector3(offset[0], 0, offset[1]));
     const sit = where.seat != null && e.sit;
-    // A figure standing still faces +z, so its footprint is axis-aligned: keep it inside the walls' inner faces.
-    if (!where.walking && !sit) {
+    // A figure standing alone faces +z, so its footprint is axis-aligned: keep it inside the walls' inner faces.
+    // A crowd's slots already keep to the room, and clamping them one by one could stack them.
+    if (!where.walking && !sit && !offset) {
       const lo = P(room.origin.x + WALL / 2, room.origin.y + WALL / 2);
       const hi = P(room.origin.x + room.size.w - WALL / 2, room.origin.y + room.size.h - WALL / 2);
       e.root.position.x = within(e.root.position.x, lo.x, hi.x, e.half.x);
@@ -1011,6 +1012,7 @@ function fit() {
   view.x ??= mid.x;
   camera.top = mid.y + half;
   camera.bottom = mid.y - half;
+  drag = null; // a drag's start no longer matches the new scale
   pan(view.x);
 }
 function pan(x) {
