@@ -639,3 +639,52 @@ describe('the minute cron', () => {
     expect(await runs()).toBe(0);
   });
 });
+
+// Across slices: the replies meet the real drinks and barrings, not rows seeded to look like them.
+describe('with the real drinks and barring', () => {
+  const today = async () => (await db.prepare("SELECT strftime('%Y-%m-%d', 'now') AS d").first<{ d: string }>())!.d;
+  /** `k` drinks already bought for `target` today by `buyer`, then the next one bought for real. */
+  async function buyNext(buyer: { id: string; key: string }, target: 'old-weights' | 'temperature', k: number) {
+    const d = await today();
+    await db.batch([
+      ...Array.from({ length: k }, (_, i) =>
+        db
+          .prepare(
+            `INSERT INTO drinks (patron_id, request_id, target, pub_day, generation, created_at, ordinal)
+             VALUES (?, ?, ?, ?, (SELECT generation FROM keg WHERE id = 1), strftime(${ISO}, 'now'), ?)`,
+          )
+          .bind(buyer.id, `seed-${target}-${i}`, target, d, i + 1),
+      ),
+      db.prepare('UPDATE patrons SET token_balance = 5 WHERE id = ?').bind(buyer.id),
+      db.prepare('UPDATE keg SET pints = 40, emptied_at = NULL WHERE id = 1'),
+    ]);
+    const gated = await gate(db, { key: buyer.key });
+    if (!('patron' in gated)) throw new Error('not gated');
+    const res = await callTool(PATRON_TOOLS, 'spend', { kind: 'buy_drink', request_id: `buy-${target}`, params: { target, pub_day: d } }, {
+      patron: gated.patron,
+      ip: '10.7.7.7',
+      origin: 'https://pub.test',
+      waitUntil: () => {},
+    });
+    expect((res.structuredContent as Json).error).toBeUndefined();
+  }
+
+  it('Old Weights sent to sleep by a real 12th drink answers nobody, and nothing is reserved', async () => {
+    await buyNext(await visitor(), 'old-weights', 11);
+    const v = await visitor();
+    const { id } = await v.say('Old Weights, a story?');
+    expect(await slot(id)).toBeNull();
+    await runReplies();
+    expect([await slot(id), calls.length]).toEqual([null, 0]);
+  });
+
+  it('a patron kissed by a real 10th drink talks on the kerb, and no regular answers it there', async () => {
+    const buyer = await visitor();
+    await buyNext(buyer, 'temperature', 9);
+    expect(await db.prepare('SELECT room, spot FROM patrons WHERE id = ?').bind(buyer.id).first()).toEqual({ room: 'pavement', spot: 'kerb' });
+    const { id } = await buyer.say('Polly, let me back in!');
+    expect(await db.prepare('SELECT room FROM messages WHERE id = ?').bind(id).first()).toEqual({ room: 'pavement' });
+    await runReplies();
+    expect([await slot(id), calls.length]).toEqual([null, 0]);
+  });
+});
