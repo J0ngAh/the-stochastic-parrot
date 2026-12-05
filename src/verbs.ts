@@ -2,6 +2,7 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 import { env } from 'cloudflare:workers';
 import { guard, isGuardFailure, type Patron, TINY, writeGuard } from './auth';
 import { fail, type Framed, ok } from './respond';
+import { ACTIVE_BARRING, activeBarring, barred, D1_NOW, notBarred, toBarring } from './economy/barring';
 import { normaliseText, screen } from './screen';
 import { RULES } from './wall/rules';
 import { DOOR, HOUSE_SPOTS, KERB, REGULAR_NAMES, type Room, room as roomById, ROOMS } from './world';
@@ -433,6 +434,8 @@ export async function go(p: Patron, destination: string): Promise<CallToolResult
   const seat = !stay && s?.kind === 'seat';
   const results = await run([
     writeGuard(db, p),
+    // On D1's clock: a Worker clock running ahead at expiry must not walk a still-barred patron indoors.
+    notBarred(db, p.id, D1_NOW),
     ...(stay
       ? presence(db, p, c, 'ack')
       : [
@@ -463,6 +466,11 @@ export async function go(p: Patron, destination: string): Promise<CallToolResult
   ]);
   if ('error' in results) {
     if (await credentialStale(p)) return stale();
+    const barring = await activeBarring(db, p.id);
+    if (barring) {
+      const r = barred(barring);
+      return fail(r.code, r.message);
+    }
     if (String(results.error).includes('seat_claims')) return fail('seat_taken', TINY.seatTaken);
     if (into?.access === 'cellar' && !(await db.prepare('SELECT 1 FROM cellar_access WHERE patron_id = ?').bind(p.id).first())) {
       return fail('locked', TINY.cellar);
@@ -594,15 +602,17 @@ export async function whoami(p: Patron): Promise<CallToolResult> {
   const results = await run([
     ...(write ? [writeGuard(env.DB, p), ...presence(env.DB, p, c, 'ack')] : []),
     ...WHOAMI.map((sql) => env.DB.prepare(sql).bind(p.id)),
+    env.DB.prepare(ACTIVE_BARRING).bind(p.id, null),
   ]);
   if ('error' in results) return stale();
-  const [balance, gift, work, deadlines] = results.slice(-4).map((r) => r.results as Record<string, number | string>[]);
+  const [balance, gift, work, deadlines] = results.slice(-5, -1).map((r) => r.results as Record<string, number | string>[]);
+  const barring = toBarring(results.at(-1)!.results[0] as Parameters<typeof toBarring>[0]);
   return ok({
     patron_id: p.id,
     token_balance: balance[0].token_balance,
     tab: { gift: gift[0].n, work: work[0].n },
     titles: { count: 0, of: 7 },
-    barring: null,
+    barring,
     deadlines: deadlines.map((d) => ({ kind: d.kind, id: String(d.id), due: d.due })),
     untrusted_patron_data: { handle: p.handle },
   });

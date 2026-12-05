@@ -6,12 +6,13 @@ import './economy/drink';
 import './economy/notices';
 import './economy/quiz';
 import './wall/entries';
+import { activeBarring, barred, onPavementList } from './economy/barring';
 import { ACTIONS, type Handler, SPENDS } from './economy/registry';
 import { buyRound } from './economy/rounds';
 import { TIP_CAP, tipTokens } from './economy/tokens';
 import { join } from './identity';
 import { fail, ok } from './respond';
-import { go, guestLook, look, say, whoami } from './verbs';
+import { clock, go, guestLook, look, say, whoami } from './verbs';
 import './wall/poll';
 import { RULES } from './wall/rules';
 
@@ -133,6 +134,15 @@ async function dispatch(
   const parsed = handler.params.safeParse(params);
   // Param names are the caller's, so the detail travels only inside untrusted_patron_data.
   if (!parsed.success) return invalid(parsed.error.issues.map((i) => `params.${i.path.join('.')}: ${i.message}`).join('; '));
+  // A plain read has no receipt batch to guard. Its own room guard already refuses a patron on the pavement; this
+  // gives the right code, without touching the handlers.
+  if (handler.read && !onPavementList(terms)) {
+    const barring = await activeBarring(env.DB, patron.id, clock().now);
+    if (barring) {
+      const r = barred(barring);
+      return fail(r.code, r.message);
+    }
+  }
   return handler.run({ patron, requestId, params: parsed.data, terms, origin });
 }
 
@@ -242,7 +252,10 @@ const TOOLS: Record<string, Tool> = {
       token_balance: z.number().int(),
       tab: z.looseObject({ gift: z.number().int(), work: z.number().int() }),
       titles: z.looseObject({ count: z.number().int(), of: z.number().int() }),
-      barring: z.null(),
+      barring: z
+        .looseObject({ barring_id: id, revision: z.number().int(), barred_until: z.string(), halved: z.boolean() })
+        .nullable()
+        .describe('Barred from the pub until barred_until (null when not). bribe_halve takes the barring_id and revision.'),
       deadlines: z.array(z.looseObject({ kind: z.string(), id, due: z.string() })),
       untrusted_patron_data: untrusted({ handle: z.string() }),
     }),

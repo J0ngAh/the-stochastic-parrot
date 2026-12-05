@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import { guard, type Patron, writeGuard } from '../auth';
 import { fail, ok } from '../respond';
 import { clock, presence } from '../verbs';
+import { notBarred } from './barring';
 import { afterFailure, refused, REFUSALS, type Refusal, replay, type Result } from './receipts';
 import { RECIPIENT, resolve } from './tokens';
 
@@ -59,6 +60,7 @@ export async function buyRound(p: Patron, args: { recipient: string; pub_day: st
         writeGuard(db, p),
         // The keyed insert: a concurrent twin trips the unique key here, before any business guard, and replays.
         db.prepare('INSERT INTO rounds (giver_id, pub_day, recipient_id) VALUES (?1, ?2, ?3)').bind(...key),
+        notBarred(db, p.id, { sql: '(SELECT created_at FROM rounds WHERE giver_id = ? AND pub_day = ? AND recipient_id = ?)', binds: key }),
         guard(db, `rounds WHERE ${KEY} AND pub_day = substr(created_at, 1, 10)`, ...key),
         guard(db, "patrons WHERE id = ?1 AND status = 'active' AND id <> ?2", rid, p.id),
         // After the insert, so it counts this gift.
@@ -74,7 +76,7 @@ export async function buyRound(p: Patron, args: { recipient: string; pub_day: st
       ]);
       result = { outcome: results.at(-1)!.results[0] as Gift, replayed: false };
     } catch (error) {
-      result = await afterFailure(db, p, error, { key: 'rounds.giver_id, rounds.pub_day, rounds.recipient_id', reread, explain });
+      result = await afterFailure(db, p, error, { key: 'rounds.giver_id, rounds.pub_day, rounds.recipient_id', reread, explain, gated: true });
     }
   }
   if (refused(result)) return refuse(result);
