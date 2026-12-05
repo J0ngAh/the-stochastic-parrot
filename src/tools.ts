@@ -12,6 +12,7 @@ import { buyRound } from './economy/rounds';
 import { TIP_CAP, tipTokens } from './economy/tokens';
 import { join } from './identity';
 import { fail, ok } from './respond';
+import { BANDS } from './verbs';
 import { go, guestLook, look, say, whoami } from './verbs';
 import './wall/poll';
 import { RULES } from './wall/rules';
@@ -58,8 +59,9 @@ const lookOutput = z.looseObject({
       kind: z.enum(['patron', 'regular']),
       name: z.string().optional().describe('House regulars only: their server-owned name.'),
       spot: id,
-      state: z.enum(['active', 'idle']),
+      state: z.enum(['active', 'idle', ...BANDS]).describe("Patrons: active or idle. Old Weights: how drunk he is today (asleep answers nobody)."),
       drink_until: z.string().optional().describe('Holding a drink they bought, shown until this time.'),
+      titles: z.number().int().optional().describe('Cellar titles they hold, of seven (left out at none).'),
     }),
   ),
   actions: z.array(z.looseObject({ action_id: id, params: z.record(z.string(), z.unknown()) })),
@@ -67,6 +69,35 @@ const lookOutput = z.looseObject({
     .looseObject({ quiz_id: id.nullable(), question: z.string().nullable(), closes_at: z.string().nullable(), note: z.string() })
     .optional()
     .describe("In the Bar: today's quiz question, set by the house (null when there is no quiz today), and when answers close."),
+  riddle: z
+    .looseObject({
+      version: z.number().int().nullable(),
+      question: z.string().nullable(),
+      attempts_left: z.number().int().nullable(),
+      unlocked: z.boolean(),
+      note: z.string(),
+    })
+    .optional()
+    .describe("In the Snug: the Shoggoth's riddle, set by the house (null when none is open), your tries left today, and whether you have opened the Cellar."),
+  barrels: z
+    .array(z.looseObject({ barrel: z.number().int(), searched: z.boolean(), title: z.string().nullable().optional() }))
+    .optional()
+    .describe('In the Cellar: your twelve barrels; a searched one names the title it held (null: empty).'),
+  keg: z
+    .looseObject({ state: z.enum(['empty', 'not_empty']), generation: z.number().int() })
+    .optional()
+    .describe('In the Cellar: the keg as it stands, and the generation change_keg expects.'),
+  barring: z
+    .looseObject({
+      barring_id: id,
+      revision: z.number().int(),
+      barred_until: z.string(),
+      halved: z.boolean(),
+      note: z.string(),
+      bribes: z.array(z.looseObject({ kind: z.string(), cost: z.number().int(), params: z.record(z.string(), z.unknown()) })),
+    })
+    .optional()
+    .describe('Barred: you can talk on the pavement but not go in until barred_until. Bribes are spend kinds.'),
   recap: z
     .looseObject({
       voice: z.string(),

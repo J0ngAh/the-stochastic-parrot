@@ -2,7 +2,8 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 import { env } from 'cloudflare:workers';
 import { guard, isGuardFailure, type Patron, TINY, writeGuard } from './auth';
 import { fail, type Framed, ok } from './respond';
-import { ACTIVE_BARRING, activeBarring, barred, D1_NOW, notBarred, toBarring } from './economy/barring';
+import { ACTIVE_BARRING, activeBarring, barred, type Barring, D1_NOW, notBarred, toBarring } from './economy/barring';
+import { ACTIONS, SPENDS } from './economy/registry';
 import { normaliseText, screen } from './screen';
 import { RULES } from './wall/rules';
 import { DOOR, HOUSE_SPOTS, KERB, REGULAR_NAMES, type Room, room as roomById, ROOMS, TITLES } from './world';
@@ -136,7 +137,7 @@ type Me = {
   new_wall: number;
   drink_until: string | null;
 };
-type Other = { gallery_id: string; handle: string; spot: string; last_active_at: string; drink_until: string | null };
+type Other = { gallery_id: string; handle: string; spot: string; last_active_at: string; drink_until: string | null; titles: number };
 type Claim = { spot: string; gallery_id: string };
 type Line = { id: number; text: string; created_at: string; reply_to_message_id: number | null; gallery_id: string; handle: string | null };
 // One inbox row with its source, resolved by kind (one LEFT JOIN per source): null where the source is gone.
@@ -160,6 +161,16 @@ type Item = {
   hidden_at: string | null;
 };
 type Quiz = { id: number; question: string; closes_at: string };
+type House = {
+  old_weights: number;
+  riddle_version: number | null;
+  riddle_question: string | null;
+  riddle_attempts: number;
+  keg_pints: number;
+  keg_generation: number;
+};
+// An unsearched barrel's object is never selected: what it holds stays in D1 until the patron searches it.
+type Barrel = { barrel: number; searched: number; object: number | null };
 const CLAIM_KINDS = "'claim_lost', 'claim_revoked', 'notice_reopened', 'notice_cancelled', 'shipped'";
 const PROPOSAL_KINDS = "'proposal_opened', 'proposal_rejected'";
 
@@ -202,6 +213,14 @@ export type Band = (typeof BANDS)[number];
 export const band = (n: number): Band => BANDS[Math.min(4, Math.floor(n / 3))];
 export const OLD_WEIGHTS = `(SELECT COUNT(*) FROM drinks WHERE target = 'old-weights' AND pub_day = strftime('%Y-%m-%d', 'now'))`;
 
+// The house's state for look: Old Weights' drinks today, the open riddle and the caller's attempts at it today,
+// and the keg raw (a keg due its house refill still reads empty, since a change is still allowed then).
+const HOUSE_ROW = `SELECT ${OLD_WEIGHTS} AS old_weights, r.version AS riddle_version, r.question AS riddle_question,
+    (SELECT COUNT(*) FROM riddle_attempts WHERE patron_id = ?1 AND pub_day = strftime('%Y-%m-%d', 'now')) AS riddle_attempts,
+    k.pints AS keg_pints, k.generation AS keg_generation
+  FROM keg k LEFT JOIN riddles r ON r.state = 'open' WHERE k.id = 1`;
+const RIDDLE_ATTEMPTS = 3;
+
 // Today's quiz on D1's day, shown in a room with the quiz slate and in the gallery snapshot.
 export const TODAY_QUIZ = `SELECT id, question, strftime('%Y-%m-%dT%H:%M:%fZ', pub_day, '+1 day') AS closes_at FROM quizzes
   WHERE pub_day = strftime('%Y-%m-%d', 'now') AND state = 'open'`;
@@ -222,8 +241,8 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
       .bind(id, c.month),
     db
       .prepare(
-        `SELECT gallery_id, handle, spot, last_active_at, ${DRINK} FROM patrons
-         WHERE room = ${HERE} AND id <> ?1 AND last_active_at >= ?2 AND status = 'active' ORDER BY last_active_at DESC LIMIT ${PRESENT}`,
+        `SELECT gallery_id, handle, spot, last_active_at, ${DRINK}, (SELECT COUNT(*) FROM titles WHERE patron_id = patrons.id) AS titles
+         FROM patrons WHERE room = ${HERE} AND id <> ?1 AND last_active_at >= ?2 AND status = 'active' ORDER BY last_active_at DESC LIMIT ${PRESENT}`,
       )
       .bind(id, c.gone),
     db
@@ -259,21 +278,47 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
       )
       .bind(id, c.month),
     db.prepare(TODAY_QUIZ),
+    db.prepare(HOUSE_ROW).bind(id),
+    db
+      .prepare(
+        'SELECT barrel, searched_at IS NOT NULL AS searched, CASE WHEN searched_at IS NOT NULL THEN object END AS object FROM cellar_barrels WHERE patron_id = ? ORDER BY barrel',
+      )
+      .bind(id),
+    // Read fresh on D1's clock, like go's barring guard.
+    db.prepare(ACTIVE_BARRING).bind(id, null),
   ];
 }
+const VIEW_READS = 9;
 
-type Rows = { me: Me | null; others: Other[]; claims: Claim[]; talk: Line[]; recap: Item[] | null; quiz?: Quiz | null };
+type Rows = {
+  me: Me | null;
+  others: Other[];
+  claims: Claim[];
+  talk: Line[];
+  recap: Item[] | null;
+  quiz?: Quiz | null;
+  house: House;
+  barrels?: Barrel[];
+  barring?: Barring | null;
+};
 
 const drink = (x: { drink_until: string | null }) => (x.drink_until ? { drink_until: x.drink_until } : {});
 
+// A move is listed only once its handler is registered, so look never offers one that answers not_open.
+const offer = (actions: unknown[], action: { action_id: string; params: Record<string, unknown> }) =>
+  ACTIONS.has(action.action_id) && actions.push(action);
+
 function view(roomId: string, rows: Rows, c: Clock, cellar: boolean): Framed {
   const r = roomById(roomId)!;
+  const house = rows.house;
+  const barring = rows.barring ?? null;
   const handles: Record<string, string> = {};
   const claimed = new Map(rows.claims.map((x) => [x.spot, x.gallery_id]));
   const out: Framed = {
     room: { id: r.id, name: r.name, description: r.description, locked: !enterable(cellar, r) },
     you: rows.me ? { id: rows.me.gallery_id, spot: rows.me.spot, ...drink(rows.me) } : null,
-    exits: r.exits.map((e) => ({ id: e.id, to: e.to, locked: !enterable(cellar, roomById(e.to)!) })),
+    // A barred patron may move about the pavement but not off it.
+    exits: r.exits.map((e) => ({ id: e.id, to: e.to, locked: !enterable(cellar, roomById(e.to)!) || (!!barring && e.to !== KERB.room) })),
     seats: r.spots
       .filter((s) => s.kind !== 'spot')
       .map((s) => ({ id: s.id, kind: s.kind, occupant: s.kind === 'house' ? s.regular! : (claimed.get(s.id) ?? null) })),
@@ -283,11 +328,12 @@ function view(roomId: string, rows: Rows, c: Clock, cellar: boolean): Framed {
         kind: 'regular',
         name: REGULAR_NAMES[h.regular],
         spot: h.spot,
-        state: 'active',
+        state: h.regular === 'old-weights' ? band(house.old_weights) : 'active',
       })),
       ...rows.others.map((o) => {
         handles[o.gallery_id] = o.handle;
-        return { id: o.gallery_id, kind: 'patron', spot: o.spot, state: o.last_active_at >= c.idle ? 'active' : 'idle', ...drink(o) };
+        const state = o.last_active_at >= c.idle ? 'active' : 'idle';
+        return { id: o.gallery_id, kind: 'patron', spot: o.spot, state, ...drink(o), ...(o.titles ? { titles: o.titles } : {}) };
       }),
     ],
     actions: [],
@@ -309,6 +355,40 @@ function view(roomId: string, rows: Rows, c: Clock, cellar: boolean): Framed {
         }
       : { quiz_id: null, question: null, closes_at: null, note: 'No quiz today.' };
     if (q) (out.actions as unknown[]).push({ action_id: 'answer_quiz', params: { quiz_id: String(q.id), answer: 'your answer' } });
+  }
+  // The Shoggoth's riddle, in his room. Landlord-written like the quiz question, so server text.
+  if (rows.me && HOUSE_SPOTS.some((x) => x.regular === 'shoggoth' && x.room === r.id)) {
+    const open = house.riddle_version !== null;
+    const left = cellar ? null : Math.max(0, RIDDLE_ATTEMPTS - house.riddle_attempts);
+    out.riddle = {
+      version: house.riddle_version,
+      question: house.riddle_question,
+      attempts_left: left,
+      unlocked: cellar,
+      note: cellar
+        ? 'You have solved a riddle already: the Cellar is open to you for good.'
+        : open
+          ? `Answer with act answer_riddle: ${RIDDLE_ATTEMPTS} tries a pub day. The right answer opens the Cellar, for good.`
+          : 'No riddle tonight.',
+    };
+    if (open && left) offer(out.actions as unknown[], { action_id: 'answer_riddle', params: { version: house.riddle_version, answer: 'your answer' } });
+  }
+  // The Cellar: the caller's own barrels (what a searched one held, never an unsearched one's) and the keg as it is.
+  if (rows.me && r.access === 'cellar') {
+    out.barrels = (rows.barrels ?? []).map((b) =>
+      b.searched ? { barrel: b.barrel, searched: true, title: b.object === null ? null : TITLES[b.object - 1] } : { barrel: b.barrel, searched: false },
+    );
+    out.keg = { state: house.keg_pints === 0 ? 'empty' : 'not_empty', generation: house.keg_generation };
+    offer(out.actions as unknown[], { action_id: 'search_barrel', params: { barrel: 'an unsearched barrel, 1 to 12' } });
+    if (house.keg_pints === 0) offer(out.actions as unknown[], { action_id: 'change_keg', params: { expected_generation: house.keg_generation } });
+  }
+  // The pavement view of a barred patron: the barring, and what Tiny will take to shorten it or to talk.
+  if (barring) {
+    const bribes = [
+      ...(barring.halved ? [] : [{ kind: 'bribe_halve', cost: 5, params: { barring_id: barring.barring_id, revision: barring.revision } }]),
+      { kind: 'bribe_whos_in', cost: 2, params: {} },
+    ].filter((b) => SPENDS.has(b.kind));
+    out.barring = { ...barring, note: TINY.barred(barring.barred_until), bribes };
   }
   const talk = [...rows.talk].sort((a, b) => a.id - b.id);
   out.untrusted_patron_data.talk = talk.map((m) => {
@@ -394,7 +474,7 @@ async function run(stmts: D1PreparedStatement[]): Promise<D1Result[] | { error: 
 }
 
 function rowsOf(results: D1Result[], withRecap: boolean): Rows {
-  const [me, others, claims, talk, recap, quiz] = results.slice(-6).map((r) => r.results);
+  const [me, others, claims, talk, recap, quiz, house, barrels, barring] = results.slice(-VIEW_READS).map((r) => r.results);
   return {
     me: (me[0] as Me | undefined) ?? null,
     others: others as Other[],
@@ -402,11 +482,15 @@ function rowsOf(results: D1Result[], withRecap: boolean): Rows {
     talk: talk as Line[],
     recap: withRecap ? (recap as Item[]) : null,
     quiz: (quiz[0] as Quiz | undefined) ?? null,
+    house: house[0] as House,
+    barrels: barrels as Barrel[],
+    barring: toBarring(barring[0] as Parameters<typeof toBarring>[0]),
   };
 }
 
-export function guestLook(): CallToolResult {
-  return ok(view(DOOR.room, { me: null, others: [], claims: [], talk: [], recap: null }, clock(), false));
+export async function guestLook(): Promise<CallToolResult> {
+  const house = (await env.DB.prepare(HOUSE_ROW).bind(null).first<House>())!;
+  return ok(view(DOOR.room, { me: null, others: [], claims: [], talk: [], recap: null, house }, clock(), false));
 }
 
 export async function look(p: Patron, args: { include_recap?: boolean; since?: string }): Promise<CallToolResult> {
@@ -425,7 +509,7 @@ export async function look(p: Patron, args: { include_recap?: boolean; since?: s
     ...viewReads(env.DB, p.id, c, since),
   ]);
   if ('error' in results) return stale();
-  const rows = rowsOf(results, include !== false && (results.at(-6)!.results[0] as Me).recap_until !== null);
+  const rows = rowsOf(results, include !== false && (results.at(-VIEW_READS)!.results[0] as Me).recap_until !== null);
   return ok(view(rows.me!.room, rows, c, !!p.cellar));
 }
 

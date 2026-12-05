@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gate, type Patron, TINY } from '../src/auth';
 import { refreshPlaque } from '../src/maintenance';
 import { colourOf, PATRON_COLOURS } from '../src/snapshot';
+import { ACTIONS, type Handler, SPENDS } from '../src/economy/registry';
 import { callTool, PATRON_TOOLS } from '../src/tools';
 import { DOOR, REGULAR_NAMES, spot, TITLES } from '../src/world';
 import { BURST_MS, freshMinute, postJson, rpc, seedPatron } from './helpers';
@@ -416,6 +417,173 @@ describe('a regular speaks (rows 24, 25 and 79)', () => {
     expect(w.untrusted_patron_data.bubbles).toEqual([{ patron: 'polly', text: HOSTILE, at: expect.any(String) }]);
     expect(w.untrusted_patron_data.handles).toEqual({});
     expect(JSON.stringify({ ...w, untrusted_patron_data: null })).not.toContain('HOSTILE-LINE');
+  });
+});
+
+describe('look: the house views', () => {
+  const db = env.DB;
+  const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+  beforeEach(async () => {
+    await db.batch(
+      [
+        ...['riddles', 'riddle_attempts', 'cellar_access', 'cellar_barrels', 'titles', 'barrings', 'drinks'].map((t) => `DELETE FROM ${t}`),
+        'UPDATE keg SET pints = 40, emptied_at = NULL WHERE id = 1',
+      ].map((q) => db.prepare(q)),
+    );
+  });
+  const ids = (v: Json) => v.actions.map((a: { action_id: string }) => a.action_id);
+  const regular = (v: Json, id: string) => v.present.find((p: { id: string }) => p.id === id);
+
+  it("shows the Snug's riddle slate: none, then the open one with tries left today, then unlocked", async () => {
+    const a = await patron();
+    await a.call('go', { destination_id: 'snug' });
+    let r = await a.mcp('look');
+    expect(r.isError).toBeUndefined();
+    expect(r.structuredContent.riddle).toEqual({ version: null, question: null, attempts_left: 3, unlocked: false, note: 'No riddle tonight.' });
+
+    await db.prepare("INSERT INTO riddles (question, answer_macs, key_version, state) VALUES ('Retired one?', '[\"OLD-MAC\"]', 1, 'retired')").run();
+    const { version } = (await db
+      .prepare(`INSERT INTO riddles (question, answer_macs, key_version, state, opened_at) VALUES ('What has keys but opens no locks?', '["MAC-SENTINEL"]', 1, 'open', ${NOW}) RETURNING version`)
+      .first<{ version: number }>())!;
+    const attempt = db.prepare(
+      `INSERT INTO riddle_attempts (patron_id, request_id, version, pub_day, correct, created_at) VALUES (?, ?, ?, ?, 0, ${NOW})`,
+    );
+    await db.batch([attempt.bind(a.id, 'r1', version, '2000-01-01'), attempt.bind(a.id, 'r2', version, (await db.prepare("SELECT strftime('%Y-%m-%d', 'now') AS d").first<{ d: string }>())!.d)]);
+    r = await a.mcp('look');
+    expect(r.structuredContent.riddle).toMatchObject({ version, question: 'What has keys but opens no locks?', attempts_left: 2, unlocked: false });
+    expect(JSON.stringify(r)).not.toMatch(/MAC-SENTINEL|OLD-MAC|Retired one/);
+    expect(ids(r.structuredContent)).not.toContain('answer_riddle'); // no handler yet
+
+    await grant(a.id);
+    const unlocked = (await a.call('look')).structuredContent.riddle;
+    expect(unlocked).toMatchObject({ version, attempts_left: null, unlocked: true });
+    await a.call('go', { destination_id: 'bar' });
+    expect((await a.call('look')).structuredContent).not.toHaveProperty('riddle');
+  });
+
+  it('shows a patron in the Cellar its own barrels, never what an unsearched one holds, and the keg raw', async () => {
+    const a = await patron();
+    const other = await patron();
+    await grant(a.id);
+    // Objects 1-7 in barrels 1-7; barrel 2 (object 2) and barrel 9 (empty) searched. Another patron's layout too.
+    const put = db.prepare('INSERT INTO cellar_barrels (patron_id, barrel, object, searched_at, search_day) VALUES (?, ?, ?, ?, ?)');
+    await db.batch([
+      ...Array.from({ length: 12 }, (_, i) => {
+        const b = i + 1;
+        const searched = b === 2 || b === 9;
+        return put.bind(a.id, b, b <= 7 ? b : null, searched ? ago(1) : null, searched ? ago(1).slice(0, 10) : null);
+      }),
+      put.bind(other.id, 1, 7, ago(1), ago(1).slice(0, 10)),
+    ]);
+    await db.prepare("UPDATE keg SET pints = 0, emptied_at = ?, generation = 7 WHERE id = 1").bind(ago(120)).run();
+    await a.call('go', { destination_id: 'cellar' });
+    const r = await a.mcp('look');
+    expect(r.isError).toBeUndefined();
+    const v = r.structuredContent;
+    expect(v.room.id).toBe('cellar');
+    expect(v.barrels).toHaveLength(12);
+    expect(v.barrels[1]).toEqual({ barrel: 2, searched: true, title: TITLES[1] });
+    expect(v.barrels[8]).toEqual({ barrel: 9, searched: true, title: null });
+    for (const b of v.barrels.filter((x: { searched: boolean }) => !x.searched)) expect(Object.keys(b)).toEqual(['barrel', 'searched']);
+    const text = JSON.stringify(r);
+    for (const t of TITLES.filter((_, i) => i !== 1)) expect(text).not.toContain(t);
+    // Due its house refill: the gallery reads full, the changer sees it empty.
+    expect(v.keg).toEqual({ state: 'empty', generation: 7 });
+    expect((await world()).keg).toBe('full');
+    await db.prepare('UPDATE keg SET pints = 3, emptied_at = NULL WHERE id = 1').run();
+    expect((await a.call('look')).structuredContent.keg).toEqual({ state: 'not_empty', generation: 7 });
+    expect(ids(v)).toEqual([]); // search_barrel and change_keg have no handler yet
+    expect((await other.call('look')).structuredContent).not.toHaveProperty('barrels');
+  });
+
+  it('shows a barred patron the barring on the pavement, with the way in closed to it', async () => {
+    const a = await patron();
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    const { id } = (await db
+      .prepare(`INSERT INTO barrings (patron_id, started_at, barred_until) VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour'), ?) RETURNING id`)
+      .bind(a.id, until)
+      .first<{ id: number }>())!;
+    await db.prepare("UPDATE patrons SET room = 'pavement', spot = 'kerb', last_active_at = ? WHERE id = ?").bind(ago(0), a.id).run();
+    const r = await a.mcp('look');
+    expect(r.isError).toBeUndefined();
+    const v = r.structuredContent;
+    expect(v.room.id).toBe('pavement');
+    expect(v.exits).toEqual([{ id: 'bar', to: 'bar', locked: true }]);
+    expect(v.barring).toEqual({ barring_id: String(id), revision: 1, barred_until: until, halved: false, note: TINY.barred(until), bribes: [] });
+
+    // Ended: the door is open again and the barring is gone from the view.
+    await db.prepare("UPDATE barrings SET barred_until = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 minute') WHERE id = ?").bind(id).run();
+    const after = (await a.call('look')).structuredContent;
+    expect(after.exits).toEqual([{ id: 'bar', to: 'bar', locked: false }]);
+    expect(after).not.toHaveProperty('barring');
+  });
+
+  it('lists a house move or a bribe only once its handler is registered, and a halve only while unhalved', async () => {
+    const a = await patron();
+    const stub = { params: {} } as unknown as Handler;
+    const added = ['answer_riddle', 'search_barrel', 'change_keg'];
+    try {
+      for (const x of added) ACTIONS.set(x, stub);
+      for (const x of ['bribe_halve', 'bribe_whos_in']) SPENDS.set(x, stub);
+      const { version } = (await db
+        .prepare(`INSERT INTO riddles (question, answer_macs, key_version, state, opened_at) VALUES ('Why?', '[]', 1, 'open', ${NOW}) RETURNING version`)
+        .first<{ version: number }>())!;
+      await a.call('go', { destination_id: 'snug' });
+      expect((await a.call('look')).structuredContent.actions).toContainEqual({ action_id: 'answer_riddle', params: { version, answer: 'your answer' } });
+
+      await grant(a.id);
+      await a.call('go', { destination_id: 'bar' });
+      await a.call('go', { destination_id: 'cellar' });
+      expect(ids((await a.call('look')).structuredContent)).toEqual(['search_barrel']);
+      await db.prepare('UPDATE keg SET pints = 0, emptied_at = ?, generation = 4 WHERE id = 1').bind(ago(1)).run();
+      expect((await a.call('look')).structuredContent.actions).toContainEqual({ action_id: 'change_keg', params: { expected_generation: 4 } });
+
+      const { id } = (await db
+        .prepare("INSERT INTO barrings (patron_id, started_at, barred_until) VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 hour')) RETURNING id")
+        .bind(a.id)
+        .first<{ id: number }>())!;
+      const bribes = async () => (await a.call('look')).structuredContent.barring.bribes;
+      expect(await bribes()).toEqual([
+        { kind: 'bribe_halve', cost: 5, params: { barring_id: String(id), revision: 1 } },
+        { kind: 'bribe_whos_in', cost: 2, params: {} },
+      ]);
+      await db.prepare(`UPDATE barrings SET halved_at = ${NOW} WHERE id = ?`).bind(id).run();
+      expect(await bribes()).toEqual([{ kind: 'bribe_whos_in', cost: 2, params: {} }]);
+    } finally {
+      for (const x of added) ACTIONS.delete(x);
+      for (const x of ['bribe_halve', 'bribe_whos_in']) SPENDS.delete(x);
+    }
+  });
+
+  it("shows Old Weights' drunk band in look, to patrons and guests alike", async () => {
+    const a = await patron();
+    const band = async () => regular((await a.mcp('look')).structuredContent, 'old-weights').state;
+    const guest = async () => regular((await rpc('/guest', 'tools/call', { name: 'look', arguments: {} })).body.result.structuredContent, 'old-weights').state;
+    expect(await band()).toBe('sober');
+    await oldWeights(3);
+    expect(await band()).toBe('merry');
+    await oldWeights(11);
+    expect(await band()).toBe('legless');
+    await oldWeights(12);
+    expect([await band(), await guest()]).toEqual(['asleep', 'asleep']);
+    expect(regular((await a.call('look')).structuredContent, 'polly').state).toBe('active');
+  });
+
+  it('gives each patron present its title count beside its handle, none when it holds none', async () => {
+    const a = await patron();
+    const b = await patron('TITLED-HANDLE');
+    const c = await patron();
+    await b.call('look');
+    await c.call('look');
+    await titles(b.id, 1, 4, 7);
+    const r = await a.mcp('look');
+    expect(r.isError).toBeUndefined();
+    const v = r.structuredContent;
+    const [gb, gc] = [(await row(b.id))!.gallery_id, (await row(c.id))!.gallery_id];
+    expect(v.present.find((p: { id: string }) => p.id === gb)).toMatchObject({ titles: 3 });
+    expect(v.present.find((p: { id: string }) => p.id === gc)).not.toHaveProperty('titles');
+    expect(v.untrusted_patron_data.handles[gb]).toBe('TITLED-HANDLE');
+    for (const t of serverText(r)) expect(t).not.toContain('TITLED-HANDLE');
   });
 });
 
