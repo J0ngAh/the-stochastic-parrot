@@ -432,10 +432,12 @@ export async function go(p: Patron, destination: string): Promise<CallToolResult
   const db = env.DB;
   const stay = !exit && s!.id === here.spot;
   const seat = !stay && s?.kind === 'seat';
+  const inward = to.room !== KERB.room;
   const results = await run([
     writeGuard(db, p),
-    // On D1's clock: a Worker clock running ahead at expiry must not walk a still-barred patron indoors.
-    notBarred(db, p.id, D1_NOW),
+    // Only a move off the pavement is barred. On D1's clock: a Worker clock running ahead at expiry must not walk a
+    // still-barred patron indoors.
+    ...(inward ? [notBarred(db, p.id, D1_NOW)] : []),
     ...(stay
       ? presence(db, p, c, 'ack')
       : [
@@ -466,7 +468,7 @@ export async function go(p: Patron, destination: string): Promise<CallToolResult
   ]);
   if ('error' in results) {
     if (await credentialStale(p)) return stale();
-    const barring = await activeBarring(db, p.id);
+    const barring = inward ? await activeBarring(db, p.id) : null;
     if (barring) {
       const r = barred(barring);
       return fail(r.code, r.message);

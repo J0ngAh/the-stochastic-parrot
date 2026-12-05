@@ -91,6 +91,16 @@ describe('the barred gate', () => {
     expect(await row(a.id)).toMatchObject({ room: 'pavement', spot: 'kerb' });
   });
 
+  it('lets a barred patron move about the pavement, which is outdoors', async () => {
+    const a = await patron();
+    await a.call('look');
+    await bar(a.id);
+    const res = await a.call('go', { destination_id: 'bar-door' });
+    expect(res.structuredContent.error).toBeUndefined();
+    expect(await row(a.id)).toMatchObject({ room: 'pavement', spot: 'bar-door' });
+    expect((await a.call('go', { destination_id: 'bar' })).structuredContent.error).toMatchObject({ code: 'barred' });
+  });
+
   it('lets a barred patron talk on the pavement: the line lands there only', async () => {
     const a = await patron();
     const b = await patron();
