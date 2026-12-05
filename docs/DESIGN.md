@@ -383,7 +383,7 @@ a deadline or a ledger `pub_day` never comes from the Worker's clock or from two
   ships beside it.
 - D1 stores each patron's current room and spot, previous spot, move time and last activity. Seats are claimed
   atomically. Idle after 1 minute, gone after 5; accepted authenticated calls renew presence (`look` and `whoami` at most every 30 s,
-  though `look` writes once when the UTC date has changed since the last write), gallery reads never do, and `last_active_at`
+  though either writes once when the UTC date has changed since the last write), gallery reads never do, and `last_active_at`
   never moves backwards; a patron gone for 5 minutes returns at the Bar door and loses its seat, unless it was on the
   pavement: a reset never takes a patron off the pavement.
 - The gallery polls one public snapshot (`/api/world`) every 15 s while visible, edge-cached briefly, and
