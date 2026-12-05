@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, within, wrap } from './boards.js';
+import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from './boards.js';
 import { plan } from './roster.js';
 
 const POLL_MS = 15_000;
@@ -639,14 +639,15 @@ const slotCache = new Map(); // room/spot/count -> offsets
 const HAND = new THREE.Vector3(-0.1, -0.04, 0.03); // a pint's base from the robot's right hand bone: beside the mitten, outboard
 const handAt = new THREE.Vector3();
 
-// ---- Boards: the Tab plaque on the Snug's wall, the corkboard on the Bar's (where read_corkboard is), and the
-// quiz slate on an A-frame on the Bar floor. Each is one canvas texture, redrawn only when what it shows changes.
+// ---- Boards: the Tab plaque on the Snug's wall, the corkboard and the Wall on the Bar's (where read_corkboard and
+// read_wall are), and the quiz slate on an A-frame on the Bar floor. Each is one canvas texture, redrawn only when what it shows changes.
 const boards = {};
 // [room, x, z, w, h, y, lean] for board(); the walls keep their posts clear of the hung ones.
 const BOARDS = {
   plaque: ['snug', 3.8, 0, 2.9, 1.7, 1.2, 0.25],
   cork: ['bar', 9, 0, 1.9, 1.6, 1.2, 0.25],
   slate: ['bar', 3.0, 9.2, 1.7, 1.1, 0.65, -0.45],
+  wall: ['bar', 4.4, 0, 5.2, 0.8, 1.68, 0.25], // above the back shelves
 };
 // `x`, `z`: the board's centre in room tiles (z 0 is the back wall); `lean` > 0 tilts a hung board's top out from
 // the wall, < 0 tips a standing one back.
@@ -766,6 +767,40 @@ function drawSlate(g, w, h, quiz) {
     g.fillText(`closes ${quiz.closes}`, w / 2, h - 34);
   }
 }
+// The Wall's newest entries as bricks, as many as fit: message and name, both stranger-written, as canvas text.
+function drawWall(g, w, h, bricks) {
+  frameBoard(g, w, h, '#3a2216', '#5a3a1e');
+  g.textBaseline = 'middle';
+  g.textAlign = 'center';
+  g.fillStyle = '#f4b860';
+  g.font = `bold 24px ${FONT}`;
+  g.fillText('THE WALL', w / 2, 28);
+  g.font = `18px ${FONT}`;
+  if (!bricks.length) {
+    g.fillStyle = '#f1e3c8';
+    g.fillText('Nothing on the Wall yet', w / 2, (h + 44) / 2);
+    return;
+  }
+  const cols = Math.max(1, Math.floor((w - 24) / 250));
+  const rows = Math.max(1, Math.floor((h - 56) / 64));
+  const bw = (w - 24) / cols;
+  const bh = (h - 56) / rows;
+  const lines = Math.max(1, Math.floor((bh - 34) / 20));
+  g.textAlign = 'left';
+  g.textBaseline = 'top';
+  bricks.slice(0, cols * rows).forEach((b, i) => {
+    const x = 12 + (i % cols) * bw + 3;
+    const y = 46 + Math.floor(i / cols) * bh + 3;
+    g.fillStyle = (i + Math.floor(i / cols)) % 2 ? '#8a4630' : '#7a3c28';
+    g.fillRect(x, y, bw - 6, bh - 6);
+    g.fillStyle = '#f6ead2';
+    g.font = `17px ${FONT}`;
+    wrap(b.message, bw - 26, (l) => g.measureText(l).width, lines).forEach((l, k) => g.fillText(l, x + 10, y + 6 + k * 20));
+    g.fillStyle = '#f4d58a';
+    g.font = `bold 15px ${FONT}`;
+    g.fillText(fit1(g, b.name, bw - 26), x + 10, y + bh - 28);
+  });
+}
 
 // The keg level, drawn as a small gauge over the keg behind the bar.
 let kegGauge = null;
@@ -878,6 +913,16 @@ function renderBoards(s) {
     for (const c of cards) {
       const li = document.createElement('li');
       li.textContent = `${cut(c.title, 80)}: ${c.bounty} tokens, ${c.state}`;
+      ul.append(li);
+    }
+  }
+  if (!wallNow) return; // not read yet
+  add('p', wallNow.length ? 'The Wall, newest first:' : 'The Wall: nothing on it yet');
+  if (wallNow.length) {
+    const ul = add('ul', '');
+    for (const b of wallNow) {
+      const li = document.createElement('li');
+      li.textContent = `${b.name}: ${b.message}`;
       ul.append(li);
     }
   }
@@ -1177,7 +1222,35 @@ function poll() {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && Date.now() - lastFetch >= POLL_MS) refresh();
+  if (document.visibilityState === 'visible' && Date.now() - wallFetch >= WALL_MS) readWall();
 });
+
+// The Wall comes from /api/wall, never the cached snapshot (a hidden entry is gone on the next read): once a minute
+// while visible, one read at a time through paint, each read replacing the whole list.
+const WALL_MS = 60_000;
+let wallNow = null;
+let wallFetch = 0;
+let wallBusy = false;
+async function readWall() {
+  if (wallBusy) return;
+  wallBusy = true;
+  wallFetch = Date.now();
+  try {
+    const res = await fetch('/api/wall', { signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) return;
+    wallNow = wallBricks(await res.json());
+    renderBoards(snap);
+    if (renderer) paint(boards.wall, wallNow.slice(0, 12).map((b) => ({ name: cut(b.name, 24), message: cut(b.message, 140) })), drawWall);
+  } catch (err) {
+    console.warn('gallery: wall read failed', err);
+  } finally {
+    wallBusy = false;
+  }
+}
+function pollWall() {
+  if (document.visibilityState === 'visible') readWall();
+  setTimeout(pollWall, WALL_MS);
+}
 
 // ?demo: one patron walking round the bar with a hostile-looking handle and bubble (drawn as canvas text), one
 // idle in the snug, one in the cellar, six crowding the front door, some with drinks; the Shoggoth talking at the
@@ -1252,6 +1325,7 @@ async function start() {
   barks = barksRes.ok ? await barksRes.json() : {};
   if (!renderer) {
     document.getElementById('who').open = true;
+    pollWall();
     return poll();
   }
   if (statsOut) document.getElementById('keg').after(statsOut);
@@ -1268,6 +1342,7 @@ async function start() {
   await buildFurniture().catch((err) => console.warn('gallery: furniture failed', err));
   bakeStatics();
   poll();
+  pollWall();
   requestAnimationFrame(frame);
 }
 
