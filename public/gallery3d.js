@@ -1240,12 +1240,16 @@ async function readWall() {
     if (!res.ok) return;
     wallNow = wallBricks(await res.json());
     if (snap) renderBoards(snap); // else the first snapshot draws it, without claiming an empty quiz or Tab
-    if (renderer) paint(boards.wall, wallNow.slice(0, 12).map((b) => ({ name: cut(b.name, 24), message: cut(b.message, 140) })), drawWall);
+    paintWall();
   } catch (err) {
     console.warn('gallery: wall read failed', err);
   } finally {
     wallBusy = false;
   }
+}
+// Also called once the boards exist, for a read that landed before them (a visibility change during start-up).
+function paintWall() {
+  if (renderer && wallNow) paint(boards.wall, wallNow.slice(0, 12).map((b) => ({ name: cut(b.name, 24), message: cut(b.message, 140) })), drawWall);
 }
 function pollWall() {
   if (document.visibilityState === 'visible') readWall();
@@ -1339,6 +1343,7 @@ async function start() {
   scene.add(tags.mesh);
   drinks = pints();
   buildBoards();
+  paintWall();
   await buildFurniture().catch((err) => console.warn('gallery: furniture failed', err));
   bakeStatics();
   poll();

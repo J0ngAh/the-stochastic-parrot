@@ -23,7 +23,7 @@ import {
 import { newRun } from './explorers';
 import { escape, PAY_COLUMNS } from './page';
 import { CHECK_REFUSALS, CHECKS_A_DAY, checkStatements, NOTES, pollEntry, type PollResult } from './poll';
-import { RULES } from './rules';
+import { CHECKOUT_HOURS, RULES, SATS } from './rules';
 import { ACTION, verifyTurnstile } from './turnstile';
 
 // The Wall's human path (states §10): the /wall page, its public list and four POST routes. A human has no patron,
@@ -418,7 +418,7 @@ ${open ? '' : '<p id="wall-closed" class="closed" role="status">Drafting from th
 <div class="field"><label for="wall-name">Your name</label><input id="wall-name" name="name" required autocomplete="nickname" aria-describedby="wall-name-count"><span id="wall-name-count" class="count" data-max="32">0/32</span></div>
 <div class="field"><label for="wall-message">Your message</label><textarea id="wall-message" name="message" required rows="4" aria-describedby="wall-message-count"></textarea><span id="wall-message-count" class="count" data-max="280">0/280</span></div>
 <div class="rules"><p class="label">Before you pay</p>
-<ul><li>Minimum 10,000 sats in total</li><li>Network fees are the payer&#39;s</li><li>Checkout lasts 24 hours</li><li>Published after 1 confirmation</li><li>The landlord may hide an entry</li><li>No refunds</li></ul>
+<ul><li>Minimum ${SATS} sats in total</li><li>Network fees are the payer&#39;s</li><li>Checkout lasts ${CHECKOUT_HOURS} hours</li><li>Published after 1 confirmation</li><li>The landlord may hide an entry</li><li>No refunds</li></ul>
 <p id="wall-rules">In full: ${escape(RULES)}</p></div>
 <div class="accept"><p><input id="wall-accept" name="accept_rules" type="checkbox" required><label for="wall-accept">I accept the rules</label></p>
 ${open ? `<div class="cf-turnstile" data-sitekey="${escape(siteKey)}" data-action="${ACTION}"></div>\n` : ''}</div>

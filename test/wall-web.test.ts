@@ -713,6 +713,10 @@ describe('GET /wall', () => {
     }
     expect(r.raw).toContain('What would you like the world to remember about you?');
     expect(r.raw).toContain(RULES.replace(/'/g, '&#39;'));
+    expect(r.raw).toContain('<li>Minimum 10,000 sats in total</li>');
+    expect(r.raw).toContain('<li>Checkout lasts 24 hours</li>');
+    expect(RULES).toContain('Minimum 10,000 sats in total to the address');
+    expect(RULES).toContain('Checkout lasts 24 hours.');
     expect(r.raw).toContain('aria-live="polite"');
     expect(r.raw).toContain('prefers-reduced-motion');
     expect(r.raw).not.toContain('<fieldset disabled>');

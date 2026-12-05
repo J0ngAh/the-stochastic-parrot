@@ -3,6 +3,7 @@
 // made here, saved before the first POST that uses it, sent only in POST bodies, and shown once.
 
 import { wallBricks } from './boards.js';
+import { codeOf, firstShowing, pickPending, textFor, textOf, unclear } from './wallstate.js';
 
 const $ = (id) => document.getElementById(id);
 const KEY = 'wall-secret:'; // one localStorage record per secret, so two tabs never overwrite each other
@@ -47,17 +48,7 @@ async function post(path, body) {
     return { status: 0, body: null };
   }
 }
-const codeOf = (r) => (typeof r.body?.error?.code === 'string' ? r.body.error.code : null);
 const messageOf = (r) => (typeof r.body?.error?.message === 'string' ? r.body.error.message : 'The pub did not answer.');
-// The draft may or may not have committed: the status read decides before anything else is sent.
-const unclear = (r) => !r.body || r.status >= 500 || codeOf(r) === 'try_again' || codeOf(r) === 'turnstile_failed';
-/** The entry's text from an answer, only when the server sent it (visible entries only). */
-function textOf(body, entry) {
-  const texts = body?.untrusted_patron_data?.entries;
-  const id = String(entry?.entry_id);
-  const t = texts && Object.hasOwn(texts, id) ? texts[id] : null;
-  return t && typeof t.name === 'string' && typeof t.message === 'string' ? { name: t.name, message: t.message } : null;
-}
 
 // ---- records: { secret, created, shown } per secret; never the entry's text ----
 
@@ -83,6 +74,18 @@ function records() {
 }
 /** Throws when storage refuses: a draft is never sent with a secret the browser could not keep. */
 const save = (r) => localStorage.setItem(KEY + r.secret, JSON.stringify({ secret: r.secret, created: r.created, shown: !!r.shown }));
+function readRecord(secret) {
+  try {
+    return JSON.parse(localStorage.getItem(KEY + secret));
+  } catch {
+    return null;
+  }
+}
+/** Shows a confirmed entry's secret on this visit, unless this tab or another has shown it already. */
+function showOnce(r) {
+  if (firstShowing(r, readRecord(r.secret))) reveal.add(r.secret);
+  markShown(r);
+}
 function markShown(r) {
   r.shown = true;
   try {
@@ -100,11 +103,12 @@ function newSecret() {
 
 const cursors = [null]; // cursors[i]: the `before` for page i
 let page = 0;
-async function loadWall() {
+/** Shows page `target`; `page` moves only once it has loaded, so a failed read leaves the screen and the state as they were. */
+async function loadWall(target = page) {
   const newer = $('wall-newer');
   const older = $('wall-more');
   newer.disabled = older.disabled = true;
-  const before = cursors[page];
+  const before = cursors[target];
   let body = null;
   try {
     const res = await fetch(`/api/wall${before ? `?before=${encodeURIComponent(before)}` : ''}`, { signal: AbortSignal.timeout(15_000) });
@@ -117,6 +121,8 @@ async function loadWall() {
     $('wall-list-say').textContent = 'The Wall could not be read just now. Try again shortly.';
     return;
   }
+  page = target;
+  $('wall-list-say').textContent = '';
   const bricks = wallBricks(body);
   $('wall-list').replaceChildren(
     ...bricks.map((b) => {
@@ -131,20 +137,15 @@ async function loadWall() {
   older.hidden = !cursors[page + 1];
   $('wall-page').textContent = page || cursors[1] ? `Page ${page + 1}` : '';
 }
-$('wall-newer').addEventListener('click', () => {
-  if (page > 0) page--;
-  loadWall();
-});
-$('wall-more').addEventListener('click', () => {
-  if (cursors[page + 1]) page++;
-  loadWall();
-});
+$('wall-newer').addEventListener('click', () => page > 0 && loadWall(page - 1));
+$('wall-more').addEventListener('click', () => cursors[page + 1] && loadWall(page + 1));
 
 // ---- one entry, as draft, status, check and rewrite answers all describe it ----
 
 const known = new Map(); // secret -> { entry, text, say }
 const drawn = new Map(); // secret -> its card on the page
 const reveal = new Set(); // secrets shown on this visit (once: their records are marked shown)
+const rewrites = new Map(); // secret -> half-typed rewrite { name, message }, kept across redraws (memory only)
 let paying = null; // the secret whose entry fills the payment view
 
 function copyButton(label, value) {
@@ -223,16 +224,19 @@ function card(secret) {
   return art;
 }
 
-/** Store what an answer says about an entry and redraw its card. A check answer carries no text: the last one stays. */
-function learn(secret, body, say, keepText = true) {
-  const text = textOf(body, body.entry) ?? (keepText ? known.get(secret)?.text ?? null : null);
+/** Store what an answer says about an entry and redraw its card; a visible entry with no text known reads its status once. */
+function learn(secret, body, say, fromStatus = false) {
+  const { text, ask } = textFor(body, known.get(secret)?.text);
   known.set(secret, { entry: body.entry, text, say });
   const old = drawn.get(secret);
-  if (!old?.isConnected) return render();
-  const next = card(secret);
-  old.replaceWith(next);
-  drawn.set(secret, next);
-  if (say) next.querySelector('.say').focus();
+  if (!old?.isConnected) render();
+  else {
+    const next = card(secret);
+    old.replaceWith(next);
+    drawn.set(secret, next);
+    if (say) next.querySelector('.say').focus();
+  }
+  if (ask && !fromStatus) refresh(secret, say);
 }
 /** A message on a card, leaving the rest (and any half-typed rewrite) as it is. */
 function note(secret, text) {
@@ -275,16 +279,13 @@ function render() {
 
 /** A confirmed acceptance (new, replayed or recovered): the secret is shown the first time only. */
 function accepted(rec, body, message) {
-  if (!rec.shown) {
-    reveal.add(rec.secret);
-    markShown(rec);
-  }
+  showOnce(rec);
   if (pending?.secret === rec.secret) {
     pending = null; // the next draft gets a new secret
     mustCheck = false;
   }
   paying = rec.secret;
-  known.set(rec.secret, { entry: body.entry, text: textOf(body, body.entry), say: null });
+  known.set(rec.secret, { entry: body.entry, text: textOf(body), say: null });
   $('wall-form').reset();
   counters();
   $('wall-form').hidden = true;
@@ -365,17 +366,14 @@ $('wall-form').addEventListener('submit', async (ev) => {
     const token = widget !== null ? (window.turnstile.getResponse(widget) ?? '') : '';
     const r = await post('/wall/draft', { name, message, accept_rules: true, edit_secret: rec.secret, turnstile: token });
     if (r.status === 200 && r.body?.entry) {
-      accepted(rec, r.body, r.body.replayed ? 'Your entry was already drafted: here it is.' : 'Drafted. Pay within 24 hours to publish it.');
+      accepted(rec, r.body, r.body.replayed ? 'Your entry was already drafted: here it is.' : 'Drafted. Pay before the checkout ends to publish it.');
     } else if (codeOf(r) === 'conflict') {
       // That secret already has an entry (another tab's): show it, and draft this text with a new secret.
       pending = null;
       const s = await post('/wall/status', { edit_secret: rec.secret });
       if (s.status === 200 && s.body?.entry) {
-        if (!rec.shown) {
-          reveal.add(rec.secret);
-          markShown(rec);
-        }
-        learn(rec.secret, s.body, null);
+        showOnce(rec);
+        learn(rec.secret, s.body, null, true);
       }
       say('This browser had already drafted an entry with that secret (see Your entries). Send again to draft this text as a new entry.');
     } else if (unclear(r)) {
@@ -402,7 +400,7 @@ async function checkNow(secret, button) {
     learn(secret, r.body, messageOf(r)); // too_soon, already_final, daily_cap: the facts and the next time, no retry
   } else if (unclear(r)) {
     // Perhaps accepted before the answer was lost: read the status, never retry.
-    await refresh(secret, 'The pub could not confirm the check. This is the latest status.');
+    if ((await refresh(secret, 'The pub could not confirm the check. This is the latest status.')) !== 'found') button.disabled = false;
   } else {
     button.disabled = false;
     note(secret, messageOf(r));
@@ -421,6 +419,8 @@ function rewriteForm(secret) {
     input.id = `${id}-${field}`;
     input.name = field;
     input.required = true;
+    input.value = rewrites.get(secret)?.[field] ?? '';
+    input.addEventListener('input', () => rewrites.set(secret, { name: f.elements.name.value, message: f.elements.message.value }));
     wrap.append(l, input);
     f.append(wrap);
   }
@@ -436,10 +436,14 @@ function rewriteForm(secret) {
     b.disabled = true;
     const v = known.get(secret).entry.mod_version;
     const r = await post('/wall/rewrite', { edit_secret: secret, expected_version: v, name, message });
-    if (r.status === 200 && r.body?.entry) learn(secret, r.body, 'Rewritten. It waits for the landlord.', false);
-    else if (r.body?.entry) await refresh(secret, messageOf(r)); // stale_version and the rest: the state (and text, if visible) as it is now
-    else if (unclear(r)) await refresh(secret, 'The pub could not confirm the rewrite. This is the latest status.');
-    else {
+    if (r.status === 200 && r.body?.entry) {
+      rewrites.delete(secret);
+      learn(secret, r.body, 'Rewritten. It waits for the landlord.');
+    } else if (r.body?.entry || unclear(r)) {
+      // stale_version and the rest, or no clear answer: the state (and text, if visible) as it is now
+      const said = r.body?.entry ? messageOf(r) : 'The pub could not confirm the rewrite. This is the latest status.';
+      if ((await refresh(secret, said)) !== 'found') b.disabled = false;
+    } else {
       b.disabled = false;
       note(secret, messageOf(r));
     }
@@ -453,7 +457,7 @@ function rewriteForm(secret) {
 async function refresh(secret, say = null) {
   const r = await post('/wall/status', { edit_secret: secret });
   if (r.status === 200 && r.body?.entry) {
-    learn(secret, r.body, say, false);
+    learn(secret, r.body, say, true);
     return 'found';
   }
   if (codeOf(r) === 'not_found') return 'missing';
@@ -478,17 +482,10 @@ async function start() {
   }
   const recs = records();
   const found = await Promise.all(recs.map((r) => refresh(r.secret)));
+  ({ pending, mustCheck } = pickPending(recs, found));
   recs.forEach((r, i) => {
-    if (found[i] === 'found' && !r.shown) {
-      reveal.add(r.secret); // a draft whose answer was lost: recovered, and its secret shown this once
-      markShown(r);
-    }
+    if (found[i] === 'found' && !r.shown) showOnce(r); // a draft whose answer was lost: recovered, its secret shown this once
   });
-  // The newest unshown record the server did not confirm is a draft that may not have landed: the next one reuses
-  // its secret, reading its status first when that read failed.
-  const i = recs.findIndex((r, k) => !r.shown && found[k] !== 'found');
-  pending = i < 0 ? null : recs[i];
-  mustCheck = i >= 0 && found[i] === 'unknown';
   unread = found.includes('unknown');
   busy = false;
   submit.disabled = false;
