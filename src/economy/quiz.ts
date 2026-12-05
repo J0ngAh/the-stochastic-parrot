@@ -34,7 +34,7 @@ export function normaliseAnswer(raw: string): string {
     .trim();
 }
 
-function quizKey(version: number): string {
+export function quizKey(version: number): string {
   // shortcut: one key version so far; when the key is rotated, QUIZ_KEY_2 gets its own line here.
   const key = version === 1 ? env.QUIZ_KEY : undefined;
   if (!key) throw new Error(`quiz key version ${version} is not set`);

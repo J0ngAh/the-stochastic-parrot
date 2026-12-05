@@ -227,6 +227,12 @@ describe('answer_riddle', () => {
     expect(code(await a.answer(v1, 'stochastic parrot', 'r1'))).toBe('stale_riddle');
     await a.stand('bar', 'floor');
     expect(code(await a.answer(v2, 'echo', 'r2'))).toBe('wrong_room');
+    // A loaded riddle not yet opened answers like no riddle at all, so it is not revealed.
+    await a.stand('snug', 'bench');
+    const { version: ready } = (await db
+      .prepare(`INSERT INTO riddles (question, answer_macs, key_version, state) VALUES ('Soon?', '["x"]', 1, 'ready') RETURNING version`)
+      .first<{ version: number }>())!;
+    expect(code(await a.answer(ready, 'anything', 'r3'))).toBe('no_riddle');
     expect(await tries(a.id)).toBe(0);
     expect(await count('receipts WHERE patron_id = ?', a.id)).toBe(0);
   });

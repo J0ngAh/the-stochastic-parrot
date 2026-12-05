@@ -3,7 +3,7 @@ import { env } from 'cloudflare:workers';
 import * as z from 'zod';
 import { guard, type Patron } from '../auth';
 import { BARRELS, int, type Layout, shuffleLayout, standsIn } from '../economy/cellar';
-import { normaliseAnswer } from '../economy/quiz';
+import { normaliseAnswer, quizKey } from '../economy/quiz';
 import { answer, dayOf, receiptTime, REFUSALS, runMove } from '../economy/receipts';
 import { registerAction } from '../economy/registry';
 import { fail } from '../respond';
@@ -23,10 +23,7 @@ const ATTEMPTS = 3;
 const utf8 = new TextEncoder();
 /** hex(HMAC-SHA256(QUIZ_KEY_v, 'riddle:' ‖ version ‖ ':' ‖ normalised)): the quiz's key in a context of its own. */
 export async function riddleMac(version: number, normalised: string, keyVersion: number): Promise<string> {
-  // shortcut: one key version so far, as for the quiz; a rotated key gets its own line here and in quiz.ts.
-  const secret = keyVersion === 1 ? env.QUIZ_KEY : undefined;
-  if (!secret) throw new Error(`riddle key version ${keyVersion} is not set`);
-  const key = await crypto.subtle.importKey('raw', utf8.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const key = await crypto.subtle.importKey('raw', utf8.encode(quizKey(keyVersion)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const mac = await crypto.subtle.sign('HMAC', key, utf8.encode(`riddle:${version}:${normalised}`));
   return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
@@ -100,13 +97,15 @@ export async function answerRiddle(
     explain: async () => {
       const row = (await db
         .prepare(
-          `SELECT (SELECT state FROM riddles WHERE version = ?1) IS 'open' AS open,
+          `SELECT (SELECT state FROM riddles WHERE version = ?1) AS state,
              EXISTS (SELECT 1 FROM cellar_access WHERE patron_id = ?2) AS unlocked,
              (SELECT COUNT(*) FROM riddle_attempts WHERE patron_id = ?2 AND pub_day = strftime('%Y-%m-%d', 'now')) AS used`,
         )
         .bind(v, p.id)
-        .first<{ open: number; unlocked: number; used: number }>())!;
-      if (!row.open) return REFUSE.staleRiddle;
+        .first<{ state: string | null; unlocked: number; used: number }>())!;
+      // A loaded riddle not yet opened is no riddle to the patron: saying it is closed would reveal it.
+      if (row.state === 'loading' || row.state === 'ready') return REFUSE.noRiddle;
+      if (row.state !== 'open') return REFUSE.staleRiddle;
       if (row.unlocked) return REFUSE.unlocked;
       if (row.used >= ATTEMPTS) return REFUSE.noAttempts;
       if (!(await standsIn(db, p, SNUG))) return REFUSE.snug;
