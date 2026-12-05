@@ -138,7 +138,7 @@ type Me = {
 };
 type Other = { gallery_id: string; handle: string; spot: string; last_active_at: string; drink_until: string | null };
 type Claim = { spot: string; gallery_id: string };
-type Line = { id: number; text: string; created_at: string; reply_to_message_id: number | null; gallery_id: string; handle: string };
+type Line = { id: number; text: string; created_at: string; reply_to_message_id: number | null; gallery_id: string; handle: string | null };
 // One inbox row with its source, resolved by kind (one LEFT JOIN per source): null where the source is gone.
 type Item = {
   id: number;
@@ -187,8 +187,13 @@ const HERE = '(SELECT room FROM patrons WHERE id = ?1)';
 // A drink bought for oneself shows for 10 minutes, judged on D1's clock like the purchase.
 export const DRINK = `(SELECT strftime('%Y-%m-%dT%H:%M:%fZ', max(created_at), '+10 minutes') FROM drinks
   WHERE patron_id = patrons.id AND target = 'self' AND created_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-10 minutes')) AS drink_until`;
-const LINE = `SELECT m.id, m.text, m.created_at, m.reply_to_message_id, p.gallery_id, p.handle
-  FROM messages m JOIN patrons p ON p.id = m.patron_id WHERE m.room = ${HERE} AND m.hidden_at IS NULL`;
+// A regular's line is a message from 'house:<regular id>', with no patron row: it speaks as its regular id. Any
+// other line whose patron row is gone stays out.
+export const HOUSE = (m: string) => `${m}.patron_id LIKE 'house:%'`;
+export const SPEAKER = (m: string, p: string) => `COALESCE(${p}.gallery_id, CASE WHEN ${HOUSE(m)} THEN substr(${m}.patron_id, 7) END)`;
+const LINE = `SELECT m.id, m.text, m.created_at, m.reply_to_message_id, ${SPEAKER('m', 'p')} AS gallery_id, p.handle
+  FROM messages m LEFT JOIN patrons p ON p.id = m.patron_id
+  WHERE m.room = ${HERE} AND m.hidden_at IS NULL AND (p.id IS NOT NULL OR ${HOUSE('m')})`;
 
 // Today's quiz on D1's day, shown in a room with the quiz slate and in the gallery snapshot.
 export const TODAY_QUIZ = `SELECT id, question, strftime('%Y-%m-%dT%H:%M:%fZ', pub_day, '+1 day') AS closes_at FROM quizzes
@@ -227,7 +232,7 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
     db
       .prepare(
         `SELECT i.id, i.kind, i.created_at, m.id AS message_id, m.room, m.text,
-           COALESCE(mp.gallery_id, rp.gallery_id, xp.gallery_id) AS from_id,
+           COALESCE(${SPEAKER('m', 'mp')}, rp.gallery_id, xp.gallery_id) AS from_id,
            COALESCE(mp.handle, rp.handle, xp.handle) AS from_handle,
            r.pub_day, x.amount, n.id AS notice_id, n.title, n.bounty_base, n.payout, q.id AS quiz_id, w.prize,
            COALESCE(m.hidden_at, n.hidden_at) AS hidden_at
@@ -243,7 +248,7 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
          LEFT JOIN notices n ON n.id = CASE WHEN i.kind IN (${PROPOSAL_KINDS}) THEN i.source_id ELSE c.notice_id END
          LEFT JOIN quizzes q ON i.kind = 'quiz_result' AND q.id = i.source_id
          LEFT JOIN quiz_winners w ON w.quiz_id = q.id AND w.patron_id = me.id
-         WHERE me.id = ?1 AND i.created_at > ?2 AND (i.kind <> 'reply' OR mp.id IS NOT NULL) ORDER BY i.id`,
+         WHERE me.id = ?1 AND i.created_at > ?2 AND (i.kind <> 'reply' OR mp.id IS NOT NULL OR ${HOUSE('m')}) ORDER BY i.id`,
       )
       .bind(id, c.month),
     db.prepare(TODAY_QUIZ),
@@ -300,7 +305,7 @@ function view(roomId: string, rows: Rows, c: Clock, cellar: boolean): Framed {
   }
   const talk = [...rows.talk].sort((a, b) => a.id - b.id);
   out.untrusted_patron_data.talk = talk.map((m) => {
-    handles[m.gallery_id] = m.handle;
+    if (m.handle !== null) handles[m.gallery_id] = m.handle; // a regular has no handle: its name is server-owned
     return {
       message_id: String(m.id),
       speaker: m.gallery_id,
@@ -540,7 +545,7 @@ export async function say(
         `INSERT INTO inbox (recipient_id, kind, source_id, created_at)
          SELECT r.patron_id, 'reply', m.id, m.created_at
          FROM messages m JOIN messages r ON r.id = m.reply_to_message_id
-         WHERE m.patron_id = ?1 AND m.client_message_id = ?2 AND r.patron_id <> ?1
+         WHERE m.patron_id = ?1 AND m.client_message_id = ?2 AND r.patron_id <> ?1 AND NOT ${HOUSE('r')}
          ON CONFLICT DO NOTHING`,
       )
       .bind(p.id, cid),

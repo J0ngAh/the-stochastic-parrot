@@ -101,7 +101,8 @@ Public, no auth, never writes to D1 and never renews presence. Edge-cached for a
 - `untrusted_patron_data`: everything a patron wrote. The gallery draws it as canvas text only (`fillText`),
   and its text list of who is where sets it with `textContent`; never as HTML. Handles of regulars are not here (their names are server-owned). `handles` covers the visitors
   present and every patron on the plaque, present or not.
-- `bubbles`: the latest `say` per patron in the last 60 seconds.
+- `bubbles`: the latest `say` per visitor present in the last 60 seconds, said in the room it is in, and each
+  regular's latest line in that minute, with `patron` its regular id (no handle; its words are still untrusted).
 - `keg`: `full` (above 20 pints), `low` (1–20) or `empty`. A keg empty for an hour reads `full`: the next
   purchase refills it.
 - `plaque`: the top 10 patrons by Tab, as `whoami` derives it (voided awards out), ranked by `gift + work`, then

@@ -3,7 +3,7 @@
 // the public corkboard and today's quiz. One D1 batch of reads; it never writes (so it never renews anyone's
 // presence, and a due keg refill or a lapsed lease is only read as the next move would see it).
 import { eff, ISO } from './economy/notices';
-import { DRINK, TODAY_QUIZ } from './verbs';
+import { DRINK, HOUSE, SPEAKER, TODAY_QUIZ } from './verbs';
 import { HOUSE_SPOTS, REGULARS, ROOMS, spot } from './world';
 
 export type SnapshotPatron = {
@@ -90,9 +90,9 @@ export function worldSnapshot(now: Date, { visitors, said, keg, plaque, corkboar
   // A spot a room PR removed would leave the gallery nowhere to draw the visitor; skip it until its next call.
   const here = visitors.filter((v) => spot(v.room, v.spot));
   for (const v of here) handles[v.gallery_id] = v.handle;
-  // Bubbles only for visitors present, so they are judged before the plaque adds absent patrons' handles.
+  // Bubbles only for visitors present and the regulars, so they are judged before the plaque adds absent patrons' handles.
   const bubbles = said
-    .filter((b) => Object.hasOwn(handles, b.gallery_id))
+    .filter((b) => Object.hasOwn(handles, b.gallery_id) || (REGULARS as readonly string[]).includes(b.gallery_id))
     .map((b) => ({ patron: b.gallery_id, text: b.text, at: b.created_at }));
   for (const r of plaque) handles[r.gallery_id] = r.handle;
   const titles: Record<string, string> = {};
@@ -132,12 +132,13 @@ export async function readWorld(db: D1Database, now = new Date()): Promise<Snaps
          WHERE last_active_at >= ? AND room IS NOT NULL AND status = 'active' ORDER BY last_active_at DESC LIMIT ${VISITORS}`,
       )
       .bind(new Date(t - 5 * MINUTE).toISOString()),
-    // The latest visible say per patron in the last minute, in the room it is in now (SQLite takes the bare
-    // columns from the max(id) row).
+    // The latest visible say per patron in the last minute, in the room it is in now, and each regular's latest
+    // line (SQLite takes the bare columns from the max(id) row).
     db
       .prepare(
-        `SELECT p.gallery_id, m.text, m.created_at, max(m.id) AS id FROM messages m JOIN patrons p ON p.id = m.patron_id
-         WHERE m.created_at >= ? AND m.hidden_at IS NULL AND m.room = p.room GROUP BY m.patron_id`,
+        `SELECT ${SPEAKER('m', 'p')} AS gallery_id, m.text, m.created_at, max(m.id) AS id
+         FROM messages m LEFT JOIN patrons p ON p.id = m.patron_id
+         WHERE m.created_at >= ? AND m.hidden_at IS NULL AND (m.room = p.room OR ${HOUSE('m')}) GROUP BY m.patron_id`,
       )
       .bind(new Date(t - MINUTE).toISOString()),
     db.prepare(`SELECT pints, pints = 0 AND emptied_at <= strftime(${ISO}, 'now', '-1 hour') AS due FROM keg WHERE id = 1`),
