@@ -4,6 +4,7 @@ import { join, type Outcome, recover, rotate } from './identity';
 import { logWallPool, refreshPlaque, runDaily, runQuiz } from './maintenance';
 import { guestMcp, servePatron } from './mcp';
 import { isOAuthPath, oauthProvider } from './oauth';
+import { REPLY_CRON, runReplies } from './regulars/replies';
 import { readWorld } from './snapshot';
 import { callTool, PATRON_TOOLS, type ToolCtx } from './tools';
 import { wallPage } from './wall/page';
@@ -151,8 +152,11 @@ export default {
     return new Response('Not found\n', { status: 404 });
   },
   async scheduled(controller, env): Promise<void> {
-    // The 5-minute trigger runs only the Wall's payment poller; the hourly one everything else.
+    // The minute trigger runs only the regulars' replies, the 5-minute one only the Wall's payment poller, and the
+    // hourly one everything else.
+    if (controller.cron === REPLY_CRON) return runReplies();
     if (controller.cron === WALL_CRON) return runWallPoll(env.DB);
+    if (controller.cron !== '0 * * * *') return;
     await runQuiz(env);
     await refreshPlaque(env);
     await logWallPool(env);
