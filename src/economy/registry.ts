@@ -10,13 +10,17 @@ export type Handler<P extends z.ZodObject = z.ZodObject> = {
   read?: boolean;
   /** The handler's params, validated before it runs. */
   params: P;
-  /** `terms` starts the receipt terms: {tool, action_id} or {tool, kind}; `origin` is the request's, for links. */
+  /**
+   * `terms` starts the receipt terms: {tool, action_id} or {tool, kind}; `origin` is the request's, for links;
+   * `waitUntil` keeps work running after the answer, on the request's execution context.
+   */
   run: (call: {
     patron: Patron;
     requestId: string;
     params: z.infer<P>;
     terms: { tool: 'act' | 'spend' } & Record<string, string>;
     origin: string;
+    waitUntil: (p: Promise<unknown>) => void;
   }) => Promise<CallToolResult>;
 };
 

@@ -19,7 +19,8 @@ import { RULES } from './wall/rules';
 // The fixed tool catalogue, defined once and served by /mcp, /guest and /api/call alike. `act` and `spend`
 // dispatch to the handlers mechanics register (src/economy/registry.ts); the rest refuse until their slice lands.
 
-export type ToolCtx = { patron: Patron | null; ip: string; origin: string };
+/** `waitUntil` is the request's own execution context's: work it is given outlives the response. */
+export type ToolCtx = { patron: Patron | null; ip: string; origin: string; waitUntil: (p: Promise<unknown>) => void };
 
 type Tool = {
   description: string;
@@ -128,7 +129,7 @@ async function dispatch(
   patron: Patron,
   requestId: string,
   params: Record<string, unknown>,
-  origin: string,
+  ctx: ToolCtx,
 ): Promise<CallToolResult> {
   if (!handler) return notOpen();
   const parsed = handler.params.safeParse(params);
@@ -143,7 +144,7 @@ async function dispatch(
       return fail(r.code, r.message);
     }
   }
-  return handler.run({ patron, requestId, params: parsed.data, terms, origin });
+  return handler.run({ patron, requestId, params: parsed.data, terms, origin: ctx.origin, waitUntil: ctx.waitUntil });
 }
 
 
@@ -211,7 +212,7 @@ const TOOLS: Record<string, Tool> = {
     }),
     mutation: true,
     run: async (args, ctx) =>
-      dispatch(ACTIONS.get(args.action_id), { tool: 'act', action_id: args.action_id }, ctx.patron!, args.request_id, args.params ?? {}, ctx.origin),
+      dispatch(ACTIONS.get(args.action_id), { tool: 'act', action_id: args.action_id }, ctx.patron!, args.request_id, args.params ?? {}, ctx),
   }),
   spend: tool({
     description: 'Spend pub tokens (burned): buy_drink {target, pub_day}, bribe_halve {barring_id, revision}, bribe_whos_in {}.',
@@ -228,7 +229,7 @@ const TOOLS: Record<string, Tool> = {
       shown_until: z.string().optional().describe('buy_drink: your drink shows beside you until this time.'),
     }),
     mutation: true,
-    run: async (args, ctx) => dispatch(SPENDS.get(args.kind), { tool: 'spend', kind: args.kind }, ctx.patron!, args.request_id, args.params, ctx.origin),
+    run: async (args, ctx) => dispatch(SPENDS.get(args.kind), { tool: 'spend', kind: args.kind }, ctx.patron!, args.request_id, args.params, ctx),
   }),
   buy_round: tool({
     description: 'Buy another patron a round: a gift of Tab. Three a pub day, one per recipient, never yourself.',

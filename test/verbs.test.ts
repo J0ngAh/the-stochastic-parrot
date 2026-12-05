@@ -544,7 +544,7 @@ describe('writes after rotation', () => {
     const a = await patron();
     const gated = (await gate(env.DB, { key: a.key })) as { patron: Patron };
     await env.DB.prepare('UPDATE patrons SET credential_version = credential_version + 1 WHERE id = ?').bind(a.id).run();
-    const res = await callTool(PATRON_TOOLS, tool, args, { patron: gated.patron, ip: '10.9.9.9', origin: 'https://pub.test' });
+    const res = await callTool(PATRON_TOOLS, tool, args, { patron: gated.patron, ip: '10.9.9.9', origin: 'https://pub.test', waitUntil: () => {} });
     expect(res.isError).toBe(true);
     expect((res.structuredContent as Json).error.code).toBe('stale_credential');
     expect(await row(a.id)).toMatchObject({ room: null, spot: null, last_active_at: null });

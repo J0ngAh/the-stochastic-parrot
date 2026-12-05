@@ -61,7 +61,7 @@ export default {
   async fetch(request, env, executionCtx): Promise<Response> {
     const url = new URL(request.url);
     const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
-    const ctx = { ip, origin: url.origin };
+    const ctx = { ip, origin: url.origin, waitUntil: (p: Promise<unknown>) => executionCtx.waitUntil(p) };
     // The asset layer answers / before the Worker in dev and production; this keeps the Worker's / the same.
     if (url.pathname === '/') return env.ASSETS.fetch(request);
     // The gallery's public reads carry no keys, so they answer over plain http too, like the page itself.
