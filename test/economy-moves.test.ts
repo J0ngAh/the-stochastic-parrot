@@ -226,6 +226,29 @@ describe('spend buy_drink', () => {
     expect(await balance(a.id)).toBe(1);
   });
 
+  it('leaves a free pint out of the cooldown and its explanation (row 41)', async () => {
+    const a = await patron();
+    await fund(a.id, 2);
+    // The keg changer's free pint a minute ago, on D1's clock.
+    const free = (request_id: string) =>
+      db
+        .prepare(
+          `INSERT INTO drinks (patron_id, request_id, target, pub_day, generation, created_at, free)
+           VALUES (?, ?, 'self', strftime('%Y-%m-%d', 'now'), 1, strftime(${ISO}, 'now', '-1 minute'), 1)`,
+        )
+        .bind(a.id, request_id)
+        .run();
+    await free('k1');
+    // A dry keg after a free pint answers keg_empty, not cooldown.
+    await setKeg(0, ago(1));
+    expect(code(await a.drink('d1'))).toBe('keg_empty');
+    await setKeg(40);
+    expect(code(await a.drink('d1'))).toBeUndefined();
+    expect([await balance(a.id), (await keg()).pints]).toEqual([1, 39]);
+    // The paid drink does start the cooldown.
+    expect(code(await a.drink('d2'))).toBe('cooldown');
+  });
+
   it('the last pint empties the keg; an empty keg refuses without charge until the house refills it after an hour', async () => {
     const a = await patron();
     const b = await patron();

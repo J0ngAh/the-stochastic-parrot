@@ -30,7 +30,7 @@ registerSpend('buy_drink', {
           `SELECT ?1 = strftime('%Y-%m-%d', 'now') AS today, (SELECT pints FROM keg WHERE id = 1) AS pints,
              (SELECT emptied_at <= strftime(${ISO}, 'now', '-1 hour') FROM keg WHERE id = 1) AS due,
              (SELECT strftime(${ISO}, max(created_at), '+10 minutes') FROM drinks
-              WHERE patron_id = ?2 AND target = 'self' AND created_at > strftime(${ISO}, 'now', '-10 minutes')) AS next`,
+              WHERE patron_id = ?2 AND target = 'self' AND free = 0 AND created_at > strftime(${ISO}, 'now', '-10 minutes')) AS next`,
         )
         .bind(params.pub_day, p.id)
         .first<{ today: number; pints: number; due: number | null; next: string | null }>())!;
@@ -46,10 +46,10 @@ registerSpend('buy_drink', {
       terms: { ...terms, target: 'self', pub_day: params.pub_day },
       statements: [
         guard(db, `(SELECT 1) WHERE ? = ${day.sql}`, params.pub_day, ...day.binds),
-        // The cooldown, judged before this drink's row exists.
+        // The cooldown, judged before this drink's row exists. Only paid drinks count: a free pint is cosmetic.
         guard(
           db,
-          `(SELECT 1) WHERE NOT EXISTS (SELECT 1 FROM drinks WHERE patron_id = ? AND target = 'self'
+          `(SELECT 1) WHERE NOT EXISTS (SELECT 1 FROM drinks WHERE patron_id = ? AND target = 'self' AND free = 0
              AND created_at > strftime(${ISO}, ${t.sql}, '-10 minutes'))`,
           p.id,
           ...t.binds,
