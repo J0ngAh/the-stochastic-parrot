@@ -452,8 +452,8 @@ describe('look: the house views', () => {
     r = await a.mcp('look');
     expect(r.structuredContent.riddle).toMatchObject({ version, question: 'What has keys but opens no locks?', attempts_left: 2, unlocked: false });
     expect(JSON.stringify(r)).not.toMatch(/MAC-SENTINEL|OLD-MAC|Retired one/);
-    expect(ids(r.structuredContent)).not.toContain('answer_riddle'); // no handler yet
-    expect(r.structuredContent.riddle.note).toBe('The Shoggoth is not taking answers yet.');
+    expect(ids(r.structuredContent)).toContain('answer_riddle');
+    expect(r.structuredContent.riddle.note).toBe('Answer with act answer_riddle: 3 tries a pub day. The right answer opens the Cellar, for good.');
 
     await grant(a.id);
     const unlocked = (await a.call('look')).structuredContent.riddle;
@@ -493,7 +493,7 @@ describe('look: the house views', () => {
     expect((await world()).keg).toBe('full');
     await db.prepare('UPDATE keg SET pints = 3, emptied_at = NULL WHERE id = 1').run();
     expect((await a.call('look')).structuredContent.keg).toEqual({ state: 'not_empty', generation: 7 });
-    expect(ids(v)).toEqual([]); // search_barrel and change_keg have no handler yet
+    expect(ids(v)).toEqual(['search_barrel', 'change_keg']);
     expect((await other.call('look')).structuredContent).not.toHaveProperty('barrels');
   });
 
@@ -522,7 +522,7 @@ describe('look: the house views', () => {
   it('lists a house move or a bribe only once its handler is registered, and a halve only while unhalved', async () => {
     const a = await patron();
     const stub = { params: {} } as unknown as Handler;
-    const added = ['answer_riddle', 'search_barrel', 'change_keg'];
+    const added: string[] = []; // the house's own moves are registered for real
     try {
       for (const x of added) ACTIONS.set(x, stub);
       for (const x of ['bribe_halve', 'bribe_whos_in']) SPENDS.set(x, stub);
