@@ -8,11 +8,17 @@ interface Env {
   QUIZ_KEY: string;
   /** Turnstile's secret for the /wall form's widget. Unset: the form is disabled and drafts answer 503. */
   TURNSTILE_SECRET?: string;
+  /** The Workers AI model the regulars reply with. Unset: no reply is reserved, retried or asked for. */
+  REPLY_MODEL?: string;
+  /** That model's highest usable sampling temperature; Temperature's clock-driven value is capped at it. */
+  REPLY_TEMPERATURE_CAP?: string;
 }
 declare namespace Cloudflare {
   interface Env {
     GITHUB_READ_TOKEN: string;
     QUIZ_KEY: string;
     TURNSTILE_SECRET?: string;
+    REPLY_MODEL?: string;
+    REPLY_TEMPERATURE_CAP?: string;
   }
 }

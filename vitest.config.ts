@@ -5,6 +5,9 @@ export default defineConfig(async () => ({
   plugins: [
     cloudflareTest({
       wrangler: { configPath: './wrangler.jsonc' },
+      // Workers AI has no local simulator: with remote bindings on, the pool would open a session to the account
+      // (and fail without credentials in CI). Tests inject a fake speak and never reach env.AI.
+      remoteBindings: false,
       miniflare: {
         // Dummies for tests: GITHUB_READ_TOKEN (the GitHub fetch is stubbed), QUIZ_KEY and TURNSTILE_SECRET (siteverify
         // is faked; not the always-pass test secret, so the action and hostname checks run); production's are Worker secrets.
