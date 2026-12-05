@@ -371,7 +371,7 @@ $('wall-form').addEventListener('submit', async (ev) => {
       say('This browser had already drafted an entry with that secret (see Your entries). Send again to draft this text as a new entry.');
     } else if (unclear(r)) {
       mustCheck = true;
-      if (await settle()) say(`${messageOf(r)} Nothing was drafted: do the human check again and resend.`);
+      if (await settle()) say(codeOf(r) === 'turnstile_failed' ? messageOf(r) : 'Nothing was drafted. Send again when ready.');
     } else {
       say(messageOf(r));
     }

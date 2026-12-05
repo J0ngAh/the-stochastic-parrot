@@ -338,8 +338,8 @@ a { color: var(--amber); }
 .label { font: 600 0.8rem var(--mono); text-transform: uppercase; letter-spacing: 0.12em; color: var(--amber); margin: 0 0 0.75rem; }
 .bricks { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 0.6rem; }
 .brick { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 0.9rem 1rem; overflow-wrap: anywhere; }
-.brick p { margin: 0; font: 1.05rem/1.45 var(--serif); }
-.brick .who { margin-top: 0.5rem; font: 0.8rem var(--mono); color: var(--amber); }
+.brick p:first-child { margin: 0; font: 1.05rem/1.45 var(--serif); }
+.who { margin: 0.5rem 0 0; font: 0.8rem var(--mono); color: var(--amber); }
 .pager { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin: 0.9rem 0 1.25rem; font-size: 0.8rem; color: var(--muted); }
 .pager button { background: none; border: 0; color: var(--ink); font: inherit; letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer; padding: 0.4rem 0; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 1.25rem; }
@@ -354,7 +354,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .count[data-over] { color: var(--red); }
 .rules { background: var(--field); border: 1px solid var(--line); border-radius: 12px; padding: 0.9rem 1rem; margin: 0.9rem 0; }
 .rules ul { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 0.3rem 1.5rem; font-size: 0.85rem; }
-.rules p { margin: 0.75rem 0 0; font-size: 0.75rem; color: var(--muted); }
+.rules #wall-rules { margin: 0.75rem 0 0; font-size: 0.75rem; color: var(--muted); }
 .accept { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; margin: 0.9rem 0; }
 .accept label { text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.85rem; }
 .accept input { width: 1.2rem; height: 1.2rem; accent-color: var(--amber); vertical-align: middle; margin: 0 0.5rem 0 0; }
@@ -362,6 +362,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .submit { width: 100%; }
 .entry button, .ghost { background: none; color: var(--amber); border: 1px solid var(--amber); padding: 0.5rem 0.9rem; font-size: 0.85rem; }
 button:disabled, fieldset:disabled { opacity: 0.55; cursor: not-allowed; }
+#wall-result > h2 { margin: 1rem 0 0.75rem; color: var(--amber); }
 .say { min-height: 1.5em; margin: 0.75rem 0 0; color: var(--muted); }
 .closed { color: var(--amber); }
 .back { text-align: center; margin: 2.5rem 0; font: clamp(1.6rem, 6vw, 2.6rem)/1.2 var(--serif); }
@@ -373,7 +374,7 @@ button:disabled, fieldset:disabled { opacity: 0.55; cursor: not-allowed; }
 .entry { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 1rem 1.1rem; margin: 0 0 0.9rem; overflow-wrap: anywhere; }
 .entry h3 { font: 600 0.85rem var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--amber); margin: 0 0 0.5rem; }
 .entry p, .entry dl { margin: 0.4rem 0; }
-.entry dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.15rem 1rem; font-size: 0.85rem; }
+.entry dl { display: grid; grid-template-columns: fit-content(60%) 1fr; gap: 0.15rem 1rem; font-size: 0.85rem; }
 .entry dt { color: var(--muted); }
 .entry dd { margin: 0; }
 .entry code, .secret code { font-size: 0.95rem; word-break: break-all; color: var(--ink); }
@@ -382,6 +383,7 @@ button:disabled, fieldset:disabled { opacity: 0.55; cursor: not-allowed; }
 .secret { border: 1px dashed var(--amber); border-radius: 12px; padding: 0.75rem 0.9rem; margin: 0.6rem 0; }
 .secret strong { color: var(--amber); }
 footer { border-top: 1px solid var(--line); margin-top: 2rem; padding-top: 1rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; font-size: 0.8rem; color: var(--muted); }
+@media (max-width: 480px) { body { padding: 1rem 0.6rem; } .panel { padding: 0.75rem; } .card { padding: 0.9rem; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
 `;
 
