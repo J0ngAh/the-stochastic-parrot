@@ -13,6 +13,8 @@ export default defineConfig(async () => ({
           GITHUB_READ_TOKEN: 'test-github-token',
           QUIZ_KEY: 'test-quiz-key-v1',
           TURNSTILE_SECRET: 'test-turnstile-secret',
+          // Cloudflare's always-pass test site key, not the production widget's.
+          TURNSTILE_SITE_KEY: '1x00000000000000000000AA',
         },
         // Tests only: a database that migration tests build from an older schema.
         d1Databases: { SCRATCH_DB: 'scratch' },
