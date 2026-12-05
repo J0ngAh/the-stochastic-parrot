@@ -24,7 +24,8 @@ const apiHandler = {
     if (!auth.scope.includes('pub')) return insufficientScope(auth, ['pub']);
     const gated = await gate(env.DB, { patronId: props.patron_id, version: props.credential_version });
     const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
-    return servePatron(request, gated, { ip, origin: new URL(request.url).origin });
+    // This route builds its own tool context, so it binds the execution context the provider passed through.
+    return servePatron(request, gated, { ip, origin: new URL(request.url).origin, waitUntil: (p) => ctx.waitUntil(p) });
   },
 };
 

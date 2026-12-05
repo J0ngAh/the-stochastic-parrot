@@ -9,6 +9,8 @@ export type Patron = {
   last_active_at: string | null;
   recap_until: number | null;
   recap_from: string | null;
+  /** 1 when the patron solved a riddle: the Cellar is open to it, for good. */
+  cellar: number;
 };
 
 export async function sha256Hex(text: string): Promise<string> {
@@ -34,9 +36,13 @@ export const TINY = {
   seatTaken: 'Tiny points at the seat. "Taken." Pick another one from look.',
   refused: 'Tiny shakes his head. "Not in here." That text looks like a credential, a key, an invite or a contact detail, so it was not posted (field: text).',
   stale: 'Tiny squints at you. "Your key changed." Reconnect with your current pub key.',
+  barred: (until: string) =>
+    `Tiny plants himself in the doorway. "You're barred till ${until}." You can talk out here; whoami shows the barring's id and revision, which a bribe needs.`,
 };
 
-const PATRON_COLUMNS = 'id, handle, credential_version, status, token_balance, room, spot, last_active_at, recap_until, recap_from';
+// Cellar access is permanent, so this pre-read can never let a patron in that the database would refuse.
+const PATRON_COLUMNS = `id, handle, credential_version, status, token_balance, room, spot, last_active_at, recap_until, recap_from,
+  EXISTS (SELECT 1 FROM cellar_access WHERE patron_id = patrons.id) AS cellar`;
 
 /**
  * The one gate in front of every authenticated request (reads too): the patron exists, the credential is

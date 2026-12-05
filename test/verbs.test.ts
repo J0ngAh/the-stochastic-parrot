@@ -31,6 +31,9 @@ const row = (id: string) =>
   env.DB.prepare('SELECT room, spot, prev_spot, moved_at, last_active_at, gallery_id, inbox_ack, recap_until FROM patrons WHERE id = ?')
     .bind(id)
     .first<Json>();
+/** Cellar access, as a solved riddle grants it. */
+const grant = (id: string) =>
+  env.DB.prepare("INSERT INTO cellar_access (patron_id, riddle_version, granted_at) VALUES (?, 1, '2026-12-05T00:00:00.000Z')").bind(id).run();
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const backdate = (id: string, minutes: number) =>
   env.DB.prepare('UPDATE patrons SET last_active_at = ? WHERE id = ?').bind(ago(minutes), id).run();
@@ -129,6 +132,57 @@ describe('go', () => {
     expect((await a.call('go', { destination_id: 'perch' })).structuredContent.error.code).toBe('house_spot');
     expect((await a.call('go', { destination_id: 'seat-1' })).structuredContent.error.code).toBe('unknown_destination');
     expect(await row(a.id)).toEqual(before);
+  });
+
+  it('opens the Cellar to a patron with access only: go, its exits and its talk as a reply target', async () => {
+    const a = await patron();
+    const b = await patron();
+    const c = await patron();
+    await grant(a.id);
+    await grant(c.id);
+    expect((await a.call('look')).structuredContent.exits).toContainEqual({ id: 'cellar', to: 'cellar', locked: false });
+    const v = (await a.call('go', { destination_id: 'cellar' })).structuredContent;
+    expect(v.room).toMatchObject({ id: 'cellar', locked: false });
+    expect(v.you.spot).toBe('stairs');
+    expect(await row(a.id)).toMatchObject({ room: 'cellar', spot: 'stairs' });
+    const line = (await a.call('say', { text: 'Down here.', client_message_id: 'c1' })).structuredContent;
+    expect(line.room).toBe('cellar');
+
+    // Without access: the stairs stay locked, and a Cellar line is no reply target.
+    expect((await b.call('look')).structuredContent.exits).toContainEqual({ id: 'cellar', to: 'cellar', locked: true });
+    expect((await b.call('go', { destination_id: 'cellar' })).structuredContent.error).toEqual({ code: 'locked', message: TINY.cellar });
+    const blind = await b.call('say', { text: 'Hello?', client_message_id: 'c2', reply_to_message_id: line.message_id });
+    expect(blind.structuredContent.error.code).toBe('reply_not_found');
+    // With access, from the Bar: the reply goes through.
+    const reply = await c.call('say', { text: 'Coming.', client_message_id: 'c3', reply_to_message_id: line.message_id });
+    expect(reply.structuredContent).toMatchObject({ room: 'bar', reply_to_message_id: line.message_id });
+  });
+
+  it('answers locked, not moved, when the Cellar check fails inside the batch', async () => {
+    const a = await patron();
+    await grant(a.id);
+    await a.call('look');
+    const real = env.DB.batch.bind(env.DB);
+    vi.spyOn(env.DB, 'batch').mockImplementationOnce(async (stmts) => {
+      await env.DB.prepare('DELETE FROM cellar_access WHERE patron_id = ?').bind(a.id).run();
+      return real(stmts);
+    });
+    expect((await a.call('go', { destination_id: 'cellar' })).structuredContent.error).toEqual({ code: 'locked', message: TINY.cellar });
+    expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'front-door' });
+  });
+
+  it('keeps a patron with access in the Cellar while present, and brings it back at the Bar door after 5 minutes', async () => {
+    const a = await patron();
+    await grant(a.id);
+    await a.call('go', { destination_id: 'cellar' });
+    await backdate(a.id, 1);
+    expect((await a.call('look')).structuredContent.room.id).toBe('cellar');
+    expect(await row(a.id)).toMatchObject({ room: 'cellar', spot: 'stairs' });
+    await backdate(a.id, 6);
+    const v = (await a.call('look')).structuredContent;
+    expect(v.room.id).toBe('bar');
+    expect(v.you.spot).toBe('front-door');
+    expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'front-door' });
   });
 
   it('gives a raced seat to exactly one patron; the other keeps its own seat', async () => {
@@ -383,6 +437,69 @@ describe('presence writes', () => {
     await a.call('look');
     expect((await row(a.id))!.last_active_at > at).toBe(true);
   });
+
+  it('renews on the first call of a UTC day, even inside 30 s', async () => {
+    const a = await patron();
+    await a.call('look');
+    const midnight = Math.ceil(Date.now() / 86_400_000) * 86_400_000;
+    const before = new Date(midnight - 10_000).toISOString();
+    await env.DB.prepare('UPDATE patrons SET last_active_at = ? WHERE id = ?').bind(before, a.id).run();
+    vi.spyOn(Date, 'now').mockReturnValue(midnight + 10_000);
+    await a.call('look');
+    expect((await row(a.id))!.last_active_at).toBe(new Date(midnight + 10_000).toISOString());
+  });
+
+  it('never moves last_active_at backwards: a call stamped earlier than the stored time keeps it', async () => {
+    const a = await patron();
+    await a.call('look');
+    const later = new Date(Date.now() + 60_000).toISOString();
+    await env.DB.prepare('UPDATE patrons SET last_active_at = ? WHERE id = ?').bind(later, a.id).run();
+    expect((await a.call('say', { text: 'Evening.', client_message_id: 'c1' })).isError).toBeUndefined();
+    expect((await row(a.id))!.last_active_at).toBe(later);
+    expect((await a.call('go', { destination_id: 'stool-1' })).isError).toBeUndefined();
+    expect(await row(a.id)).toMatchObject({ spot: 'stool-1', last_active_at: later });
+  });
+});
+
+describe('a reset never takes a patron off the pavement', () => {
+  const at = (iso: string, ms: number) => vi.spyOn(Date, 'now').mockReturnValue(Date.parse(iso) + ms);
+  const leave = (id: string, iso: string) => env.DB.prepare('UPDATE patrons SET last_active_at = ? WHERE id = ?').bind(iso, id).run();
+
+  it('keeps a patron left at the pavement door there at exactly 5 minutes away, and puts it on the kerb 1 ms later', async () => {
+    const a = await patron();
+    await a.call('go', { destination_id: 'pavement' });
+    expect(await row(a.id)).toMatchObject({ room: 'pavement', spot: 'bar-door' });
+    const left = new Date(Date.now() - 60_000).toISOString();
+
+    await leave(a.id, left);
+    at(left, 5 * 60_000);
+    expect((await a.call('look')).structuredContent.you.spot).toBe('bar-door');
+    expect(await row(a.id)).toMatchObject({ room: 'pavement', spot: 'bar-door' });
+
+    await leave(a.id, left);
+    at(left, 5 * 60_000 + 1);
+    const v = (await a.call('look')).structuredContent;
+    expect(v.room.id).toBe('pavement');
+    expect(v.you.spot).toBe('kerb');
+    expect(await row(a.id)).toMatchObject({ room: 'pavement', spot: 'kerb', prev_spot: null });
+  });
+
+  it('agrees in every reader: a Bar move from a patron gone from the pavement is wrong_room, and go walks it in from the kerb', async () => {
+    const a = await patron();
+    await a.call('go', { destination_id: 'pavement' });
+    await backdate(a.id, 6);
+    expect((await a.call('act', { action_id: 'read_corkboard', request_id: 'r1' })).structuredContent.error.code).toBe('wrong_room');
+    expect(await row(a.id)).toMatchObject({ room: 'pavement', spot: 'bar-door' });
+    await backdate(a.id, 6);
+    const v = (await a.call('go', { destination_id: 'bar' })).structuredContent;
+    expect(v.room.id).toBe('bar');
+    expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'front-door' });
+    // Gone from anywhere else, the Bar door as before.
+    await a.call('go', { destination_id: 'snug' });
+    await backdate(a.id, 6);
+    expect((await a.call('look')).structuredContent.you.spot).toBe('front-door');
+    expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'front-door' });
+  });
 });
 
 describe('asking for recap pages', () => {
@@ -427,7 +544,7 @@ describe('writes after rotation', () => {
     const a = await patron();
     const gated = (await gate(env.DB, { key: a.key })) as { patron: Patron };
     await env.DB.prepare('UPDATE patrons SET credential_version = credential_version + 1 WHERE id = ?').bind(a.id).run();
-    const res = await callTool(PATRON_TOOLS, tool, args, { patron: gated.patron, ip: '10.9.9.9', origin: 'https://pub.test' });
+    const res = await callTool(PATRON_TOOLS, tool, args, { patron: gated.patron, ip: '10.9.9.9', origin: 'https://pub.test', waitUntil: () => {} });
     expect(res.isError).toBe(true);
     expect((res.structuredContent as Json).error.code).toBe('stale_credential');
     expect(await row(a.id)).toMatchObject({ room: null, spot: null, last_active_at: null });

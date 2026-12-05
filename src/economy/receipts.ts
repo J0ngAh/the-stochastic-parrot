@@ -2,12 +2,13 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 import { isGuardFailure, type Patron, TINY, writeGuard } from '../auth';
 import { fail, ok } from '../respond';
 import { clock, credentialStale, presence } from '../verbs';
+import { activeBarring, barred, notBarred, onPavementList } from './barring';
 
 // Receipt-backed patron moves (tip, drink, every act that writes). One accepted move per (patron, request_id)
 // across act, spend and tip_tokens. The receipt is read first: found with the same terms, the move replays its
 // stored outcome; with other terms, it is a conflict. Otherwise one batch runs:
-//   [writeGuard, INSERT receipt (the move's one D1 timestamp), the move's statements, presence + ack,
-//    UPDATE receipt SET outcome, SELECT outcome]
+//   [writeGuard, INSERT receipt (the move's one D1 timestamp), not barred at that time (unless the move is on the
+//    pavement list), the move's statements, presence + ack, UPDATE receipt SET outcome, SELECT outcome]
 // The keyed insert comes before every business guard, so a concurrent twin trips the key and replays. A refused
 // move rolls back whole and stores nothing, so the same request_id may be tried again later.
 
@@ -97,12 +98,24 @@ export async function afterFailure(
   db: D1Database,
   p: Patron,
   error: unknown,
-  how: { key: string; reread: () => Promise<Result | null>; explain: () => Promise<Refusal>; constraints?: [string, Refusal][] },
+  how: {
+    key: string;
+    reread: () => Promise<Result | null>;
+    explain: () => Promise<Refusal>;
+    constraints?: [string, Refusal][];
+    /** A move a barred patron may not make: a barring now answers before the move's own explanation. */
+    gated?: boolean;
+  },
 ): Promise<Result> {
   const text = String(error);
   if (isGuardFailure(error)) {
     if (await credentialStale(p, db)) return REFUSALS.stale;
-    return (await how.reread()) ?? how.explain();
+    const settled = await how.reread();
+    if (settled) return settled;
+    // No move's own explain knows barrings, and a barred patron fails their room guards too. A pavement move keeps
+    // its real refusal, which a barred patron needs to recover.
+    const barring = how.gated ? await activeBarring(db, p.id) : null;
+    return barring ? barred(barring) : how.explain();
   }
   // A concurrent twin committed first: its row answers.
   if (text.includes(how.key)) return (await how.reread()) ?? REFUSALS.tryAgain;
@@ -123,6 +136,7 @@ export async function afterFailure(
 /** Runs one receipt-backed move for patron `p` under the caller's `requestId`. */
 export async function runMove(db: D1Database, p: Patron, requestId: string, move: Move): Promise<Result> {
   const terms = canonical(move.terms);
+  const gated = !onPavementList(move.terms);
   const reread = async () => {
     const found = await readReceipt(db, p, requestId);
     return found ? settle(db, p, found, terms) : null;
@@ -136,6 +150,7 @@ export async function runMove(db: D1Database, p: Patron, requestId: string, move
     results = await db.batch([
       writeGuard(db, p),
       db.prepare('INSERT INTO receipts (patron_id, request_id, tool, terms) VALUES (?, ?, ?, ?)').bind(...receipt, move.terms.tool, terms),
+      ...(gated ? [notBarred(db, p.id, receiptTime(p, requestId))] : []),
       ...move.statements,
       ...presence(db, p, clock(), 'ack'),
       db
@@ -149,6 +164,7 @@ export async function runMove(db: D1Database, p: Patron, requestId: string, move
       reread,
       explain: move.explain,
       constraints: move.constraints,
+      gated,
     });
   }
   const row = results.at(-1)!.results[0] as { outcome: string };

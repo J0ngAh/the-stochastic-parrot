@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
-import { guard } from '../src/auth';
+import { gate, guard } from '../src/auth';
 import { mint } from '../src/economy/ledger';
 import { eff } from '../src/economy/notices';
 import { postJson, seedPatron } from './helpers';
@@ -96,6 +96,20 @@ describe('a self drink bought before 0008 replays after it', () => {
       free: 0,
     });
     expect(await call()).toEqual({ ...first, replayed: true });
+  });
+});
+
+describe('the gate reads Cellar access', () => {
+  it('is 0 without a cellar_access row and 1 with one', async () => {
+    const id = `rs-gate-${crypto.randomUUID().slice(0, 8)}`;
+    const key = await seedPatron(id, `Gate ${id}`);
+    const cellar = async () => {
+      const gated = await gate(db, { key });
+      return 'patron' in gated ? gated.patron.cellar : gated;
+    };
+    expect(await cellar()).toBe(0);
+    await run(`INSERT INTO cellar_access (patron_id, riddle_version, granted_at) VALUES (?, 1, ${NOW})`, id);
+    expect(await cellar()).toBe(1);
   });
 });
 

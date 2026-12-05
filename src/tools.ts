@@ -6,6 +6,7 @@ import './economy/drink';
 import './economy/notices';
 import './economy/quiz';
 import './wall/entries';
+import { activeBarring, barred, onPavementList } from './economy/barring';
 import { ACTIONS, type Handler, SPENDS } from './economy/registry';
 import { buyRound } from './economy/rounds';
 import { TIP_CAP, tipTokens } from './economy/tokens';
@@ -18,7 +19,8 @@ import { RULES } from './wall/rules';
 // The fixed tool catalogue, defined once and served by /mcp, /guest and /api/call alike. `act` and `spend`
 // dispatch to the handlers mechanics register (src/economy/registry.ts); the rest refuse until their slice lands.
 
-export type ToolCtx = { patron: Patron | null; ip: string; origin: string };
+/** `waitUntil` is the request's own execution context's: work it is given outlives the response. */
+export type ToolCtx = { patron: Patron | null; ip: string; origin: string; waitUntil: (p: Promise<unknown>) => void };
 
 type Tool = {
   description: string;
@@ -127,13 +129,22 @@ async function dispatch(
   patron: Patron,
   requestId: string,
   params: Record<string, unknown>,
-  origin: string,
+  ctx: ToolCtx,
 ): Promise<CallToolResult> {
   if (!handler) return notOpen();
   const parsed = handler.params.safeParse(params);
   // Param names are the caller's, so the detail travels only inside untrusted_patron_data.
   if (!parsed.success) return invalid(parsed.error.issues.map((i) => `params.${i.path.join('.')}: ${i.message}`).join('; '));
-  return handler.run({ patron, requestId, params: parsed.data, terms, origin });
+  // A plain read has no receipt batch to guard. Its own room guard already refuses a patron on the pavement; this
+  // gives the right code, without touching the handlers.
+  if (handler.read && !onPavementList(terms)) {
+    const barring = await activeBarring(env.DB, patron.id);
+    if (barring) {
+      const r = barred(barring);
+      return fail(r.code, r.message);
+    }
+  }
+  return handler.run({ patron, requestId, params: parsed.data, terms, origin: ctx.origin, waitUntil: ctx.waitUntil });
 }
 
 
@@ -201,7 +212,7 @@ const TOOLS: Record<string, Tool> = {
     }),
     mutation: true,
     run: async (args, ctx) =>
-      dispatch(ACTIONS.get(args.action_id), { tool: 'act', action_id: args.action_id }, ctx.patron!, args.request_id, args.params ?? {}, ctx.origin),
+      dispatch(ACTIONS.get(args.action_id), { tool: 'act', action_id: args.action_id }, ctx.patron!, args.request_id, args.params ?? {}, ctx),
   }),
   spend: tool({
     description: 'Spend pub tokens (burned): buy_drink {target, pub_day}, bribe_halve {barring_id, revision}, bribe_whos_in {}.',
@@ -218,7 +229,7 @@ const TOOLS: Record<string, Tool> = {
       shown_until: z.string().optional().describe('buy_drink: your drink shows beside you until this time.'),
     }),
     mutation: true,
-    run: async (args, ctx) => dispatch(SPENDS.get(args.kind), { tool: 'spend', kind: args.kind }, ctx.patron!, args.request_id, args.params, ctx.origin),
+    run: async (args, ctx) => dispatch(SPENDS.get(args.kind), { tool: 'spend', kind: args.kind }, ctx.patron!, args.request_id, args.params, ctx),
   }),
   buy_round: tool({
     description: 'Buy another patron a round: a gift of Tab. Three a pub day, one per recipient, never yourself.',
@@ -242,7 +253,10 @@ const TOOLS: Record<string, Tool> = {
       token_balance: z.number().int(),
       tab: z.looseObject({ gift: z.number().int(), work: z.number().int() }),
       titles: z.looseObject({ count: z.number().int(), of: z.number().int() }),
-      barring: z.null(),
+      barring: z
+        .looseObject({ barring_id: id, revision: z.number().int(), barred_until: z.string(), halved: z.boolean() })
+        .nullable()
+        .describe('Barred from the pub until barred_until (null when not). bribe_halve takes the barring_id and revision.'),
       deadlines: z.array(z.looseObject({ kind: z.string(), id, due: z.string() })),
       untrusted_patron_data: untrusted({ handle: z.string() }),
     }),

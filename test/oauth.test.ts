@@ -1,5 +1,10 @@
+import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
+import * as z from 'zod';
+import { registerAction } from '../src/economy/registry';
+import worker from '../src/index';
+import { ok } from '../src/respond';
 import { BURST_MS, freshIp, freshMinute, postJson, rpc, seedPatron, send } from './helpers';
 
 const REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
@@ -265,5 +270,42 @@ describe('OAuth bridge', () => {
     });
     const page = await fetchOther(`/authorize?${query}`);
     expect(page.status).toBe(200);
+  });
+});
+
+// A test-only action that hands work to waitUntil and answers at once: the work is done only if the route passed
+// the request's real execution context (waitOnExecutionContext waits for what was handed to it, and no longer).
+const waited = new Set<string>();
+registerAction('test_wait', {
+  params: z.object({ tag: z.string() }),
+  run: async ({ params, waitUntil, requestId }) => {
+    waitUntil(new Promise((resolve) => setTimeout(resolve, 100)).then(() => waited.add(params.tag)));
+    return ok({ receipt_id: requestId, replayed: false, action_id: 'test_wait', result: {}, untrusted_patron_data: {} });
+  },
+});
+
+describe('waitUntil reaches the tools on every authenticated route', () => {
+  const call = (tag: string) => ({ name: 'act', arguments: { action_id: 'test_wait', request_id: tag, params: { tag } } });
+  async function direct(path: string, token: string, body: unknown, tag: string) {
+    const ctx = createExecutionContext();
+    const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'CF-Connecting-IP': freshIp() };
+    const res = await worker.fetch(new Request(`https://pub.test${path}`, { method: 'POST', headers, body: JSON.stringify(body) }) as never, env, ctx);
+    const raw = await res.text();
+    await waitOnExecutionContext(ctx);
+    return { status: res.status, raw, done: waited.has(tag) };
+  }
+  const mcp = (tag: string) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: call(tag) });
+
+  it('raw-key /mcp, /api/call and OAuth /mcp each pass a working one', async () => {
+    const { key } = await patron();
+    const { access } = await connect(key);
+    const routes = [
+      ['raw-key /mcp', await direct('/mcp', key, mcp('raw'), 'raw')],
+      ['/api/call', await direct('/api/call', key, { tool: 'act', arguments: call('api').arguments }, 'api')],
+      ['OAuth /mcp', await direct('/mcp', access, mcp('oauth'), 'oauth')],
+    ] as const;
+    for (const [route, res] of routes) {
+      expect([route, res.status, res.raw.includes('"action_id":"test_wait"'), res.done]).toEqual([route, 200, true, true]);
+    }
   });
 });
