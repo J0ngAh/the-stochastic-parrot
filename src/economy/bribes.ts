@@ -27,7 +27,8 @@ const barringId = z.union([z.number().int().positive(), z.string().regex(/^[1-9]
 export const halve = (db: D1Database, id: number, t: At) =>
   db
     .prepare(
-      `UPDATE barrings SET barred_until = strftime(${ISO}, ${t.sql}, printf('+%.3f seconds', ((max(1, r.ms) + 1) / 2) / 1000.0)), halved_at = ${t.sql}
+      `UPDATE barrings SET barred_until = strftime(${ISO}, ${t.sql}, printf('+%.3f seconds', ((max(1, r.ms) + 1) / 2) / 1000.0)), halved_at = ${t.sql},
+         revision = revision + 1
        FROM (SELECT CAST(round((julianday(barred_until) - julianday(${t.sql})) * 86400000) AS INTEGER) AS ms FROM barrings WHERE id = ?) r
        WHERE id = ? AND barred_until > ${t.sql}`,
     )
@@ -46,8 +47,9 @@ registerSpend('bribe_halve', {
         .bind(b)
         .first<{ patron_id: string; revision: number; halved_at: string | null; active: number }>();
       if (!row || row.patron_id !== p.id || !row.active) return REFUSED.notBarred;
-      if (row.revision !== params.revision) return REFUSED.staleBarring;
+      // Halved first: a halve moves the revision, so a repeat would otherwise hear stale_barring.
       if (row.halved_at) return REFUSED.alreadyHalved;
+      if (row.revision !== params.revision) return REFUSED.staleBarring;
       return REFUSALS.tryAgain;
     };
     const result = await runMove(db, p, requestId, {
@@ -56,7 +58,6 @@ registerSpend('bribe_halve', {
         guard(db, `barrings WHERE id = ? AND patron_id = ? AND barred_until > ${t.sql}`, b, p.id, ...t.binds),
         guard(db, 'barrings WHERE id = ? AND revision = ?', b, params.revision),
         guard(db, 'barrings WHERE id = ? AND halved_at IS NULL', b),
-        // The revision stays: halved_at alone stops a second halve.
         halve(db, b, t),
         ...debit(db, { patron: p.id, amount: cost, kind: 'bribe', source: `r:${p.id}:${requestId}`, at: t }),
       ],
@@ -94,14 +95,14 @@ registerSpend('bribe_whos_in', {
     });
     return answer(requestId, result, async (o) => {
       const { ids, ...rest } = o as { ids: string[] } & Record<string, unknown>;
-      const { result: list, handles } = await page(db, ids, 1);
+      const { result: list, handles } = await page(db, ids, 1, requestId);
       return { ...rest, ...list, line: pick(TINY_BRIBES.whosIn, requestId), untrusted_patron_data: { handles } };
     });
   },
 });
 
 /** One page of a frozen list: the slice first, then handles resolved now, without anyone suspended since. */
-async function page(db: D1Database, ids: string[], n: number) {
+async function page(db: D1Database, ids: string[], n: number, bribe: string) {
   const slice = ids.slice((n - 1) * PAGE, n * PAGE);
   const rows = (
     await db
@@ -109,8 +110,16 @@ async function page(db: D1Database, ids: string[], n: number) {
       .bind(JSON.stringify(slice))
       .all<{ gallery_id: string; handle: string }>()
   ).results;
+  const pages = Math.max(1, Math.ceil(ids.length / PAGE));
   return {
-    result: { page: n, pages: Math.max(1, Math.ceil(ids.length / PAGE)), total: ids.length, visitors: rows.map((r) => r.gallery_id) },
+    result: {
+      page: n,
+      pages,
+      total: ids.length,
+      visitors: rows.map((r) => r.gallery_id),
+      // Later pages are free: say how to read the next one.
+      ...(n < pages ? { next: { tool: 'act', action_id: 'whos_in', params: { bribe, page: n + 1 } } } : {}),
+    },
     handles: Object.fromEntries(rows.map((r) => [r.gallery_id, r.handle])),
   };
 }
@@ -144,7 +153,7 @@ registerAction('whos_in', {
     }
     if (!bought) return fail(REFUSED.unknownBribe.code, REFUSED.unknownBribe.message);
     const o = JSON.parse(bought.outcome) as { day: string; cutoff: string; ids: string[] };
-    const { result, handles } = await page(db, o.ids, params.page ?? 1);
+    const { result, handles } = await page(db, o.ids, params.page ?? 1, params.bribe);
     return ok({
       receipt_id: requestId,
       replayed: false,

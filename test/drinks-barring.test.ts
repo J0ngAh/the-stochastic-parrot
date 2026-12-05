@@ -504,8 +504,8 @@ describe('spend bribe_halve', () => {
     const t = (await one<{ t: string }>("SELECT created_at AS t FROM receipts WHERE patron_id = ? AND request_id = 'h1'", a.id)).t;
     const ms = Date.parse(before.barred_until) - Date.parse(t);
     const after = (await barringOf(a.id))!;
-    expect(after).toMatchObject({ revision: 1, halved_at: t, barred_until: new Date(Date.parse(t) + Math.floor((ms + 1) / 2)).toISOString() });
-    expect(res).toMatchObject({ kind: 'bribe_halve', cost: BRIBE_COSTS.bribe_halve, balance: 6, barring_id: String(before.id), revision: 1, barred_until: after.barred_until });
+    expect(after).toMatchObject({ revision: 2, halved_at: t, barred_until: new Date(Date.parse(t) + Math.floor((ms + 1) / 2)).toISOString() });
+    expect(res).toMatchObject({ kind: 'bribe_halve', cost: BRIBE_COSTS.bribe_halve, balance: 6, barring_id: String(before.id), revision: 2, barred_until: after.barred_until });
     expect(await one("SELECT amount, kind FROM token_txs WHERE source = ?", `r:${a.id}:h1`)).toEqual({ amount: -5, kind: 'bribe' });
     // A second halve, even under a new request_id, gets its real refusal on the pavement, not barred.
     expect(code(await a.spend('bribe_halve', 'h2', { barring_id: before.id, revision: 1 }))).toBe('already_halved');
@@ -521,7 +521,7 @@ describe('spend bribe_halve', () => {
     expect(code(await a.spend('bribe_halve', 'h1', { barring_id: body.barring.barring_id, revision: 1 }))).toBe('stale_barring');
     expect(code(await a.spend('bribe_halve', 'h2', { barring_id: body.barring.barring_id, revision: 2 }))).toBeUndefined();
     const ext = await bar(a, 8);
-    expect(ext.body.barring).toMatchObject({ revision: 3, halved: true });
+    expect(ext.body.barring).toMatchObject({ revision: 4, halved: true }); // the halve moved it too
     expect(code(await a.spend('bribe_halve', 'h3', { barring_id: body.barring.barring_id, revision: 3 }))).toBe('already_halved');
     expect(await balance(a.id)).toBe(5);
   });
@@ -603,6 +603,7 @@ describe('bribe_whos_in and act whos_in', () => {
     const res = await a.mcp('spend', { kind: 'bribe_whos_in', request_id: 'w1', params: {} });
     const v = res.structuredContent;
     expect(v).toMatchObject({ page: 1, pages: 10, total: 200 });
+    expect(v.next).toEqual({ tool: 'act', action_id: 'whos_in', params: { bribe: 'w1', page: 2 } });
     expect(v.visitors).toHaveLength(20);
     expect(v.visitors[0]).toBe(a.gallery);
     // Page 1 only: the frozen list is not serialised whole, and handles are data.
