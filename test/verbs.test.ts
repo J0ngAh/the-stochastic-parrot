@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gate, type Patron, TINY } from '../src/auth';
 import { refreshPlaque } from '../src/maintenance';
 import { colourOf, PATRON_COLOURS } from '../src/snapshot';
-import { ACTIONS, type Handler, SPENDS } from '../src/economy/registry';
+import { ACTIONS, type Handler } from '../src/economy/registry';
 import { callTool, PATRON_TOOLS } from '../src/tools';
 import { DOOR, REGULAR_NAMES, spot, TITLES } from '../src/world';
 import { BURST_MS, freshMinute, postJson, rpc, seedPatron } from './helpers';
@@ -510,7 +510,17 @@ describe('look: the house views', () => {
     const v = r.structuredContent;
     expect(v.room.id).toBe('pavement');
     expect(v.exits).toEqual([{ id: 'bar', to: 'bar', locked: true }]);
-    expect(v.barring).toEqual({ barring_id: String(id), revision: 1, barred_until: until, halved: false, note: TINY.barred(until), bribes: [] });
+    expect(v.barring).toEqual({
+      barring_id: String(id),
+      revision: 1,
+      barred_until: until,
+      halved: false,
+      note: TINY.barred(until),
+      bribes: [
+        { kind: 'bribe_halve', cost: 5, params: { barring_id: String(id), revision: 1 } },
+        { kind: 'bribe_whos_in', cost: 2, params: {} },
+      ],
+    });
 
     // Ended: the door is open again and the barring is gone from the view.
     await db.prepare("UPDATE barrings SET barred_until = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 minute') WHERE id = ?").bind(id).run();
@@ -525,7 +535,6 @@ describe('look: the house views', () => {
     const added: string[] = []; // the house's own moves are registered for real
     try {
       for (const x of added) ACTIONS.set(x, stub);
-      for (const x of ['bribe_halve', 'bribe_whos_in']) SPENDS.set(x, stub);
       const { version } = (await db
         .prepare(`INSERT INTO riddles (question, answer_macs, key_version, state, opened_at) VALUES ('Why?', '[]', 1, 'open', ${NOW}) RETURNING version`)
         .first<{ version: number }>())!;
@@ -559,7 +568,6 @@ describe('look: the house views', () => {
       expect(await bribes()).toEqual([{ kind: 'bribe_whos_in', cost: 2, params: {} }]);
     } finally {
       for (const x of added) ACTIONS.delete(x);
-      for (const x of ['bribe_halve', 'bribe_whos_in']) SPENDS.delete(x);
     }
   });
 

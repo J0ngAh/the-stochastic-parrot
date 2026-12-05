@@ -353,12 +353,11 @@ describe('spend buy_drink', () => {
     expect([await balance(a.id), (await keg()).pints]).toEqual([0, 39]);
   });
 
-  it('refuses drinks for the regulars as not open yet', async () => {
+  it('refuses a drink for nobody in particular as invalid', async () => {
     const a = await patron();
     await fund(a.id, 2);
     await setKeg(40);
-    expect(code(await a.drink('d1', undefined, 'old-weights'))).toBe('not_open');
-    expect(code(await a.drink('d2', undefined, 'temperature'))).toBe('not_open');
+    expect(code(await a.drink('d1', undefined, 'polly'))).toBe('invalid_call');
     expect([await balance(a.id), (await keg()).pints]).toEqual([2, 40]);
     expect(await count('receipts WHERE patron_id = ?', a.id)).toBe(0);
   });

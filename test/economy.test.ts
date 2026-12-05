@@ -4,7 +4,7 @@ import * as z from 'zod';
 import { gate, guard } from '../src/auth';
 import { credit, debit, mint, reconcile } from '../src/economy/ledger';
 import { answer, receiptTime, runMove } from '../src/economy/receipts';
-import { registerAction, registerSpend } from '../src/economy/registry';
+import { registerAction } from '../src/economy/registry';
 import { clock, roomGuard } from '../src/verbs';
 import { postJson, rpc, seedPatron } from './helpers';
 
@@ -63,21 +63,6 @@ registerAction('test_bar', {
         params.allowed === false ? { code: 'not_allowed', message: 'Not allowed.' } : { code: 'wrong_room', message: 'Do that in the Bar.' },
     });
     return answer(requestId, result, (o) => ({ action_id: terms.action_id, result: o }));
-  },
-});
-
-// A spend kind M2 does not build (bribes come with step 7), so this registration cannot clash with a real one.
-registerSpend('bribe_whos_in', {
-  params: z.object({ cost: z.number().int() }),
-  run: async ({ patron, requestId, params, terms }) => {
-    const at = receiptTime(patron, requestId);
-    const result = await runMove(db, patron, requestId, {
-      terms: { ...terms, cost: params.cost },
-      statements: debit(db, { patron: patron.id, amount: params.cost, kind: 'drink', source: `r:${patron.id}:${requestId}`, at }),
-      outcome: { sql: `json_object('cost', ?, 'balance', ${balanceOf(patron.id)})`, binds: [params.cost] },
-      explain: async () => ({ code: 'not_open', message: 'unexpected' }),
-    });
-    return answer(requestId, result, (o) => ({ kind: terms.kind, ...o }));
   },
 });
 
@@ -143,7 +128,7 @@ describe('the receipt runner', () => {
       expect(res.structuredContent.error.code).toBe('conflict');
     }
     // One namespace per patron across act and spend.
-    expect((await a.call('spend', { kind: 'bribe_whos_in', request_id: 'r1', params: { cost: 3 } })).structuredContent.error.code).toBe(
+    expect((await a.call('spend', { kind: 'bribe_whos_in', request_id: 'r1', params: {} })).structuredContent.error.code).toBe(
       'conflict',
     );
     expect(await balance(a.id)).toBe(3);
@@ -298,21 +283,17 @@ describe('act and spend dispatch', () => {
   it('runs a registered spend kind, and refuses its overdraft', async () => {
     const a = await patron();
     await a.act('test_mint', 'm1', { amount: 2 });
-    const res = (await a.mcp('spend', { kind: 'bribe_whos_in', request_id: 's1', params: { cost: 2 } })).structuredContent;
-    expect(res).toEqual({ receipt_id: 's1', replayed: false, kind: 'bribe_whos_in', cost: 2, balance: 0, untrusted_patron_data: {} });
-    const broke = await a.call('spend', { kind: 'bribe_whos_in', request_id: 's2', params: { cost: 1 } });
+    const res = (await a.mcp('spend', { kind: 'bribe_whos_in', request_id: 's1', params: {} })).structuredContent;
+    expect(res).toMatchObject({ receipt_id: 's1', replayed: false, kind: 'bribe_whos_in', cost: 2, balance: 0 });
+    const broke = await a.call('spend', { kind: 'bribe_whos_in', request_id: 's2', params: {} });
     expect(broke.structuredContent.error.code).toBe('insufficient_tokens');
   });
 
-  it('keeps not_open for an action or kind nobody registered', async () => {
+  it('keeps not_open for an action nobody registered', async () => {
     const a = await patron();
-    for (const res of [
-      await a.act('no_such_action', 'r1'),
-      await a.call('spend', { kind: 'bribe_halve', request_id: 'r2', params: {} }),
-    ]) {
-      expect(res.isError).toBe(true);
-      expect(res.structuredContent.error.code).toBe('not_open');
-    }
+    const res = await a.act('no_such_action', 'r1');
+    expect(res.isError).toBe(true);
+    expect(res.structuredContent.error.code).toBe('not_open');
   });
 
   it('validates a handler’s params, quoting them only inside untrusted_patron_data', async () => {

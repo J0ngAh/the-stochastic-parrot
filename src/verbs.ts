@@ -2,7 +2,7 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 import { env } from 'cloudflare:workers';
 import { guard, isGuardFailure, type Patron, TINY, writeGuard } from './auth';
 import { fail, type Framed, ok } from './respond';
-import { ACTIVE_BARRING, activeBarring, barred, type Barring, D1_NOW, notBarred, toBarring } from './economy/barring';
+import { ACTIVE_BARRING, activeBarring, barred, type Barring, BRIBE_COSTS, D1_NOW, notBarred, toBarring } from './economy/barring';
 import { ACTIONS, SPENDS } from './economy/registry';
 import { normaliseText, screen } from './screen';
 import { RULES } from './wall/rules';
@@ -395,8 +395,8 @@ function view(roomId: string, rows: Rows, c: Clock, cellar: boolean): Framed {
   // The pavement view of a barred patron: the barring, and what Tiny will take to shorten it or to talk.
   if (barring) {
     const bribes = [
-      ...(barring.halved ? [] : [{ kind: 'bribe_halve', cost: 5, params: { barring_id: barring.barring_id, revision: barring.revision } }]),
-      { kind: 'bribe_whos_in', cost: 2, params: {} },
+      ...(barring.halved ? [] : [{ kind: 'bribe_halve', cost: BRIBE_COSTS.bribe_halve, params: { barring_id: barring.barring_id, revision: barring.revision } }]),
+      { kind: 'bribe_whos_in', cost: BRIBE_COSTS.bribe_whos_in, params: {} },
     ].filter((b) => SPENDS.has(b.kind));
     out.barring = { ...barring, note: TINY.barred(barring.barred_until), bribes };
   }

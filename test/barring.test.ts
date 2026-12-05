@@ -5,7 +5,7 @@ import { TINY } from '../src/auth';
 import { postJson, rpc, seedPatron } from './helpers';
 
 // The barred gate: which moves a barred patron may still make, the refusal the rest get, and where a barred patron
-// stands. No move writes a barring yet (the kiss and the landlord's bar come later), so barrings go in by SQL.
+// stands. Barrings go in by SQL here; the kiss and the landlord's bar are tested in drinks-barring.test.ts.
 
 type Json = ReturnType<typeof JSON.parse>;
 type Result = { isError?: boolean; structuredContent: Json };
