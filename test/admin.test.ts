@@ -141,6 +141,18 @@ describe('/admin', () => {
     expect(await res.json()).toMatchObject({ notices: expect.any(Array), untrusted_patron_data: { notices: expect.any(Object) } });
   });
 
+  it('routes /admin/barring behind the same check, and refuses a cross-site bar', async () => {
+    const req = (token: string | null, init: RequestInit = {}) =>
+      handleAdmin(new Request('https://pub.test/admin/barring', { ...init, headers: { ...(token ? { 'Cf-Access-Jwt-Assertion': token } : {}), ...init.headers } }), adminEnv, certs);
+    expect((await req(null)).status).toBe(403);
+    const res = await req(await jwt({}));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ barrings: expect.any(Array) });
+    const post = { method: 'POST', body: JSON.stringify({ action: 'lift', barring_id: '1', revision: 1 }) };
+    expect((await req(await jwt({}), { ...post, headers: { 'Sec-Fetch-Site': 'cross-site' } })).status).toBe(403);
+    expect((await req(await jwt({}), { ...post, headers: { 'Sec-Fetch-Site': 'same-origin' } })).status).toBe(404);
+  });
+
   it('validates count and expiry', async () => {
     expect((await mint(await jwt({}), { count: 0 })).status).toBe(400);
     expect((await mint(await jwt({}), { count: 1, expires_days: 1.5 })).status).toBe(400);

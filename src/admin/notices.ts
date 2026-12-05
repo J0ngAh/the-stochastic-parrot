@@ -400,13 +400,41 @@ export async function adminNotices(request: Request, env: NoticeEnv, fetchGitHub
   if (action === 'create') return create(db, b);
   if (action === 'approve_reclaim') return posInt(b.episode_id) ? approveReclaim(db, b.episode_id) : refuse('invalid', 'episode_id is needed.');
   if (action === 'void_round') return posInt(b.round_id) ? voidAward(db, 'rounds', b.round_id, b.reason) : refuse('invalid', 'round_id is needed.');
+  if (action === 'unfeature') {
+    await db.prepare('DELETE FROM featured WHERE id = 1').run();
+    return Response.json({ ok: true, featured: null }, { headers });
+  }
   const n = b.notice_id;
   if (!posInt(n)) return refuse('invalid', 'notice_id must be a positive integer.');
   if (action === 'hide' || action === 'unhide') return hide(db, n, action === 'hide');
   if (action === 'void') return voidAward(db, 'notices', n, b.reason);
+  if (action === 'feature') return feature(db, n);
   const v = b.expected_version;
   if (!posInt(v)) return refuse('invalid', 'expected_version must be a positive integer.');
   if (action === 'ship') return ship(db, env, fetchGitHub, b, n, v);
   const move = VERSIONED[action];
-  return move ? move(db, b, n, v) : refuse('invalid', `Unknown action. One of: create, open, reject, revoke, reopen, extend, cancel, ship, approve_reclaim, void, void_round, hide, unhide.`);
+  return move
+    ? move(db, b, n, v)
+    : refuse('invalid', `Unknown action. One of: create, open, reject, revoke, reopen, extend, cancel, ship, approve_reclaim, void, void_round, hide, unhide, feature, unfeature.`);
+}
+
+/** Temperature's tip: the one featured notice, which must be open and visible when featured. */
+async function feature(db: D1Database, n: number): Promise<Response> {
+  try {
+    await db.batch([
+      guard(db, `notices n WHERE n.id = ? AND n.hidden_at IS NULL AND ${eff(NOW, 'n.')} = 'open'`, n),
+      db
+        .prepare(
+          `INSERT INTO featured (id, notice_id, set_at) VALUES (1, ?, ${NOW})
+           ON CONFLICT (id) DO UPDATE SET notice_id = excluded.notice_id, set_at = excluded.set_at`,
+        )
+        .bind(n),
+    ]);
+  } catch (error) {
+    if (!isGuardFailure(error)) throw error;
+    const row = await current(db, n);
+    if (!row) return refuse('not_found', 'No such notice.');
+    return refuse('wrong_state', 'Only an open, visible notice can be featured (judged now, expiry included).', row);
+  }
+  return Response.json({ ok: true, featured: await db.prepare('SELECT notice_id, set_at FROM featured WHERE id = 1').first() }, { headers });
 }
