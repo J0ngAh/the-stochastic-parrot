@@ -42,7 +42,7 @@ export function clock(): Clock {
 }
 
 const isGone = (p: Patron, c: Clock) => !p.last_active_at || p.last_active_at < c.gone;
-// A room or spot the world no longer has (a room PR removed it), or a room locked to this patron: back to the door.
+// A room or spot the world no longer has (a room PR removed it), or a room locked to this patron: reset.
 const misplaced = (p: Patron) => {
   const r = p.room ? roomById(p.room) : undefined;
   return !!p.room && (!r || !enterable(!!p.cellar, r) || !r.spots.some((s) => s.id === p.spot));
@@ -71,8 +71,8 @@ const ACK = `inbox_ack = COALESCE(recap_until, inbox_ack), recap_until = NULL,
 const SEAT_KEYS = ROOMS.flatMap((r) => r.spots.filter((s) => s.kind === 'seat').map((s) => `'${r.id}/${s.id}'`)).join(', ');
 
 // True in a statement on the patron row (?1 its id, ?2 the 5-minute cutoff, ?3 misplaced) when this call puts the
-// patron back where it comes in (the door, or the kerb). Also when it sits on a seat it no longer owns: its clock caught it just before
-// expiry, but the seat was reclaimed (and maybe left again) before this batch ran.
+// patron back where it comes in (the door, or the kerb). Also when it sits on a seat it no longer owns: its clock
+// caught it just before expiry, but the seat was reclaimed (and maybe left again) before this batch ran.
 const RESET = `(last_active_at IS NULL OR last_active_at < ?2 OR ?3 OR (
     (room || '/' || spot) IN (${SEAT_KEYS}) AND NOT EXISTS (
       SELECT 1 FROM seat_claims s WHERE s.patron_id = ?1 AND s.room = patrons.room AND s.spot = patrons.spot)))`;
