@@ -627,6 +627,19 @@ describe('bribe_whos_in and act whos_in', () => {
     expect((await page(10)).result.visitors.length).toBeLessThanOrEqual(20);
   });
 
+  it('keeps the buyer first when its own clock still stamps yesterday (a lagging Worker at midnight)', async () => {
+    const d = await today();
+    const a = await patron();
+    await fund(a.id, 2);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(`${d}T00:00:00.000Z`) - 1);
+    expect(code(await a.spend('bribe_whos_in', 'w1'))).toBeUndefined();
+    vi.restoreAllMocks();
+    expect((await one<{ t: string }>('SELECT last_active_at AS t FROM patrons WHERE id = ?', a.id)).t < d).toBe(true);
+    const ids = JSON.parse((await one<{ o: string }>("SELECT outcome AS o FROM receipts WHERE patron_id = ? AND request_id = 'w1'", a.id)).o).ids;
+    expect(ids[0]).toBe(a.gallery);
+    expect(ids).toHaveLength(200);
+  });
+
   it('reads only the caller’s own whos_in bribes: unknown_bribe for another patron’s or another kind', async () => {
     const a = await patron();
     const b = await patron();
