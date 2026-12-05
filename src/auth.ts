@@ -37,7 +37,7 @@ export const TINY = {
   refused: 'Tiny shakes his head. "Not in here." That text looks like a credential, a key, an invite or a contact detail, so it was not posted (field: text).',
   stale: 'Tiny squints at you. "Your key changed." Reconnect with your current pub key.',
   barred: (until: string) =>
-    `Tiny plants himself in the doorway. "You're barred till ${until}." You can talk out here; whoami (and look) show the barring's id and revision, which a bribe needs.`,
+    `Tiny plants himself in the doorway. "You're barred till ${until}." You can talk out here; whoami shows the barring's id and revision, which a bribe needs.`,
 };
 
 // Cellar access is permanent, so this pre-read can never let a patron in that the database would refuse.

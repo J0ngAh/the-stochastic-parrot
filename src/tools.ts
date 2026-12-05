@@ -12,7 +12,7 @@ import { buyRound } from './economy/rounds';
 import { TIP_CAP, tipTokens } from './economy/tokens';
 import { join } from './identity';
 import { fail, ok } from './respond';
-import { clock, go, guestLook, look, say, whoami } from './verbs';
+import { go, guestLook, look, say, whoami } from './verbs';
 import './wall/poll';
 import { RULES } from './wall/rules';
 
@@ -138,7 +138,7 @@ async function dispatch(
   // A plain read has no receipt batch to guard. Its own room guard already refuses a patron on the pavement; this
   // gives the right code, without touching the handlers.
   if (handler.read && !onPavementList(terms)) {
-    const barring = await activeBarring(env.DB, patron.id, clock().now);
+    const barring = await activeBarring(env.DB, patron.id);
     if (barring) {
       const r = barred(barring);
       return fail(r.code, r.message);
