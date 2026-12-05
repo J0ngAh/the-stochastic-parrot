@@ -105,7 +105,7 @@ describe('barrings', () => {
     run(
       `UPDATE barrings SET barred_until = strftime(${ISO}, ?2, printf('+%.3f seconds', ((max(1, r.ms) + 1) / 2) / 1000.0)), halved_at = ?2
        FROM (SELECT CAST(round((julianday(barred_until) - julianday(?2)) * 86400000) AS INTEGER) AS ms FROM barrings WHERE id = ?1) r
-       WHERE id = ?1`,
+       WHERE id = ?1 AND barred_until > ?2`,
       b,
       t,
     );
@@ -126,6 +126,10 @@ describe('barrings', () => {
       await halve(b, t);
       expect(await one('SELECT barred_until, halved_at, revision FROM barrings WHERE id = ?', b)).toEqual({ barred_until: halved, halved_at: t, revision: 1 });
     }
+    // An ended barring is left alone: max(1, ms) must never revive it.
+    const ended = await barring('2999-01-01T09:59:55.000Z');
+    await halve(ended, t);
+    expect(await one('SELECT barred_until, halved_at FROM barrings WHERE id = ?', ended)).toEqual({ barred_until: '2999-01-01T09:59:55.000Z', halved_at: null });
   });
 
   it('a lift in the starting millisecond satisfies the CHECK; without max() it would not', async () => {
