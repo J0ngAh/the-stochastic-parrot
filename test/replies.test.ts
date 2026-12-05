@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gate } from '../src/auth';
 import worker from '../src/index';
 import { type Speak, type SpeakInput, workersAi } from '../src/regulars/model';
-import { bound, claim, drop, pick, publish, replyTo, reserve, runReplies, sampling, type Slot, type Source, useSpeak } from '../src/regulars/replies';
+import { bound, claim, drop, pick, publish, replyTo, reserve, runReplies, capOf, sampling, type Slot, type Source, useSpeak } from '../src/regulars/replies';
 import { callTool, PATRON_TOOLS } from '../src/tools';
 import { seedPatron } from './helpers';
 
@@ -146,7 +146,8 @@ describe('switched off', () => {
     const input: SpeakInput = { messages: [{ role: 'user', content: 'hi' }], max_tokens: 96 };
     expect(await workersAi(ai({ choices: [{ message: { content: 'Evening.' } }] }), 'some-model')(input, signal)).toBe('Evening.');
     expect(seen[0]).toEqual(['some-model', input, { signal }]);
-    await expect(workersAi(ai({ response: 'x' }), 'some-model')(input, signal)).rejects.toThrow();
+    expect(await workersAi(ai({ response: 'Cheers.' }), 'some-model')(input, signal)).toBe('Cheers.');
+    await expect(workersAi(ai({}), 'some-model')(input, signal)).rejects.toThrow();
   });
 });
 
@@ -334,7 +335,7 @@ describe('who answers (no model)', () => {
   it('the regular replied to, else the first named, else the room\'s least recent; Tiny and the Shoggoth only as rule 4 allows', () => {
     expect(pick(src({ to_patron: 'house:temperature', text: 'Polly?' }))).toBe('temperature');
     expect(pick(src({ text: 'Old  Weights and Polly' }))).toBe('old-weights');
-    expect(pick(src({ text: 'weights?' }))).toBe('old-weights');
+    expect(pick(src({ text: 'open weights?' }))).toBe('polly'); // a word, not his name
     expect(pick(src({ text: 'the temperatures today' }))).toBe('polly');
     expect(pick(src({ text: 'Hey TINY' }))).toBeNull();
     expect(pick(src({ text: 'Shoggoth?' }))).toBeNull();
@@ -345,8 +346,8 @@ describe('who answers (no model)', () => {
     expect(pick(src({ last: JSON.stringify({ polly: 'b' }) }))).toBe('old-weights');
     expect(pick(src({ last: JSON.stringify({ polly: 'c', 'old-weights': 'a', temperature: 'b' }) }))).toBe('old-weights');
     // Old Weights asleep on the message's day or today: silence when addressed, skipped otherwise.
-    expect(pick(src({ text: 'Weights!', ow_then: 12 }))).toBeNull();
-    expect(pick(src({ text: 'Weights!', ow_now: 12 }))).toBeNull();
+    expect(pick(src({ text: 'Old Weights!', ow_then: 12 }))).toBeNull();
+    expect(pick(src({ text: 'Old Weights!', ow_now: 12 }))).toBeNull();
     expect(pick(src({ last: JSON.stringify({ polly: 'b', temperature: 'c' }), ow_now: 12 }))).toBe('polly');
   });
 });
@@ -415,7 +416,7 @@ describe('attempts: lease, generation, publish (pinned)', () => {
     await db.prepare('DELETE FROM drinks').run();
     const late = '2999-03-01T23:59:50.000Z';
     const v = await visitor('bar', late);
-    const t = await line(v.id, 'bar', 'Weights, a story?', late);
+    const t = await line(v.id, 'bar', 'Old Weights, a story?', late);
     expect(await reserve(db, t, 'old-weights', '2999-03-01T23:59:55.000Z')).toBe(true);
     await drinks(12, '2999-03-02');
     expect(await publish(db, { source: t, regular: 'old-weights', gen: 1 }, 'zzz', '2999-03-02T00:00:10.000Z')).toBe('dropped');
@@ -462,6 +463,7 @@ describe('model output (rows 16, 17)', () => {
     expect(sampling('2999-01-01T23:00:00.000Z', Infinity)).toBeCloseTo(1.4);
     expect(sampling('2999-01-01T23:59:00.000Z', Infinity)).toBeCloseTo(1.4);
     expect(sampling('2999-01-01T23:00:00.000Z', 1.1)).toBeCloseTo(1.1);
+    expect([capOf('0'), capOf('0.7'), capOf(''), capOf('-1'), capOf('warm'), capOf(undefined)]).toEqual([0, 0.7, Infinity, Infinity, Infinity, Infinity]);
   });
 });
 

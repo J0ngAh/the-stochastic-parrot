@@ -80,7 +80,7 @@ const SOURCE = (t: string) => `SELECT m.id, m.patron_id, m.room, m.text, r.patro
   FROM messages m LEFT JOIN messages r ON r.id = m.reply_to_message_id`;
 export type Source = { id: number; patron_id: string; room: string; text: string; to_patron: string | null; ow_then: number; ow_now: number; last: string | null };
 
-const NAMED = /\b(polly|old\s+weights|weights|shoggoth|temperature|tiny)\b/i;
+const NAMED = /\b(polly|old\s+weights|shoggoth|temperature|tiny)\b/i;
 /** The regular a line names first (whole word, any case), if any. */
 export function named(text: string): RegularId | null {
   const name = NAMED.exec(text)?.[1].toLowerCase();
@@ -222,8 +222,14 @@ export async function publish(db: D1Database, slot: Slot, text: string, at: stri
   }
 }
 
+/** The model's own sampling maximum: any finite number >= 0 (0 included), else no cap. */
+export const capOf = (v: string | undefined) => {
+  const n = v === undefined || v.trim() === '' ? NaN : Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : Infinity;
+};
+
 /** Temperature's sampling value: 0.2 at opening (00:00 UTC), rising to 1.4 at last orders (23:00), then capped. */
-export function sampling(now: string, cap = Number(env.REPLY_TEMPERATURE_CAP) || Infinity): number {
+export function sampling(now: string, cap = capOf(env.REPLY_TEMPERATURE_CAP)): number {
   const minutes = Number(now.slice(11, 13)) * 60 + Number(now.slice(14, 16));
   return Math.min(cap, 1.4, 0.2 + (1.2 * minutes) / (23 * 60));
 }
@@ -233,7 +239,7 @@ export function sampling(now: string, cap = Number(env.REPLY_TEMPERATURE_CAP) ||
  * labelled generically (no handles). Nothing else reaches a prompt. Null once the source is no longer visible.
  */
 export async function prompt(db: D1Database, slot: Slot): Promise<SpeakInput | null> {
-  const [lines, house] = await db.batch<{ id: number; patron_id: string; text: string; ow: number }>([
+  const [lines, house] = await db.batch<{ id: number; patron_id: string; text: string; ow: number; at: string }>([
     db
       .prepare(
         `SELECT m.id, m.patron_id, m.text FROM messages m LEFT JOIN patrons p ON p.id = m.patron_id
@@ -242,7 +248,12 @@ export async function prompt(db: D1Database, slot: Slot): Promise<SpeakInput | n
          ORDER BY m.id DESC LIMIT ${CONTEXT}`,
       )
       .bind(slot.source),
-    db.prepare(`SELECT COUNT(*) AS ow FROM drinks WHERE target = 'old-weights' AND pub_day = strftime('%Y-%m-%d', 'now')`),
+    db
+      .prepare(
+        `SELECT (SELECT COUNT(*) FROM drinks WHERE target = 'old-weights' AND pub_day = strftime('%Y-%m-%d', 'now')) AS ow,
+           (SELECT source_at FROM reply_slots WHERE source_message_id = ?1) AS at`,
+      )
+      .bind(slot.source),
   ]);
   const rows = lines.results.reverse();
   if (rows.at(-1)?.id !== slot.source) return null;
@@ -261,7 +272,8 @@ export async function prompt(db: D1Database, slot: Slot): Promise<SpeakInput | n
     ],
     max_tokens: 96,
   };
-  if (slot.regular === 'temperature') input.temperature = sampling(new Date().toISOString());
+  // Her clock is the line she answers, so a retry samples as the first attempt did.
+  if (slot.regular === 'temperature') input.temperature = sampling(house.results[0]!.at);
   return input;
 }
 
