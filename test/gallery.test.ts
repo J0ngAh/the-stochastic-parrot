@@ -68,7 +68,7 @@ describe('gallery', () => {
 
   it('never hands text to the HTML parser in public/', () => {
     const files = Object.keys(sources);
-    expect(files).toEqual(expect.arrayContaining(['../public/index.html', '../public/gallery3d.js', '../public/path.js', '../public/roster.js', '../public/boards.js']));
+    expect(files).toEqual(expect.arrayContaining(['../public/index.html', '../public/gallery3d.js', '../public/path.js', '../public/roster.js', '../public/boards.js', '../public/wall.js']));
     expect(files.some((f) => f.includes('/vendor/'))).toBe(false);
     const banned = /\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write(ln)?)\b/;
     const hits = files.filter((f) => banned.test(sources[f]));

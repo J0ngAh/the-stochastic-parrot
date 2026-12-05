@@ -1239,7 +1239,7 @@ async function readWall() {
     const res = await fetch('/api/wall', { signal: AbortSignal.timeout(15_000) });
     if (!res.ok) return;
     wallNow = wallBricks(await res.json());
-    renderBoards(snap);
+    if (snap) renderBoards(snap); // else the first snapshot draws it, without claiming an empty quiz or Tab
     if (renderer) paint(boards.wall, wallNow.slice(0, 12).map((b) => ({ name: cut(b.name, 24), message: cut(b.message, 140) })), drawWall);
   } catch (err) {
     console.warn('gallery: wall read failed', err);

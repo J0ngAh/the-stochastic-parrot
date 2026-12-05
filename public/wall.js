@@ -63,15 +63,21 @@ function textOf(body, entry) {
 
 function records() {
   const out = [];
+  let n;
   try {
-    for (let i = 0; i < localStorage.length; i++) {
+    n = localStorage.length;
+  } catch {
+    n = 0; // storage unreadable: no records
+  }
+  for (let i = 0; i < n; i++) {
+    try {
       const k = localStorage.key(i);
       if (!k?.startsWith(KEY)) continue;
       const r = JSON.parse(localStorage.getItem(k));
       if (r && r.secret === k.slice(KEY.length)) out.push(r);
+    } catch {
+      // one unreadable record hides only itself
     }
-  } catch {
-    // storage unreadable: no records
   }
   return out.sort((a, b) => String(b.created).localeCompare(String(a.created)));
 }
@@ -245,7 +251,10 @@ const draw = (secret) => {
 function render() {
   drawn.clear();
   const mine = records().filter((r) => known.has(r.secret) && r.secret !== paying);
-  $('wall-mine').replaceChildren(...(mine.length ? mine.map((r) => draw(r.secret)) : [el('p', 'None yet.')]));
+  $('wall-mine').replaceChildren(
+    ...(unread ? [el('p', 'Some entries could not be read just now. Reload the page to try again.', 'say')] : []),
+    ...(mine.length ? mine.map((r) => draw(r.secret)) : unread ? [] : [el('p', 'None yet.')]),
+  );
   if (paying && known.has(paying)) {
     const h = el('h2', 'Tip the pub to publish');
     h.tabIndex = -1;
@@ -305,10 +314,10 @@ $('wall-name').addEventListener('input', counters);
 $('wall-message').addEventListener('input', counters);
 
 /** After an unclear answer: true when the same secret may be sent again (status 404); false when it was drafted or the status is unknown. */
-async function settle() {
-  const s = await post('/wall/status', { edit_secret: pending.secret });
+async function settle(rec) {
+  const s = await post('/wall/status', { edit_secret: rec.secret });
   if (s.status === 200 && s.body?.entry) {
-    accepted(pending, s.body, 'Your entry was drafted after all.');
+    accepted(rec, s.body, 'Your entry was drafted after all.');
     return false;
   }
   if (codeOf(s) === 'not_found') {
@@ -346,19 +355,19 @@ $('wall-form').addEventListener('submit', async (ev) => {
     }
     pending = rec;
   }
+  const rec = pending; // bound once: nothing below may switch secrets mid-send
   busy = true;
   const submit = $('wall-form').querySelector('button[type="submit"]');
   submit.disabled = true;
   try {
-    if (mustCheck && !(await settle())) return;
+    if (mustCheck && !(await settle(rec))) return;
     say('Sending…');
     const token = widget !== null ? (window.turnstile.getResponse(widget) ?? '') : '';
-    const r = await post('/wall/draft', { name, message, accept_rules: true, edit_secret: pending.secret, turnstile: token });
+    const r = await post('/wall/draft', { name, message, accept_rules: true, edit_secret: rec.secret, turnstile: token });
     if (r.status === 200 && r.body?.entry) {
-      accepted(pending, r.body, r.body.replayed ? 'Your entry was already drafted: here it is.' : 'Drafted. Pay within 24 hours to publish it.');
+      accepted(rec, r.body, r.body.replayed ? 'Your entry was already drafted: here it is.' : 'Drafted. Pay within 24 hours to publish it.');
     } else if (codeOf(r) === 'conflict') {
       // That secret already has an entry (another tab's): show it, and draft this text with a new secret.
-      const rec = pending;
       pending = null;
       const s = await post('/wall/status', { edit_secret: rec.secret });
       if (s.status === 200 && s.body?.entry) {
@@ -371,7 +380,7 @@ $('wall-form').addEventListener('submit', async (ev) => {
       say('This browser had already drafted an entry with that secret (see Your entries). Send again to draft this text as a new entry.');
     } else if (unclear(r)) {
       mustCheck = true;
-      if (await settle()) say(codeOf(r) === 'turnstile_failed' ? messageOf(r) : 'Nothing was drafted. Send again when ready.');
+      if (await settle(rec)) say(codeOf(r) === 'turnstile_failed' ? messageOf(r) : 'Nothing was drafted. Send again when ready.');
     } else {
       say(messageOf(r));
     }
@@ -428,7 +437,7 @@ function rewriteForm(secret) {
     const v = known.get(secret).entry.mod_version;
     const r = await post('/wall/rewrite', { edit_secret: secret, expected_version: v, name, message });
     if (r.status === 200 && r.body?.entry) learn(secret, r.body, 'Rewritten. It waits for the landlord.', false);
-    else if (r.body?.entry) learn(secret, r.body, messageOf(r), false); // stale_version and the rest: the state as it is now
+    else if (r.body?.entry) await refresh(secret, messageOf(r)); // stale_version and the rest: the state (and text, if visible) as it is now
     else if (unclear(r)) await refresh(secret, 'The pub could not confirm the rewrite. This is the latest status.');
     else {
       b.disabled = false;
@@ -452,8 +461,14 @@ async function refresh(secret, say = null) {
   return 'unknown';
 }
 
+let unread = false; // some record's status could not be read on load
+
 async function start() {
   loadWall();
+  // Held until every record is read, so a send cannot race the choice of secret below.
+  busy = true;
+  const submit = $('wall-form').querySelector('button[type="submit"]');
+  submit.disabled = true;
   const el0 = document.querySelector('.cf-turnstile');
   if (el0 && window.turnstile) {
     widget = window.turnstile.render(el0, { sitekey: el0.dataset.sitekey, action: el0.dataset.action, theme: 'dark' });
@@ -469,8 +484,14 @@ async function start() {
       markShown(r);
     }
   });
-  // The newest record the server does not know is a draft that never landed: the next one reuses its secret.
-  pending = recs.find((r, i) => found[i] === 'missing') ?? null;
+  // The newest unshown record the server did not confirm is a draft that may not have landed: the next one reuses
+  // its secret, reading its status first when that read failed.
+  const i = recs.findIndex((r, k) => !r.shown && found[k] !== 'found');
+  pending = i < 0 ? null : recs[i];
+  mustCheck = i >= 0 && found[i] === 'unknown';
+  unread = found.includes('unknown');
+  busy = false;
+  submit.disabled = false;
   render();
 }
 
