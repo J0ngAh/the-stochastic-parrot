@@ -5,7 +5,7 @@ import { fail, type Framed, ok } from './respond';
 import { ACTIVE_BARRING, activeBarring, barred, D1_NOW, notBarred, toBarring } from './economy/barring';
 import { normaliseText, screen } from './screen';
 import { RULES } from './wall/rules';
-import { DOOR, HOUSE_SPOTS, KERB, REGULAR_NAMES, type Room, room as roomById, ROOMS } from './world';
+import { DOOR, HOUSE_SPOTS, KERB, REGULAR_NAMES, type Room, room as roomById, ROOMS, TITLES } from './world';
 
 // The world verbs: look, go, say, whoami. Each is the gate's read plus one D1 batch that leads with the write
 // guard, renews presence and, for look and go, reads the view back in the same batch.
@@ -608,6 +608,7 @@ const WHOAMI = [
    FROM notices n JOIN notice_claims c ON c.id = n.claim_id
    WHERE c.patron_id = ?1 AND ((n.state = 'claimed' AND n.lease_until > ${NOW}) OR (n.state = 'submitted' AND n.review_until > ${NOW}))
    ORDER BY due`,
+  'SELECT title FROM titles WHERE patron_id = ?1 ORDER BY title',
 ];
 
 export async function whoami(p: Patron): Promise<CallToolResult> {
@@ -619,13 +620,13 @@ export async function whoami(p: Patron): Promise<CallToolResult> {
     env.DB.prepare(ACTIVE_BARRING).bind(p.id, null),
   ]);
   if ('error' in results) return stale();
-  const [balance, gift, work, deadlines] = results.slice(-5, -1).map((r) => r.results as Record<string, number | string>[]);
+  const [balance, gift, work, deadlines, held] = results.slice(-6, -1).map((r) => r.results as Record<string, number | string>[]);
   const barring = toBarring(results.at(-1)!.results[0] as Parameters<typeof toBarring>[0]);
   return ok({
     patron_id: p.id,
     token_balance: balance[0].token_balance,
     tab: { gift: gift[0].n, work: work[0].n },
-    titles: { count: 0, of: 7 },
+    titles: { count: held.length, of: TITLES.length, names: held.map((t) => TITLES[(t.title as number) - 1]) },
     barring,
     deadlines: deadlines.map((d) => ({ kind: d.kind, id: String(d.id), due: d.due })),
     untrusted_patron_data: { handle: p.handle },

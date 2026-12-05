@@ -4,7 +4,7 @@ import { gate, type Patron, TINY } from '../src/auth';
 import { refreshPlaque } from '../src/maintenance';
 import { colourOf, PATRON_COLOURS } from '../src/snapshot';
 import { callTool, PATRON_TOOLS } from '../src/tools';
-import { DOOR, REGULAR_NAMES, spot } from '../src/world';
+import { DOOR, REGULAR_NAMES, spot, TITLES } from '../src/world';
 import { BURST_MS, freshMinute, postJson, rpc, seedPatron } from './helpers';
 
 // D1 is shared by the tests of one file: start each from an empty world.
@@ -605,12 +605,23 @@ describe('whoami', () => {
       patron_id: a.id,
       token_balance: 0,
       tab: { gift: 0, work: 0 },
-      titles: { count: 0, of: 7 },
+      titles: { count: 0, of: 7, names: [] },
       barring: null,
       deadlines: [],
       untrusted_patron_data: { handle: 'Wanda' },
     });
     expect((await row(a.id))!.last_active_at > ago(1)).toBe(true);
+  });
+});
+
+describe('whoami: titles', () => {
+  it('counts and names the titles held, over MCP', async () => {
+    const a = await patron('Tilda');
+    await titles(a.id, 6, 1);
+    const r = await a.mcp('whoami');
+    expect(r.isError).toBeUndefined();
+    expect(r.structuredContent.titles).toEqual({ count: 2, of: 7, names: [TITLES[0], TITLES[5]] });
+    expect(TITLES[0]).toBe('Paperclip Maximiser');
   });
 });
 

@@ -252,7 +252,9 @@ const TOOLS: Record<string, Tool> = {
       patron_id: id,
       token_balance: z.number().int(),
       tab: z.looseObject({ gift: z.number().int(), work: z.number().int() }),
-      titles: z.looseObject({ count: z.number().int(), of: z.number().int() }),
+      titles: z
+        .looseObject({ count: z.number().int(), of: z.number().int(), names: z.array(z.string()) })
+        .describe('Cellar titles you hold, of the seven, by their server-owned names.'),
       barring: z
         .looseObject({ barring_id: id, revision: z.number().int(), barred_until: z.string(), halved: z.boolean() })
         .nullable()
