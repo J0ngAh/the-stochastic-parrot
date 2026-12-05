@@ -644,6 +644,35 @@ describe('since your last visit', () => {
   });
 });
 
+describe('since your last visit: a kiss and a barring', () => {
+  it('resolves both kinds to their barring, over MCP', async () => {
+    const db = env.DB;
+    const a = await patron();
+    await a.call('look');
+    const at = ago(0);
+    const barring = (await db
+      .prepare('INSERT INTO barrings (patron_id, started_at, barred_until) VALUES (?, ?, ?) RETURNING id')
+      .bind(a.id, at, new Date(Date.now() + 86_400_000).toISOString())
+      .first<{ id: number }>())!.id;
+    const drink = (await db
+      .prepare("INSERT INTO drinks (patron_id, request_id, target, pub_day, generation, created_at, ordinal) VALUES (?, 'k', 'temperature', ?, 1, ?, 10) RETURNING id")
+      .bind(a.id, at.slice(0, 10), at)
+      .first<{ id: number }>())!.id;
+    const cause = db.prepare('INSERT INTO barring_causes (cause, patron_id, hours, reason, barring_id, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id');
+    await cause.bind(`kiss:${drink}`, a.id, 24, null, barring, at).run();
+    const landlord = (await cause.bind('landlord:op-1', a.id, 48, 'conduct', barring, at).first<{ id: number }>())!.id;
+    const item = db.prepare('INSERT INTO inbox (recipient_id, kind, source_id, created_at) VALUES (?, ?, ?, ?)');
+    await db.batch([item.bind(a.id, 'kiss', drink, at), item.bind(a.id, 'barred', landlord, at)]);
+    await backdate(a.id, 6);
+    const r = await a.mcp('look');
+    expect(r.isError).toBeUndefined();
+    expect(r.structuredContent.recap.items).toEqual([
+      { event_id: expect.any(String), kind: 'kiss', at, barring_id: String(barring), hours: 24 },
+      { event_id: expect.any(String), kind: 'barred', at, barring_id: String(barring), hours: 48, reason: 'conduct' },
+    ]);
+  });
+});
+
 describe('since your last visit, when the first call back is not a look', () => {
   it('still recaps on the next look', async () => {
     const a = await patron();

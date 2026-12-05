@@ -159,6 +159,9 @@ type Item = {
   quiz_id: number | null;
   prize: number | null;
   hidden_at: string | null;
+  barring_id: number | null;
+  hours: number | null;
+  reason: string | null;
 };
 type Quiz = { id: number; question: string; closes_at: string };
 type House = {
@@ -261,6 +264,7 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
            COALESCE(${SPEAKER('m', 'mp')}, rp.gallery_id, xp.gallery_id) AS from_id,
            COALESCE(mp.handle, rp.handle, xp.handle) AS from_handle,
            r.pub_day, x.amount, n.id AS notice_id, n.title, n.bounty_base, n.payout, q.id AS quiz_id, w.prize,
+           COALESCE(bc.barring_id, kc.barring_id) AS barring_id, COALESCE(bc.hours, kc.hours) AS hours, bc.reason,
            COALESCE(m.hidden_at, n.hidden_at) AS hidden_at
          FROM patrons me
          JOIN inbox i ON i.recipient_id = me.id AND i.id > me.inbox_ack AND i.id <= me.recap_until
@@ -274,6 +278,8 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
          LEFT JOIN notices n ON n.id = CASE WHEN i.kind IN (${PROPOSAL_KINDS}) THEN i.source_id ELSE c.notice_id END
          LEFT JOIN quizzes q ON i.kind = 'quiz_result' AND q.id = i.source_id
          LEFT JOIN quiz_winners w ON w.quiz_id = q.id AND w.patron_id = me.id
+         LEFT JOIN barring_causes bc ON i.kind = 'barred' AND bc.id = i.source_id
+         LEFT JOIN barring_causes kc ON i.kind = 'kiss' AND kc.cause = 'kiss:' || i.source_id
          WHERE me.id = ?1 AND i.created_at > ?2 AND (i.kind <> 'reply' OR mp.id IS NOT NULL OR ${HOUSE('m')}) ORDER BY i.id`,
       )
       .bind(id, c.month),
@@ -441,6 +447,9 @@ function recapItem(i: Item, handles: Record<string, string>, excerpts: Record<st
       return { ...base, from: i.from_id, pub_day: i.pub_day };
     case 'tip':
       return { ...base, from: i.from_id, amount: i.amount };
+    case 'kiss': // Temperature's kiss (source: the drink), and the barring it caused
+    case 'barred': // the landlord's barring (source: its cause)
+      return { ...base, barring_id: id(i.barring_id), hours: i.hours, ...(i.kind === 'barred' ? { reason: i.reason } : {}) };
     case 'quiz_result':
       return { ...base, quiz_id: id(i.quiz_id), won: i.prize !== null, prize: i.prize ?? 0 };
     default: // the claim and proposal kinds, all about one notice
