@@ -58,7 +58,7 @@ export function payFacts(r: PayRow, origin: string) {
 }
 
 const HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' };
-const escape = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+export const escape = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 export async function wallPage(request: Request, db: D1Database, payId: string): Promise<Response> {
   const row = /^[0-9a-f]{32}$/.test(payId)

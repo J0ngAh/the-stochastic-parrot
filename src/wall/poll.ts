@@ -26,7 +26,7 @@ const DEPTH = 6;
 const PER_RUN = 15;
 /** The second cron trigger in wrangler.jsonc: it runs only the poller. */
 export const WALL_CRON = '*/5 * * * *';
-const CHECKS_A_DAY = 500;
+export const CHECKS_A_DAY = 500;
 
 export type Payment = 'awaiting' | 'seen' | 'paid' | 'final' | 'expired' | 'reversed';
 /**
@@ -263,14 +263,29 @@ export async function runWallPoll(db: D1Database, budget?: number): Promise<void
 // per-entry cooldown and the day's allowance, so an unknown, final or cooling entry, or a spent allowance, uses
 // nothing; then the poll runs with its own claim. Server facts only in the answer: the entry's text is not read.
 
+/**
+ * The late check's take (§4.4), keyed by `where` (the patron's entry id and authorship, or a human's edit_digest):
+ * the entry is not final and not cooling, and the day's allowance has room; the last statement returns the entry id.
+ */
+export const checkStatements = (db: D1Database, where: string, binds: unknown[]) => [
+  guard(
+    db,
+    `wall_entries WHERE ${where} AND payment <> 'final' AND (manual_check_at IS NULL OR manual_check_at <= strftime(${ISO}, 'now', '-5 minutes'))`,
+    ...binds,
+  ),
+  db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), 'wall_check', 1) ON CONFLICT (day, kind) DO UPDATE SET n = n + 1"),
+  guard(db, `daily_caps WHERE day = date('now') AND kind = 'wall_check' AND n <= ${CHECKS_A_DAY}`),
+  db.prepare(`UPDATE wall_entries SET manual_check_at = ${NOW} WHERE ${where} RETURNING id`).bind(...binds),
+];
+
 const entryId = z.union([z.number().int().positive(), z.string().regex(/^[1-9]\d{0,14}$/).transform(Number)]);
-const R = {
+export const CHECK_REFUSALS = {
   notHere: { code: 'wrong_room', message: 'The Wall is in the Bar: go there first.' },
   notFound: { code: 'not_found', message: 'No Wall entry of yours has that entry_id.' },
   final: { code: 'already_final', message: 'That entry is final (6 confirmations): there is nothing left to check.' },
   cap: { code: 'daily_cap', message: `The pub runs ${CHECKS_A_DAY} late checks a day (UTC) and they are used up. Try again tomorrow.` },
 };
-const NOTES: Record<PollResult | 'replayed', string> = {
+export const NOTES: Record<PollResult | 'replayed', string> = {
   replayed: 'This request_id was accepted before: no new check was run. These are the facts as stored now.',
   checked: 'Checked just now.',
   pending: 'The explorers could not confirm anything just now (slow, busy or disagreeing). Nothing changed; the poller tries again in 10 minutes.',
@@ -291,16 +306,7 @@ registerAction('wall_check', {
       terms: { ...terms, entry_id: e },
       statements: [
         roomGuard(db, p, c, WALL),
-        guard(
-          db,
-          `wall_entries WHERE id = ? AND author_patron_id = ? AND payment <> 'final'
-             AND (manual_check_at IS NULL OR manual_check_at <= strftime(${ISO}, 'now', '-5 minutes'))`,
-          e,
-          p.id,
-        ),
-        db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), 'wall_check', 1) ON CONFLICT (day, kind) DO UPDATE SET n = n + 1"),
-        guard(db, `daily_caps WHERE day = date('now') AND kind = 'wall_check' AND n <= ${CHECKS_A_DAY}`),
-        db.prepare(`UPDATE wall_entries SET manual_check_at = ${NOW} WHERE id = ?`).bind(e),
+        ...checkStatements(db, 'id = ? AND author_patron_id = ?', [e, p.id]),
       ],
       outcome: { sql: "json_object('entry_id', ?)", binds: [String(e)] },
       explain: () => refusal(db, p, e, c),
@@ -333,7 +339,7 @@ async function refusal(db: D1Database, p: Patron, e: number, c: Clock): Promise<
   try {
     await db.batch([roomGuard(db, p, c, WALL)]);
   } catch (error) {
-    if (isGuardFailure(error)) return R.notHere;
+    if (isGuardFailure(error)) return CHECK_REFUSALS.notHere;
     throw error;
   }
   const row = await db
@@ -344,9 +350,9 @@ async function refusal(db: D1Database, p: Patron, e: number, c: Clock): Promise<
     )
     .bind(e, p.id)
     .first<{ mine: number; payment: string; after: string | null; used: number | null }>();
-  if (!row?.mine) return R.notFound;
-  if (row.payment === 'final') return R.final;
+  if (!row?.mine) return CHECK_REFUSALS.notFound;
+  if (row.payment === 'final') return CHECK_REFUSALS.final;
   if (row.after && row.after > c.now) return { code: 'too_soon', message: `One late check per entry every 5 minutes: the next after ${row.after}.` };
-  if ((row.used ?? 0) >= CHECKS_A_DAY) return R.cap;
+  if ((row.used ?? 0) >= CHECKS_A_DAY) return CHECK_REFUSALS.cap;
   return { code: 'try_again', message: 'That check did not go through. Send it again.' };
 }
