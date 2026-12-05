@@ -43,6 +43,9 @@
   "vars": {
     "ACCESS_TEAM_DOMAIN": "stochastic-parrot.cloudflareaccess.com",
     "ACCESS_AUD": "ddaba01694544d63c9b895381170d1053a262a1cdebe1f157bad2a74adfb1295",
-    "PUBLIC_ORIGIN": "https://the-stochastic-parrot.j0nga.workers.dev"
+    "PUBLIC_ORIGIN": "https://the-stochastic-parrot.j0nga.workers.dev",
+    // The /wall form's Turnstile widget (public). Cloudflare's always-pass test key until the landlord's widget
+    // exists; with no TURNSTILE_SECRET secret the form stays disabled.
+    "TURNSTILE_SITE_KEY": "1x00000000000000000000AA"
   }
 }

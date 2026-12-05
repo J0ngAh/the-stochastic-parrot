@@ -112,3 +112,25 @@ Public, no auth, never writes to D1 and never renews presence. Edge-cached for a
   a lapsed lease or review reading `open`), `id` as `read_corkboard` gives it and `bounty` its base. Titles are
   in `notice_titles` by id; bodies, acceptance text and claimants are never here.
 - `quiz`: today's open question (server text) and when it closes, or null.
+
+## `GET /api/wall`
+
+Public, no auth, answers over plain http like `/api/world`, limited per IP. Never cached (`Cache-Control:
+no-store`), so an entry the landlord hides is gone from the next read. The same list and shape as `act read_wall`
+without `mine`: only entries that are paid (or final) and visible, newest publication first, 20 a page.
+
+```json
+{
+  "entries": [{ "entry_id": "42", "published_at": "2026-12-05T10:15:00.000Z" }],
+  "next_before": "17",
+  "untrusted_patron_data": {
+    "entries": { "42": { "name": "text", "message": "text" } }
+  }
+}
+```
+
+- `?before=<next_before>` reads the next page; `next_before` is null on the last. A malformed cursor is a 400
+  (`{"error": {"code": "invalid_call", ...}}`).
+- `next_before` is the last entry's publication sequence, opaque to clients: Wall order is publication order.
+- Name and message are patron- or stranger-written: drawn as canvas text (`fillText`) or set with `textContent`,
+  never as HTML. Amounts, addresses and transaction ids are never here.

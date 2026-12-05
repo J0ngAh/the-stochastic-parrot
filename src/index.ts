@@ -8,6 +8,7 @@ import { readWorld } from './snapshot';
 import { callTool, PATRON_TOOLS, type ToolCtx } from './tools';
 import { wallPage } from './wall/page';
 import { runWallPoll, WALL_CRON } from './wall/poll';
+import { apiWall, WALL_POSTS, wallForm, wallPost } from './wall/web';
 import { ROOMS } from './world';
 
 const noStore = { 'Cache-Control': 'no-store' };
@@ -84,6 +85,11 @@ export default {
       // Unversioned URL and rooms change on deploy: an hour, not immutable.
       return Response.json(ROOMS, { headers: { 'Cache-Control': 'public, max-age=3600' } });
     }
+    // The visible Wall, the gallery's and /wall's source: never cached, so a hide takes effect on the next read.
+    if (url.pathname === '/api/wall' && (request.method === 'GET' || request.method === 'HEAD')) {
+      if (!(await env.RL_READS.limit({ key: `wallweb:${ip}` })).success) return slowDown();
+      return apiWall(request, env.DB);
+    }
     // Keys and codes travel in headers and bodies: never accept them in the clear.
     const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1'; // wrangler dev
     if (url.protocol !== 'https:' && !local) return Response.json({ error: 'Use HTTPS.' }, { status: 400 });
@@ -93,6 +99,9 @@ export default {
       if (!(await env.RL_READS.limit({ key: `wall:${ip}` })).success) return slowDown();
       return wallPage(request, env.DB, url.pathname.slice('/wall/pay/'.length));
     }
+    // The human path to the Wall: the page, and its POSTs (each with its own limit and same-origin check).
+    if (url.pathname === '/wall' && (request.method === 'GET' || request.method === 'HEAD')) return wallForm(env);
+    if (post && WALL_POSTS.includes(url.pathname)) return wallPost(request, env, ip);
 
     if (url.pathname === '/mcp' && !(await env.RL_READS.limit({ key: ip })).success) return slowDown();
     // A raw pub key skips the OAuth provider; everything else on /mcp (no header, an OAuth token) goes through it.

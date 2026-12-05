@@ -2,7 +2,7 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 import { env } from 'cloudflare:workers';
 import * as z from 'zod';
 import { guard, isGuardFailure, type Patron, sha256Hex, TINY, writeGuard } from '../auth';
-import { answer, canonical, dayOf, receiptTime, REFUSALS, type Refusal, runMove } from '../economy/receipts';
+import { answer, type At, canonical, dayOf, receiptTime, REFUSALS, type Refusal, runMove } from '../economy/receipts';
 import { registerAction } from '../economy/registry';
 import { fail, ok } from '../respond';
 import { normaliseText, screen } from '../screen';
@@ -19,7 +19,8 @@ import { MIN_SATS, RULES } from './rules';
 export const WALL = ROOMS.find((r) => r.mechanics.includes('wall'))!.id;
 const ISO = "'%Y-%m-%dT%H:%M:%fZ'";
 const PER_PATRON = 2;
-const PER_DAY = 50;
+/** Drafts a pub day in all, patrons' and the web's. */
+export const PER_DAY = 50;
 const PAGE = 20;
 const NAME = 32;
 const MESSAGE = 280;
@@ -38,9 +39,13 @@ const staleVersion = (current: number): Refusal => ({
   message: `That entry has moved on: it is at version ${current} now. read_wall with mine: true shows it.`,
 });
 
-type Text = { name: string; message: string };
+export type Text = { name: string; message: string };
 /** Normalised as notices store text; bounded in characters (code points, as SQLite counts them); screened. */
-function clean(raw: Text): Text | CallToolResult {
+export function clean(raw: Text): Text | CallToolResult {
+  // D1 stores a lone surrogate as U+FFFD, which would turn an identical retry into a conflict.
+  for (const field of ['name', 'message'] as const) {
+    if (!raw[field].isWellFormed()) return fail('invalid_call', `${field} must be well-formed text (no lone surrogates).`);
+  }
   const out = { name: normaliseText(raw.name), message: normaliseText(raw.message) };
   for (const [field, max] of [['name', NAME], ['message', MESSAGE]] as const) {
     const n = [...out[field]].length;
@@ -51,7 +56,7 @@ function clean(raw: Text): Text | CallToolResult {
   if (refused) return fail('text_refused', TINY.refused.replace('field: text', `field: ${refused}`));
   return out;
 }
-const failed = (x: Text | CallToolResult): x is CallToolResult => 'isError' in x;
+export const failed = (x: Text | CallToolResult): x is CallToolResult => 'isError' in x;
 /** Terms carry a digest of the text, never the text. */
 const digest = (t: Text) => sha256Hex(canonical(t));
 
@@ -65,12 +70,17 @@ async function inRoom(db: D1Database, p: Patron): Promise<boolean> {
   }
 }
 
-type Row = PayRow & { moderation: string; mod_version: number; mod_reason: string | null; published_at: string | null; name: string; message: string };
-const ENTRY = `SELECT ${PAY_COLUMNS}, moderation, mod_version, mod_reason, published_at, name, message FROM wall_entries`;
+export type Facts = PayRow & { moderation: string; mod_version: number; mod_reason: string | null; published_at: string | null };
+export type Row = Facts & Text;
+export const ENTRY = `SELECT ${PAY_COLUMNS}, moderation, mod_version, mod_reason, published_at, name, message FROM wall_entries`;
 
 /** An author's view of one entry: payment facts and moderation at the top, the text only while visible. */
-function authorView(r: Row, origin: string, texts: Record<string, Text>) {
+export function authorView(r: Row, origin: string, texts: Record<string, Text>) {
   if (r.moderation === 'visible') texts[String(r.id)] = { name: r.name, message: r.message };
+  return entryFacts(r, origin);
+}
+/** The same view without the text: server facts only. */
+export function entryFacts(r: Facts, origin: string) {
   return {
     entry_id: String(r.id),
     ...payFacts(r, origin),
@@ -81,7 +91,66 @@ function authorView(r: Row, origin: string, texts: Record<string, Text>) {
   };
 }
 
-const text = { name: z.string().max(4 * NAME), message: z.string().max(4 * MESSAGE) };
+/** Raw bounds before clean(): four UTF-16 units a character, so normalisation has room. */
+export const text = { name: z.string().max(4 * NAME), message: z.string().max(4 * MESSAGE) };
+
+/** Keys a new entry's row: the patron's (author_patron_id, request_id), or a human's edit_digest. */
+export type Key = { cols: string[]; binds: unknown[] };
+/**
+ * The draft's insert with the lowest free address, by scalar subquery into the NOT NULL column (an empty pool
+ * aborts: wall_full), and the address's assignment with its guard (§3.2). `where` selects the new row by its key.
+ */
+export function draftStatements(db: D1Database, key: Key, payId: string, t0: Text, t: At) {
+  const where = `FROM wall_entries WHERE ${key.cols.map((c) => `${c} = ?`).join(' AND ')}`;
+  const insert = db
+    .prepare(
+      `INSERT INTO wall_entries (pay_id, ${key.cols.join(', ')}, name, message, address, created_at, expires_at, next_check_at)
+       SELECT ?, ${key.cols.map(() => '?').join(', ')}, ?, ?, (SELECT address FROM wall_addresses WHERE entry_id IS NULL ORDER BY wallet_index LIMIT 1),
+         t, strftime(${ISO}, t, '+24 hours'), strftime(${ISO}, t, '+10 minutes') FROM (SELECT ${t.sql} AS t)`,
+    )
+    .bind(payId, ...key.binds, t0.name, t0.message, ...t.binds);
+  const assign = [
+    db.prepare(`UPDATE wall_addresses SET entry_id = (SELECT id ${where}) WHERE address = (SELECT address ${where})`).bind(...key.binds, ...key.binds),
+    guard(db, `wall_addresses WHERE entry_id = (SELECT id ${where})`, ...key.binds),
+  ];
+  return { insert, assign, where };
+}
+export const newPayId = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+/** What a rewrite needs of the entry it changes (§4.5): hidden, at the expected version, and paid once. */
+export const REWRITABLE = "moderation = 'hidden' AND mod_version = ? AND payment IN ('paid', 'final', 'reversed')";
+/** The rewrite: the old text is overwritten, and the hide reason with it; the new text waits for the landlord. */
+export const rewriteStatement = (db: D1Database, t0: Text, t: At, where: string, binds: unknown[]) =>
+  db
+    .prepare(
+      `UPDATE wall_entries SET name = ?, message = ?, moderation = 'review', mod_version = mod_version + 1, mod_reason = NULL, mod_at = ${t.sql}
+       WHERE ${where}`,
+    )
+    .bind(t0.name, t0.message, ...t.binds, ...binds);
+
+/** The visible Wall (§5.4), newest publication first, one page and one more to tell whether another follows. */
+export const visibleWall = (db: D1Database, before: number | null) =>
+  db
+    .prepare(
+      `SELECT id, publish_seq, published_at, name, message FROM wall_entries
+       WHERE payment IN ('paid', 'final') AND moderation = 'visible' AND publish_seq < COALESCE(?1, 9007199254740991)
+       ORDER BY publish_seq DESC LIMIT ${PAGE + 1}`,
+    )
+    .bind(before);
+export type Published = { id: number; publish_seq: number; published_at: string | null } & Text;
+/** One page of the visible Wall: ids and times at the top, the text keyed by id for untrusted_patron_data. */
+export function wallList(rows: Published[]) {
+  const page = rows.slice(0, PAGE);
+  const last = page.at(-1);
+  const texts: Record<string, Text> = {};
+  const entries = page.map((r) => {
+    texts[String(r.id)] = { name: r.name, message: r.message };
+    return { entry_id: String(r.id), published_at: r.published_at };
+  });
+  return { entries, next_before: rows.length > PAGE && last ? String(last.publish_seq) : null, texts };
+}
+/** read_wall's and /api/wall's cursor: the last entry's publish_seq. */
+export const BEFORE = /^[1-9]\d{0,14}$/;
 
 registerAction('wall_draft', {
   params: z.object({ ...text, accept_rules: z.literal(true).describe(RULES) }),
@@ -91,8 +160,7 @@ registerAction('wall_draft', {
     const db = env.DB;
     const t = receiptTime(p, requestId);
     const day = dayOf(t);
-    const payId = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
-    const NEW = 'FROM wall_entries WHERE author_patron_id = ? AND request_id = ?';
+    const { insert, assign, where: NEW } = draftStatements(db, { cols: ['author_patron_id', 'request_id'], binds: [p.id, requestId] }, newPayId(), t0, t);
     const result = await runMove(db, p, requestId, {
       terms: { ...terms, text: await digest(t0) },
       statements: [
@@ -104,18 +172,8 @@ registerAction('wall_draft', {
           ...day.binds,
         ),
         guard(db, `(SELECT 1) WHERE (SELECT COUNT(*) FROM wall_entries WHERE created_at >= ${day.sql}) < ${PER_DAY}`, ...day.binds),
-        // The lowest free address, by scalar subquery into the NOT NULL column: an empty pool aborts (wall_full).
-        db
-          .prepare(
-            `INSERT INTO wall_entries (pay_id, author_patron_id, request_id, name, message, address, created_at, expires_at, next_check_at)
-             SELECT ?, ?, ?, ?, ?, (SELECT address FROM wall_addresses WHERE entry_id IS NULL ORDER BY wallet_index LIMIT 1),
-               t, strftime(${ISO}, t, '+24 hours'), strftime(${ISO}, t, '+10 minutes') FROM (SELECT ${t.sql} AS t)`,
-          )
-          .bind(payId, p.id, requestId, t0.name, t0.message, ...t.binds),
-        db
-          .prepare(`UPDATE wall_addresses SET entry_id = (SELECT id ${NEW}) WHERE address = (SELECT address ${NEW})`)
-          .bind(p.id, requestId, p.id, requestId),
-        guard(db, `wall_addresses WHERE entry_id = (SELECT id ${NEW})`, p.id, requestId),
+        insert,
+        ...assign,
       ],
       outcome: {
         sql: `(SELECT json_object('entry_id', CAST(id AS TEXT), 'pay_id', pay_id, 'address', address, 'min_sats', ?,
@@ -147,7 +205,7 @@ registerAction('wall_draft', {
 registerAction('read_wall', {
   read: true,
   params: z.object({
-    before: z.string().regex(/^[1-9]\d{0,14}$/).optional().describe('next_before from the previous page.'),
+    before: z.string().regex(BEFORE).optional().describe('next_before from the previous page.'),
     mine: z.boolean().optional().describe('true: your own entries in any state, with payment and moderation.'),
   }),
   // A plain read with no receipt: request_id is ignored. It renews presence like whoami.
@@ -158,13 +216,7 @@ registerAction('read_wall', {
     const before = params.before === undefined ? null : Number(params.before);
     const read = params.mine
       ? db.prepare(`${ENTRY} WHERE author_patron_id = ?1 AND (?2 IS NULL OR id < ?2) ORDER BY id DESC LIMIT ${PAGE + 1}`).bind(p.id, before)
-      : db
-          .prepare(
-            `SELECT id, publish_seq, published_at, name, message FROM wall_entries
-             WHERE payment IN ('paid', 'final') AND moderation = 'visible' AND (?1 IS NULL OR publish_seq < ?1)
-             ORDER BY publish_seq DESC LIMIT ${PAGE + 1}`,
-          )
-          .bind(before);
+      : visibleWall(db, before);
     let rows: (Row & { publish_seq: number })[];
     try {
       const results = await db.batch([
@@ -178,17 +230,14 @@ registerAction('read_wall', {
       if (!isGuardFailure(error)) throw error;
       return (await credentialStale(p, db)) ? stale() : fail(R.wrongRoom.code, R.wrongRoom.message);
     }
-    const more = rows.length > PAGE;
-    rows = rows.slice(0, PAGE);
-    const last = rows.at(-1);
-    const next_before = more && last ? String(params.mine ? last.id : last.publish_seq) : null;
-    const texts: Record<string, Text> = {};
-    const entries = params.mine
-      ? rows.map((r) => authorView(r, origin, texts))
-      : rows.map((r) => {
-          texts[String(r.id)] = { name: r.name, message: r.message };
-          return { entry_id: String(r.id), published_at: r.published_at };
-        });
+    let list: { entries: unknown[]; next_before: string | null; texts: Record<string, Text> };
+    if (params.mine) {
+      const texts: Record<string, Text> = {};
+      const page = rows.slice(0, PAGE);
+      const last = page.at(-1);
+      list = { entries: page.map((r) => authorView(r, origin, texts)), next_before: rows.length > PAGE && last ? String(last.id) : null, texts };
+    } else list = wallList(rows);
+    const { entries, next_before, texts } = list;
     return ok({ receipt_id: requestId, replayed: false, action_id: terms.action_id, result: { entries, next_before }, untrusted_patron_data: { entries: texts } });
   },
 });
@@ -210,20 +259,8 @@ registerAction('wall_rewrite', {
       statements: [
         roomGuard(db, p, clock(), WALL),
         // DESIGN: a hidden *paid* entry keeps its slot (reversed was paid, and may be re-mined).
-        guard(
-          db,
-          "wall_entries WHERE id = ? AND author_patron_id = ? AND moderation = 'hidden' AND mod_version = ? AND payment IN ('paid', 'final', 'reversed')",
-          e,
-          p.id,
-          v,
-        ),
-        // The old text is overwritten, and the hide reason with it; the new text waits for the landlord.
-        db
-          .prepare(
-            `UPDATE wall_entries SET name = ?, message = ?, moderation = 'review', mod_version = mod_version + 1, mod_reason = NULL, mod_at = ${t.sql}
-             WHERE id = ?`,
-          )
-          .bind(t0.name, t0.message, ...t.binds, e),
+        guard(db, `wall_entries WHERE id = ? AND author_patron_id = ? AND ${REWRITABLE}`, e, p.id, v),
+        rewriteStatement(db, t0, t, 'id = ?', [e]),
       ],
       outcome: {
         sql: "json_object('entry_id', ?, 'moderation', 'review', 'mod_version', (SELECT mod_version FROM wall_entries WHERE id = ?))",

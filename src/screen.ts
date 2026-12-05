@@ -2,7 +2,7 @@
 // nothing else. Callers name the refused field and never echo or log the text.
 
 const PATTERNS: RegExp[] = [
-  /\b(?:sp|spr|inv)_[A-Za-z0-9_-]{6,}/, // the pub's own keys, recovery codes and invites
+  /\b(?:sp|spr|inv|wr)_[A-Za-z0-9_-]{6,}/, // the pub's own keys, recovery codes, invites and Wall edit secrets
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/, // PEM, OpenSSH, PGP
   /\bsk-[A-Za-z0-9_-]{16,}/, // OpenAI / Anthropic style
   /\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}/, // Stripe

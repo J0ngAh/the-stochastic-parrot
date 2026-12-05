@@ -87,7 +87,7 @@ const settle = (db: D1Database, p: Patron, found: Stored, terms: string): Promis
   found.terms === terms ? replay(db, p, JSON.parse(found.outcome)) : Promise.resolve(REFUSALS.conflict);
 
 // A constraint no move expects, or broken SQL: a bug to surface, never a retryable refusal.
-const bug = (error: unknown) => /SQLITE_CONSTRAINT|SQLITE_ERROR/.test(String(error));
+export const bug = (error: unknown) => /SQLITE_CONSTRAINT|SQLITE_ERROR/.test(String(error));
 
 /**
  * What a failed keyed batch means. `reread` reads the move's own key again: it returns the replay or conflict
