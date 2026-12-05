@@ -705,10 +705,22 @@ describe('GET /wall', () => {
       "frame-ancestors 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com",
     );
     expect(r.raw).toContain('<div class="cf-turnstile" data-sitekey="1x00000000000000000000AA" data-action="wall_draft"></div>');
-    expect(r.raw).toContain('<script src="/wall.js" defer></script>');
-    expect(r.raw).toContain('id="wall-list"');
+    expect(r.raw).toContain('<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" defer></script>');
+    expect(r.raw).toContain('<script type="module" src="/wall.js"></script>');
+    expect(r.raw.indexOf('turnstile/v0/api.js')).toBeLessThan(r.raw.indexOf('/wall.js')); // in order: wall.js renders the widget
+    for (const id of ['wall-list', 'wall-more', 'wall-newer', 'wall-form', 'wall-name', 'wall-message', 'wall-accept', 'wall-say', 'wall-result', 'wall-mine']) {
+      expect(r.raw).toContain(`id="${id}"`);
+    }
     expect(r.raw).toContain('What would you like the world to remember about you?');
-    expect(r.raw).not.toContain('disabled');
+    expect(r.raw).toContain(RULES.replace(/'/g, '&#39;'));
+    expect(r.raw).toContain('<li>Minimum 10,000 sats in total</li>');
+    expect(r.raw).toContain('<li>Checkout lasts 24 hours</li>');
+    expect(RULES).toContain('Minimum 10,000 sats in total to the address');
+    expect(RULES).toContain('Checkout lasts 24 hours.');
+    expect(r.raw).toContain('aria-live="polite"');
+    expect(r.raw).toContain('prefers-reduced-motion');
+    expect(r.raw).not.toContain('<fieldset disabled>');
+    expect(r.raw).not.toMatch(/https?:\/\/(?!challenges\.cloudflare\.com\/)/); // no third-party requests but Turnstile
     for (const tag of r.raw.match(/<script[^>]*>/g)!) expect(tag).toMatch(/ src="/);
     expect(r.raw).not.toMatch(/ on[a-z]+=/);
   });
@@ -720,6 +732,7 @@ describe('GET /wall', () => {
       expect(r.raw).toContain('<fieldset disabled>');
       expect(r.raw).not.toContain('cf-turnstile');
       expect(r.raw).not.toContain('challenges.cloudflare.com/turnstile');
+      expect(r.raw).toContain('<script type="module" src="/wall.js"></script>'); // the list and your entries still load
       expect(r.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'");
     }
   });

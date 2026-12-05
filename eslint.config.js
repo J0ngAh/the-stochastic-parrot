@@ -9,7 +9,7 @@ export default tseslint.config(
     files: ['public/**/*.js'],
     languageOptions: {
       globals: Object.fromEntries(
-        ['console', 'document', 'fetch', 'Image', 'location', 'performance', 'requestAnimationFrame', 'setTimeout', 'URLSearchParams', 'window'].map(
+        ['AbortSignal', 'btoa', 'console', 'crypto', 'document', 'fetch', 'Image', 'localStorage', 'location', 'navigator', 'performance', 'requestAnimationFrame', 'setTimeout', 'URLSearchParams', 'window'].map(
           (name) => [name, 'readonly'],
         ),
       ),

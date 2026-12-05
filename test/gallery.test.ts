@@ -2,8 +2,9 @@
 import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
-import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, within, wrap } from '../public/boards.js';
+import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
+import { firstShowing, pickPending, textFor, textOf, unclear } from '../public/wallstate.js';
 import { plan } from '../public/roster.js';
 import { HOUSE_SPOTS, REGULARS, ROOMS } from '../src/world';
 import { send } from './helpers';
@@ -68,7 +69,7 @@ describe('gallery', () => {
 
   it('never hands text to the HTML parser in public/', () => {
     const files = Object.keys(sources);
-    expect(files).toEqual(expect.arrayContaining(['../public/index.html', '../public/gallery3d.js', '../public/path.js', '../public/roster.js', '../public/boards.js']));
+    expect(files).toEqual(expect.arrayContaining(['../public/index.html', '../public/gallery3d.js', '../public/path.js', '../public/roster.js', '../public/boards.js', '../public/wall.js', '../public/wallstate.js']));
     expect(files.some((f) => f.includes('/vendor/'))).toBe(false);
     const banned = /\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write(ln)?)\b/;
     const hits = files.filter((f) => banned.test(sources[f]));
@@ -148,6 +149,82 @@ describe('gallery', () => {
     for (const bad of [null, {}, { plaque: 'x', corkboard: {}, quiz: { question: 3 } }]) {
       expect([plaqueRows(bad), noticeCards(bad), quizSlate(bad)]).toEqual([[], [], null]);
     }
+  });
+
+  it('reads the Wall out of /api/wall, untrusted text as data, bounded, malformed fields empty', () => {
+    const w = {
+      entries: [
+        { entry_id: '42', published_at: 'x' },
+        { entry_id: 'constructor' },
+        { entry_id: 7 },
+        { entry_id: '8' },
+        null,
+        ...Array.from({ length: 30 }, (_, i) => ({ entry_id: `n${i}` })),
+      ],
+      untrusted_patron_data: {
+        entries: { 42: { name: '<b>Ada</b>', message: '<img src=x onerror=alert(1)>' }, 7: { name: 'n'.repeat(40), message: 3 }, 8: 'junk' },
+      },
+    };
+    const bricks = wallBricks(w);
+    expect(bricks).toHaveLength(20); // one server page at most
+    expect(bricks.slice(0, 5)).toEqual([
+      { name: '<b>Ada</b>', message: '<img src=x onerror=alert(1)>' },
+      { name: '', message: '' }, // no prototype lookups
+      { name: `${'n'.repeat(31)}…`, message: '' }, // cut to the server's bounds; a non-string reads as empty
+      { name: '', message: '' },
+      { name: '', message: '' },
+    ]);
+    expect(wallBricks({ entries: [{ entry_id: '1' }], untrusted_patron_data: { entries: { 1: { name: 'a', message: 'm'.repeat(300) } } } })[0].message).toHaveLength(280);
+    for (const bad of [null, {}, { entries: 'x' }, { entries: {} }]) expect(wallBricks(bad)).toEqual([]);
+  });
+
+  describe('the /wall page secret rules (states §10)', () => {
+    const err = (status: number, code: string) => ({ status, body: { error: { code, message: 'm' } } });
+    it('reads the status first after any answer that may hide a commit', () => {
+      expect(unclear({ status: 0, body: null })).toBe(true); // network error
+      expect(unclear({ status: 200, body: null })).toBe(true); // unreadable body
+      expect(unclear({ status: 502, body: null })).toBe(true);
+      expect(unclear(err(503, 'try_again'))).toBe(true);
+      expect(unclear(err(403, 'turnstile_failed'))).toBe(true); // its token may have been a racing twin's
+      expect(unclear(err(500, 'internal'))).toBe(true);
+      expect(unclear(err(503, 'unavailable'))).toBe(false); // drafting closed: definite, nothing written
+      for (const [status, code] of [[409, 'conflict'], [409, 'wall_full'], [429, 'daily_cap'], [429, 'slow_down'], [400, 'text_refused'], [404, 'not_found']] as const) {
+        expect(unclear(err(status, code))).toBe(false);
+      }
+      expect(unclear({ status: 200, body: { entry: {} } })).toBe(false);
+    });
+
+    it('takes text only from the answer, keeping the last only while visible', () => {
+      const t = { name: '<b>Ada</b>', message: 'hi' };
+      const at = (moderation: string, texts?: unknown) => ({ entry: { entry_id: '7', moderation }, untrusted_patron_data: { entries: texts } });
+      expect(textOf(at('visible', { 7: t }))).toEqual(t);
+      expect(textOf(at('visible', { 8: t }))).toBeNull();
+      expect(textOf(at('visible', { 7: { name: 1, message: 'x' } }))).toBeNull();
+      expect(textOf({ entry: { entry_id: 'constructor' }, untrusted_patron_data: { entries: {} } })).toBeNull();
+      expect(textFor(at('visible', { 7: t }), null)).toEqual({ text: t, ask: false });
+      expect(textFor(at('visible'), t)).toEqual({ text: t, ask: false }); // a check answer: the last text stays
+      expect(textFor(at('visible'), null)).toEqual({ text: null, ask: true }); // now visible, text unknown: read status
+      expect(textFor(at('hidden'), t)).toEqual({ text: null, ask: false }); // never beside "hidden"
+      expect(textFor(at('review'), t)).toEqual({ text: null, ask: false });
+    });
+
+    it('reuses the newest unconfirmed secret on load, checking first when its read failed', () => {
+      const a = { secret: 'a', shown: false };
+      const b = { secret: 'b', shown: true };
+      const c = { secret: 'c', shown: false };
+      expect(pickPending([a, b, c], ['missing', 'found', 'missing'])).toEqual({ pending: a, mustCheck: false });
+      expect(pickPending([a, b, c], ['unknown', 'found', 'missing'])).toEqual({ pending: a, mustCheck: true });
+      expect(pickPending([a, b, c], ['found', 'found', 'missing'])).toEqual({ pending: c, mustCheck: false });
+      expect(pickPending([b], ['unknown'])).toEqual({ pending: null, mustCheck: false }); // shown: its entry exists
+      expect(pickPending([], [])).toEqual({ pending: null, mustCheck: false });
+    });
+
+    it('shows a secret once, across tabs', () => {
+      expect(firstShowing({ shown: false }, { shown: false })).toBe(true);
+      expect(firstShowing({ shown: false }, null)).toBe(true);
+      expect(firstShowing({ shown: false }, { shown: true })).toBe(false); // another tab showed it
+      expect(firstShowing({ shown: true }, { shown: false })).toBe(false);
+    });
   });
 
   it('shows a drink until drink_until on the server clock', () => {

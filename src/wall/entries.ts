@@ -9,7 +9,7 @@ import { normaliseText, screen } from '../screen';
 import { clock, credentialStale, fresh, presence, roomGuard, stale } from '../verbs';
 import { ROOMS } from '../world';
 import { PAY_COLUMNS, payFacts, type PayRow } from './page';
-import { MIN_SATS, RULES } from './rules';
+import { CHECKOUT_HOURS, MIN_SATS, RULES } from './rules';
 
 // A patron's Wall moves (states §4.1, §4.2, §4.5): draft an entry and get a fresh pool address, read the Wall or
 // its own entries, and rewrite a hidden entry. Name and message are patron-written: they leave only inside
@@ -106,7 +106,7 @@ export function draftStatements(db: D1Database, key: Key, payId: string, t0: Tex
     .prepare(
       `INSERT INTO wall_entries (pay_id, ${key.cols.join(', ')}, name, message, address, created_at, expires_at, next_check_at)
        SELECT ?, ${key.cols.map(() => '?').join(', ')}, ?, ?, (SELECT address FROM wall_addresses WHERE entry_id IS NULL ORDER BY wallet_index LIMIT 1),
-         t, strftime(${ISO}, t, '+24 hours'), strftime(${ISO}, t, '+10 minutes') FROM (SELECT ${t.sql} AS t)`,
+         t, strftime(${ISO}, t, '+${CHECKOUT_HOURS} hours'), strftime(${ISO}, t, '+10 minutes') FROM (SELECT ${t.sql} AS t)`,
     )
     .bind(payId, ...key.binds, t0.name, t0.message, ...t.binds);
   const assign = [

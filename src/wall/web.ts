@@ -23,7 +23,7 @@ import {
 import { newRun } from './explorers';
 import { escape, PAY_COLUMNS } from './page';
 import { CHECK_REFUSALS, CHECKS_A_DAY, checkStatements, NOTES, pollEntry, type PollResult } from './poll';
-import { RULES } from './rules';
+import { CHECKOUT_HOURS, RULES, SATS } from './rules';
 import { ACTION, verifyTurnstile } from './turnstile';
 
 // The Wall's human path (states §10): the /wall page, its public list and four POST routes. A human has no patron,
@@ -321,6 +321,72 @@ export async function apiWall(request: Request, db: D1Database): Promise<Respons
 
 const CSP = "frame-ancestors 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com";
 
+// The gallery's palette and type (public/index.html), with shades derived from them; a system serif for the title.
+const STYLE = `
+:root { --bg: #17110c; --panel: #1f1710; --card: #2a1f15; --field: #120d09; --line: #4a3826; --ink: #f1e3c8; --muted: #cdbb9b;
+  --amber: #f4b860; --red: #e8766a; --mono: ui-monospace, Menlo, Consolas, monospace; --serif: Georgia, 'Times New Roman', serif; }
+* { box-sizing: border-box; }
+html { background: var(--bg); color: var(--ink); font: 15px/1.5 var(--mono); }
+body { margin: 0; padding: 1.5rem 1rem 2rem; }
+.page { max-width: 980px; margin: 0 auto; }
+a { color: var(--amber); }
+:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.title { text-align: center; margin: 0.5rem 0 2rem; }
+.title h1 { font: 400 clamp(3.5rem, 14vw, 8rem)/1 var(--serif); margin: 0; letter-spacing: -0.02em; }
+.title p { font: 1.15rem/1.5 var(--serif); color: var(--muted); max-width: 36rem; margin: 1rem auto 0; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 20px; padding: 1.25rem; }
+.label { font: 600 0.8rem var(--mono); text-transform: uppercase; letter-spacing: 0.12em; color: var(--amber); margin: 0 0 0.75rem; }
+.bricks { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 0.6rem; }
+.brick { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 0.9rem 1rem; overflow-wrap: anywhere; }
+.brick p:first-child { margin: 0; font: 1.05rem/1.45 var(--serif); }
+.who { margin: 0.5rem 0 0; font: 0.8rem var(--mono); color: var(--amber); }
+.pager { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin: 0.9rem 0 1.25rem; font-size: 0.8rem; color: var(--muted); }
+.pager button { background: none; border: 0; color: var(--ink); font: inherit; letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer; padding: 0.4rem 0; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 1.25rem; }
+.card h2 { font: 1.25rem/1.4 var(--serif); color: var(--ink); margin: 0 0 1rem; }
+fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.field { position: relative; margin: 0 0 0.6rem; }
+.field label { display: block; font-size: 0.8rem; color: var(--muted); margin: 0 0 0.25rem; }
+.field input, .field textarea { width: 100%; background: var(--field); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; padding: 0.75rem 4.5rem 0.75rem 0.9rem; font: 1.05rem/1.4 var(--serif); }
+.field textarea { min-height: 6.5rem; resize: vertical; }
+.count { position: absolute; right: 0.9rem; top: 2.1rem; font-size: 0.75rem; color: var(--muted); }
+.count[data-over] { color: var(--red); }
+.rules { background: var(--field); border: 1px solid var(--line); border-radius: 12px; padding: 0.9rem 1rem; margin: 0.9rem 0; }
+.rules ul { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 0.3rem 1.5rem; font-size: 0.85rem; }
+.rules #wall-rules { margin: 0.75rem 0 0; font-size: 0.75rem; color: var(--muted); }
+.accept { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; margin: 0.9rem 0; }
+.accept label { text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.85rem; }
+.accept input { width: 1.2rem; height: 1.2rem; accent-color: var(--amber); vertical-align: middle; margin: 0 0.5rem 0 0; }
+.submit, .card button, .entry button { background: var(--amber); color: var(--bg); border: 0; border-radius: 12px; font: 600 1rem var(--mono); padding: 0.85rem 1rem; cursor: pointer; }
+.submit { width: 100%; }
+.entry button, .ghost { background: none; color: var(--amber); border: 1px solid var(--amber); padding: 0.5rem 0.9rem; font-size: 0.85rem; }
+button:disabled, fieldset:disabled { opacity: 0.55; cursor: not-allowed; }
+#wall-result > h2 { margin: 1rem 0 0.75rem; color: var(--amber); }
+.say { min-height: 1.5em; margin: 0.75rem 0 0; color: var(--muted); }
+.closed { color: var(--amber); }
+.back { text-align: center; margin: 2.5rem 0; font: clamp(1.6rem, 6vw, 2.6rem)/1.2 var(--serif); }
+.back a { color: var(--muted); text-decoration: none; }
+.back a:hover, .back a:focus-visible { color: var(--ink); }
+.mine { border-top: 1px solid var(--line); padding-top: 2rem; }
+.mine > h2 { font: 400 2.2rem/1.2 var(--serif); margin: 0 0 0.25rem; }
+.mine > p { color: var(--muted); margin: 0 0 1rem; font-size: 0.85rem; }
+.entry { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 1rem 1.1rem; margin: 0 0 0.9rem; overflow-wrap: anywhere; }
+.entry h3 { font: 600 0.85rem var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--amber); margin: 0 0 0.5rem; }
+.entry p, .entry dl { margin: 0.4rem 0; }
+.entry dl { display: grid; grid-template-columns: fit-content(60%) 1fr; gap: 0.15rem 1rem; font-size: 0.85rem; }
+.entry dt { color: var(--muted); }
+.entry dd { margin: 0; }
+.entry code, .secret code { font-size: 0.95rem; word-break: break-all; color: var(--ink); }
+.entry .text { font: 1.05rem/1.45 var(--serif); }
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
+.secret { border: 1px dashed var(--amber); border-radius: 12px; padding: 0.75rem 0.9rem; margin: 0.6rem 0; }
+.secret strong { color: var(--amber); }
+footer { border-top: 1px solid var(--line); margin-top: 2rem; padding-top: 1rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; font-size: 0.8rem; color: var(--muted); }
+@media (max-width: 480px) { body { padding: 1rem 0.6rem; } .panel { padding: 0.75rem; } .card { padding: 0.9rem; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+`;
+
 /**
  * The page: a shell with no patron text (wall.js fills the list from /api/wall with textContent). Either Turnstile
  * key unset: the form is disabled and the widget left out.
@@ -331,36 +397,47 @@ export function wallForm(env: Env): Response {
   const html = `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The Wall · The Stochastic Parrot</title>
-${open ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>\n' : ''}<script src="/wall.js" defer></script></head>
-<body>
-<header><h1>The Wall</h1><p><a href="/">Back to the pub</a></p></header>
+<link rel="icon" href="data:,">
+<style>${STYLE}</style>
+${open ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" defer></script>\n' : ''}<script type="module" src="/wall.js"></script></head>
+<body><div class="page">
+<header class="title"><h1>The Wall</h1>
+<p>Leave a name and a message at The Stochastic Parrot by tipping the pub in bitcoin.</p></header>
 <main>
-<section aria-labelledby="wall-draft-heading">
+<section class="panel" aria-labelledby="wall-list-heading">
+<h2 id="wall-list-heading" class="label">On the Wall</h2>
+<ol id="wall-list" class="bricks"></ol>
+<p id="wall-list-say" class="say" role="status"></p>
+<nav class="pager" aria-label="Wall pages"><button id="wall-newer" type="button" hidden>&larr; Newer</button><span id="wall-page"></span><button id="wall-more" type="button" hidden>Older &rarr;</button></nav>
+<div class="card">
 <h2 id="wall-draft-heading">What would you like the world to remember about you?</h2>
-<p id="wall-rules">${escape(RULES)}</p>
-${open ? '' : '<p id="wall-closed" role="status">Drafting from the web is closed for now. The Wall can still be read.</p>\n'}<noscript><p>Drafting needs JavaScript.</p></noscript>
-<form id="wall-form">
+${open ? '' : '<p id="wall-closed" class="closed" role="status">Drafting from the web is closed for now. The Wall can still be read.</p>\n'}<noscript><p>Drafting needs JavaScript.</p></noscript>
+<form id="wall-form" aria-labelledby="wall-draft-heading">
 <fieldset${open ? '' : ' disabled'}>
-<legend>Your entry</legend>
-<p><label for="wall-name">Name (up to 32 characters)</label><br><input id="wall-name" name="name" required autocomplete="nickname"></p>
-<p><label for="wall-message">Message (up to 280 characters)</label><br><textarea id="wall-message" name="message" required rows="4"></textarea></p>
-<p><input id="wall-accept" name="accept_rules" type="checkbox" required> <label for="wall-accept">I accept the rules above.</label></p>
-${open ? `<div class="cf-turnstile" data-sitekey="${escape(siteKey)}" data-action="${ACTION}"></div>\n` : ''}<p><button type="submit">Draft my entry</button></p>
+<legend class="sr">Your entry</legend>
+<div class="field"><label for="wall-name">Your name</label><input id="wall-name" name="name" required autocomplete="nickname" aria-describedby="wall-name-count"><span id="wall-name-count" class="count" data-max="32">0/32</span></div>
+<div class="field"><label for="wall-message">Your message</label><textarea id="wall-message" name="message" required rows="4" aria-describedby="wall-message-count"></textarea><span id="wall-message-count" class="count" data-max="280">0/280</span></div>
+<div class="rules"><p class="label">Before you pay</p>
+<ul><li>Minimum ${SATS} sats in total</li><li>Network fees are the payer&#39;s</li><li>Checkout lasts ${CHECKOUT_HOURS} hours</li><li>Published after 1 confirmation</li><li>The landlord may hide an entry</li><li>No refunds</li></ul>
+<p id="wall-rules">In full: ${escape(RULES)}</p></div>
+<div class="accept"><p><input id="wall-accept" name="accept_rules" type="checkbox" required><label for="wall-accept">I accept the rules</label></p>
+${open ? `<div class="cf-turnstile" data-sitekey="${escape(siteKey)}" data-action="${ACTION}"></div>\n` : ''}</div>
+<button class="submit" type="submit">Write to the Wall</button>
 </fieldset>
 </form>
-<div id="wall-result" aria-live="polite"></div>
+<p id="wall-say" class="say" role="status" aria-live="polite"></p>
+<div id="wall-result"></div>
+</div>
 </section>
-<section aria-labelledby="wall-list-heading">
-<h2 id="wall-list-heading">On the Wall</h2>
-<ol id="wall-list"></ol>
-<p><button id="wall-more" type="button" hidden>Older entries</button></p>
-</section>
-<section aria-labelledby="wall-mine-heading">
+<p class="back"><a href="/">Back to the gallery &rarr;</a></p>
+<section class="mine" aria-labelledby="wall-mine-heading">
 <h2 id="wall-mine-heading">Your entries</h2>
+<p>Drafted from this browser, which keeps each entry&#39;s edit secret.</p>
 <div id="wall-mine"></div>
 </section>
 </main>
-</body></html>
+<footer><span>The Stochastic Parrot</span><span>Tips in bitcoin · no refunds</span></footer>
+</div></body></html>
 `;
   return new Response(html, { headers: { ...HEADERS, 'Content-Security-Policy': CSP, 'Content-Type': 'text/html; charset=utf-8' } });
 }
