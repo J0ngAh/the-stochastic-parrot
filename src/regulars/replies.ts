@@ -380,11 +380,16 @@ export async function runReplies(at: string | null = null): Promise<void> {
       if (await own(r.source, () => claim(db, r, at))) work.push({ ...r, gen: r.gen + 1 });
     }
     let free = PER_HOUR - hour;
+    // Each source's recency was read before this loop: count this run's reservations too, later than any stored
+    // one and in order, so several lines in one room go round the regulars rather than all to the first.
+    const taken = new Map<string, Record<string, string>>();
     for (const src of sources.results as Source[]) {
       if (work.length >= allowance || free <= 0) break;
-      const regular = pick(src);
+      const mine = taken.get(src.room) ?? {};
+      const regular = pick({ ...src, last: JSON.stringify({ ...JSON.parse(src.last ?? '{}'), ...mine }) });
       if (regular && (await own(src.id, () => reserve(db, src.id, regular, at)))) {
         work.push({ source: src.id, regular, gen: 1 });
+        taken.set(src.room, { ...mine, [regular]: `~${work.length}` });
         free--;
       }
     }

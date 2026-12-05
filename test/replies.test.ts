@@ -560,6 +560,18 @@ describe('the minute cron', () => {
     expect(await permits()).toBe(8);
   });
 
+  it('the sweep goes round the awake regulars: three missed lines in one room get three different ones', async () => {
+    const t = '2999-03-01T10:00:30.000Z';
+    const missed = [];
+    for (let i = 0; i < 3; i++) {
+      const v = await visitor('bar', '2999-03-01T10:00:20.000Z');
+      missed.push(await line(v.id, 'bar', `evening ${i}`, '2999-03-01T10:00:20.000Z'));
+    }
+    await runReplies(t);
+    const who = await Promise.all(missed.map(async (s) => (await slot(s))?.regular));
+    expect(who).toEqual(['polly', 'old-weights', 'temperature']);
+  });
+
   it("row 21: with the day's permits gone nothing is reclaimed or reserved; yesterday's permits do not count", async () => {
     const v = await visitor();
     vi.spyOn(console, 'error').mockImplementation(() => {});
