@@ -286,13 +286,13 @@ registerAction('test_wait', {
 
 describe('waitUntil reaches the tools on every authenticated route', () => {
   const call = (tag: string) => ({ name: 'act', arguments: { action_id: 'test_wait', request_id: tag, params: { tag } } });
-  async function direct(path: string, token: string, body: unknown) {
+  async function direct(path: string, token: string, body: unknown, tag: string) {
     const ctx = createExecutionContext();
     const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'CF-Connecting-IP': freshIp() };
     const res = await worker.fetch(new Request(`https://pub.test${path}`, { method: 'POST', headers, body: JSON.stringify(body) }) as never, env, ctx);
     const raw = await res.text();
     await waitOnExecutionContext(ctx);
-    return { status: res.status, raw };
+    return { status: res.status, raw, done: waited.has(tag) };
   }
   const mcp = (tag: string) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: call(tag) });
 
@@ -300,13 +300,12 @@ describe('waitUntil reaches the tools on every authenticated route', () => {
     const { key } = await patron();
     const { access } = await connect(key);
     const routes = [
-      ['raw-key /mcp', await direct('/mcp', key, mcp('raw'))],
-      ['/api/call', await direct('/api/call', key, { tool: 'act', arguments: call('api').arguments })],
-      ['OAuth /mcp', await direct('/mcp', access, mcp('oauth'))],
+      ['raw-key /mcp', await direct('/mcp', key, mcp('raw'), 'raw')],
+      ['/api/call', await direct('/api/call', key, { tool: 'act', arguments: call('api').arguments }, 'api')],
+      ['OAuth /mcp', await direct('/mcp', access, mcp('oauth'), 'oauth')],
     ] as const;
     for (const [route, res] of routes) {
-      expect([route, res.status, res.raw.includes('"action_id":"test_wait"')]).toEqual([route, 200, true]);
+      expect([route, res.status, res.raw.includes('"action_id":"test_wait"'), res.done]).toEqual([route, 200, true, true]);
     }
-    expect([...waited].sort()).toEqual(['api', 'oauth', 'raw']);
   });
 });
