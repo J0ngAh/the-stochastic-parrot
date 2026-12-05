@@ -6,10 +6,13 @@ interface Env {
   GITHUB_READ_TOKEN: string;
   /** The HMAC key for quiz answers, version 1 (a later key: QUIZ_KEY_2). */
   QUIZ_KEY: string;
+  /** Turnstile's secret for the /wall form's widget. Unset: the form is disabled and drafts answer 503. */
+  TURNSTILE_SECRET?: string;
 }
 declare namespace Cloudflare {
   interface Env {
     GITHUB_READ_TOKEN: string;
     QUIZ_KEY: string;
+    TURNSTILE_SECRET?: string;
   }
 }
