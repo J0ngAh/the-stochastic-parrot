@@ -1,7 +1,7 @@
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import * as z from 'zod';
 import { guard, isGuardFailure, sha256Hex, TINY } from '../auth';
-import type { At } from '../economy/receipts';
+import { type At, bug } from '../economy/receipts';
 import {
   authorView,
   BEFORE,
@@ -147,7 +147,8 @@ async function draft(request: Request, env: Env, b: DraftBody): Promise<Response
       return refuse(409, 'wall_full', 'The Wall is full. The landlord has been told. Try again another day.');
     }
     if (isGuardFailure(error)) return capRefusal(db);
-    console.error(JSON.stringify({ task: 'wall_web_draft', failed: String(error) }));
+    // A constraint no draft expects, or broken SQL, is a bug to surface; anything else may be a lost commit.
+    if (!String(error).includes('wall_entries.edit_digest') && bug(error)) throw error;
     return tryAgain();
   }
   return entryAnswer(row, url.origin, false);
@@ -170,7 +171,7 @@ async function check(db: D1Database, d: string, origin: string): Promise<Respons
     id = (results.at(-1)!.results[0] as { id: number }).id;
   } catch (error) {
     if (!isGuardFailure(error)) {
-      console.error(JSON.stringify({ task: 'wall_web_check', failed: String(error) }));
+      if (bug(error)) throw error;
       return tryAgain();
     }
     const [r, used] = await Promise.all([
@@ -209,7 +210,7 @@ async function rewrite(db: D1Database, b: RewriteBody, origin: string): Promise<
     await db.batch([guard(db, `wall_entries WHERE edit_digest = ? AND ${REWRITABLE}`, d, v), rewriteStatement(db, t0, NOW_AT, 'edit_digest = ?', [d])]);
   } catch (error) {
     if (!isGuardFailure(error)) {
-      console.error(JSON.stringify({ task: 'wall_web_rewrite', failed: String(error) }));
+      if (bug(error)) throw error;
       return tryAgain();
     }
     // Version first, and no text comparison: after a lost answer the landlord may have moved it on already.
