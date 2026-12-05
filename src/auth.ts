@@ -9,6 +9,8 @@ export type Patron = {
   last_active_at: string | null;
   recap_until: number | null;
   recap_from: string | null;
+  /** 1 when the patron solved a riddle: Cellar access is permanent, so this pre-read never goes stale unsafely. */
+  cellar: number;
 };
 
 export async function sha256Hex(text: string): Promise<string> {
@@ -36,7 +38,9 @@ export const TINY = {
   stale: 'Tiny squints at you. "Your key changed." Reconnect with your current pub key.',
 };
 
-const PATRON_COLUMNS = 'id, handle, credential_version, status, token_balance, room, spot, last_active_at, recap_until, recap_from';
+const PATRON_COLUMNS =
+  'id, handle, credential_version, status, token_balance, room, spot, last_active_at, recap_until, recap_from, ' +
+  'EXISTS (SELECT 1 FROM cellar_access WHERE patron_id = patrons.id) AS cellar';
 
 /**
  * The one gate in front of every authenticated request (reads too): the patron exists, the credential is
