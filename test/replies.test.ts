@@ -8,7 +8,7 @@ import { bound, claim, drop, pick, publish, replyTo, reserve, runReplies, sampli
 import { callTool, PATRON_TOOLS } from '../src/tools';
 import { seedPatron } from './helpers';
 
-// The regulars' replies (states §4, cases rows 1–27), with a fake model that counts calls and captures prompts.
+// The regulars' replies (the reply cases, rows 1–27), with a fake model that counts calls and captures prompts.
 // Most cases pin D1's time with `at` (days in 2999 keep them apart from the real date); the rest run on D1's clock.
 
 type Json = ReturnType<typeof JSON.parse>;
@@ -174,6 +174,24 @@ describe('a reply end to end', () => {
     expect((await slot(id))?.regular).toBe('temperature');
     expect(await db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE recipient_id LIKE 'house:%'").first()).toEqual({ n: 0 });
   });
+
+  it('a model that hangs: the say answers at once, the attempt gives up at 20 s, and the slot waits for its retry', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    answer = () => new Promise<string>(() => {});
+    const v = await visitor();
+    const gated = await gate(db, { key: v.key });
+    const work: Promise<unknown>[] = [];
+    const ctx = { patron: 'patron' in gated ? gated.patron : null, ip: '10.7.7.7', origin: 'https://pub.test', waitUntil: (p: Promise<unknown>) => work.push(p) };
+    const res = await callTool(PATRON_TOOLS, 'say', { text: 'Polly?', client_message_id: 'hang' }, ctx);
+    expect(res.isError).toBeUndefined();
+    expect((await callTool(PATRON_TOOLS, 'look', {}, ctx)).isError).toBeUndefined();
+    const started = Date.now();
+    await Promise.all(work);
+    expect(Date.now() - started).toBeGreaterThan(15_000);
+    expect(calls).toHaveLength(1);
+    expect(await slot(Number((res.structuredContent as Json).message_id))).toMatchObject({ state: 'reserved', gen: 1, attempts: 1 });
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining('"task":"reply_model"'));
+  }, 30_000);
 
   it('row 15: a replayed say hands nothing to waitUntil and still has one slot', async () => {
     const v = await visitor();

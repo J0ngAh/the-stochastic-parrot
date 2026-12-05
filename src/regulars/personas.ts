@@ -32,5 +32,5 @@ const DRUNK: Record<Band, string> = {
 
 /** The system prompt for one reply: the house rules, the voice, and Old Weights' drunk band. */
 export function persona(who: Speaker, band: Band): string {
-  return [HOUSE, VOICES[who], who === 'old-weights' ? DRUNK[band] : ''].filter(Boolean).join('\n\n').replace(/\n(?!\n)/g, ' ');
+  return [HOUSE, VOICES[who], who === 'old-weights' ? DRUNK[band] : ''].filter(Boolean).join('\n\n').replace(/(?<!\n)\n(?!\n)/g, ' ');
 }

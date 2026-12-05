@@ -353,16 +353,25 @@ export async function runReplies(at: string | null = null): Promise<void> {
     const { calls, hour } = used.results[0] as { calls: number; hour: number };
     // With the day's permits gone, nothing is claimed or reserved only to die.
     const allowance = Math.min(PER_RUN, CALLS_A_DAY - calls);
+    // Each item in its own try: one failure must not cost the others their call.
+    const own = async <R>(source: number, step: () => Promise<R>): Promise<R | null> => {
+      try {
+        return await step();
+      } catch (error) {
+        console.error(JSON.stringify({ task: 'replies', source, failed: String(error) }));
+        return null;
+      }
+    };
     const work: Slot[] = [];
     for (const r of retries.results as Slot[]) {
       if (work.length >= allowance) break;
-      if (await claim(db, r, at)) work.push({ ...r, gen: r.gen + 1 });
+      if (await own(r.source, () => claim(db, r, at))) work.push({ ...r, gen: r.gen + 1 });
     }
     let free = PER_HOUR - hour;
     for (const src of sources.results as Source[]) {
       if (work.length >= allowance || free <= 0) break;
       const regular = pick(src);
-      if (regular && (await reserve(db, src.id, regular, at))) {
+      if (regular && (await own(src.id, () => reserve(db, src.id, regular, at)))) {
         work.push({ source: src.id, regular, gen: 1 });
         free--;
       }
@@ -370,10 +379,13 @@ export async function runReplies(at: string | null = null): Promise<void> {
     // Permits are granted one by one before any call starts; then the calls run side by side.
     const ready: [Slot, SpeakInput][] = [];
     for (const slot of work) {
-      const input = await prompt(db, slot);
-      if (input && (await underDailyCap(db, 'reply_calls', CALLS_A_DAY))) ready.push([slot, input]);
+      const input = await own(slot.source, async () => {
+        const input = await prompt(db, slot);
+        return input && (await underDailyCap(db, 'reply_calls', CALLS_A_DAY)) ? input : null;
+      });
+      if (input) ready.push([slot, input]);
     }
-    await Promise.allSettled(ready.map(([slot, input]) => deliver(db, slot, input, speak, at)));
+    await Promise.all(ready.map(([slot, input]) => own(slot.source, () => deliver(db, slot, input, speak, at))));
   } catch (error) {
     console.error(JSON.stringify({ task: 'replies', failed: String(error) }));
   }
