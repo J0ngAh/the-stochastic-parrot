@@ -47,7 +47,8 @@ describe('gallery', () => {
     expect(body.patrons).toHaveLength(REGULARS.length);
     for (const p of body.patrons) {
       expect(Object.keys(p).sort()).toEqual(['colour', 'drink_until', 'id', 'kind', 'moved_at', 'prev_spot', 'room', 'spot', 'state']);
-      expect(p).toMatchObject({ kind: 'regular', prev_spot: null, moved_at: null, state: 'active', drink_until: null, colour: null });
+      // Old Weights' state is his drunk band: sober with no drinks bought for him today.
+      expect(p).toMatchObject({ kind: 'regular', prev_spot: null, moved_at: null, state: p.id === 'old-weights' ? 'sober' : 'active', drink_until: null, colour: null });
       expect(HOUSE_SPOTS).toContainEqual({ regular: p.id, room: p.room, spot: p.spot });
     }
     expect(body.patrons.map((p: { id: string }) => p.id)).toEqual([...REGULARS]);
@@ -122,9 +123,9 @@ describe('gallery', () => {
   it('reads the plaque, corkboard and quiz out of a snapshot, untrusted text as data', () => {
     const s = {
       plaque: [
-        { gallery_id: 'g1', gift: 5, work: 2 },
+        { gallery_id: 'g1', gift: 5, work: 2, titles: 3 },
         { gallery_id: '__proto__', gift: 1, work: 0 },
-        { gallery_id: 'gone', gift: 'x', work: 3 },
+        { gallery_id: 'gone', gift: 'x', work: 3, titles: '7' },
         ...Array.from({ length: 10 }, (_, i) => ({ gallery_id: `p${i}`, gift: 0, work: 0 })),
       ],
       corkboard: [{ id: 12, state: 'claimed', bounty: 40 }, { id: '13', state: 'weird', bounty: null }, ...Array.from({ length: 5 }, (_, i) => ({ id: `n${i}`, state: 'open', bounty: 1 }))],
@@ -134,9 +135,9 @@ describe('gallery', () => {
     const rows = plaqueRows(s);
     expect(rows).toHaveLength(10);
     expect(rows.slice(0, 3)).toEqual([
-      { rank: 1, name: '<b>ada</b>', tab: 7 },
-      { rank: 2, name: '?', tab: 1 }, // no prototype lookups
-      { rank: 3, name: '?', tab: 3 }, // a non-string handle and a bad number read as nothing
+      { rank: 1, name: '<b>ada</b>', tab: 7, titles: 3 },
+      { rank: 2, name: '?', tab: 1, titles: 0 }, // no prototype lookups
+      { rank: 3, name: '?', tab: 3, titles: 0 }, // a non-string handle and a bad number read as nothing
     ]);
     const cards = noticeCards(s);
     expect(cards).toHaveLength(5);

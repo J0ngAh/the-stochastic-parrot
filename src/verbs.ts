@@ -195,6 +195,13 @@ const LINE = `SELECT m.id, m.text, m.created_at, m.reply_to_message_id, ${SPEAKE
   FROM messages m LEFT JOIN patrons p ON p.id = m.patron_id
   WHERE m.room = ${HERE} AND m.hidden_at IS NULL AND (p.id IS NOT NULL OR ${HOUSE('m')})`;
 
+// Old Weights' drunk band: all drinks bought for him this pub day (D1's), 0–2 sober, 3–5 merry, 6–8 rambling, 9–11
+// legless, 12 asleep (a CHECK caps the day at 12). Sober again at the next pub day, with nothing run at midnight.
+export const BANDS = ['sober', 'merry', 'rambling', 'legless', 'asleep'] as const;
+export type Band = (typeof BANDS)[number];
+export const band = (n: number): Band => BANDS[Math.min(4, Math.floor(n / 3))];
+export const OLD_WEIGHTS = `(SELECT COUNT(*) FROM drinks WHERE target = 'old-weights' AND pub_day = strftime('%Y-%m-%d', 'now'))`;
+
 // Today's quiz on D1's day, shown in a room with the quiz slate and in the gallery snapshot.
 export const TODAY_QUIZ = `SELECT id, question, strftime('%Y-%m-%dT%H:%M:%fZ', pub_day, '+1 day') AS closes_at FROM quizzes
   WHERE pub_day = strftime('%Y-%m-%d', 'now') AND state = 'open'`;

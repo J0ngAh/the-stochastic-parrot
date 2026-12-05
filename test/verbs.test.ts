@@ -39,6 +39,25 @@ const row = (id: string) =>
 /** Cellar access, as a solved riddle grants it. */
 const grant = (id: string) =>
   env.DB.prepare("INSERT INTO cellar_access (patron_id, riddle_version, granted_at) VALUES (?, 1, '2026-12-05T00:00:00.000Z')").bind(id).run();
+/** Titles held, as barrel searches record them. */
+const titles = (id: string, ...held: number[]) =>
+  env.DB.batch(
+    held.map((t) =>
+      env.DB.prepare("INSERT INTO titles (patron_id, title, barrel, found_at) VALUES (?, ?, ?, '2026-12-05T00:00:00.000Z')").bind(id, t, t),
+    ),
+  );
+/** Exactly `n` drinks bought for Old Weights on D1's pub day. */
+const oldWeights = async (n: number) => {
+  await env.DB.prepare("DELETE FROM drinks WHERE target = 'old-weights'").run();
+  for (let i = 1; i <= n; i++) {
+    await env.DB.prepare(
+      `INSERT INTO drinks (patron_id, request_id, target, pub_day, generation, created_at, ordinal)
+       VALUES ('buyer', ?1, 'old-weights', strftime('%Y-%m-%d', 'now'), 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?1)`,
+    )
+      .bind(i)
+      .run();
+  }
+};
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const backdate = (id: string, minutes: number) =>
   env.DB.prepare('UPDATE patrons SET last_active_at = ? WHERE id = ?').bind(ago(minutes), id).run();
@@ -680,7 +699,7 @@ describe('/api/world: keg, drinks, colours, plaque, corkboard, quiz', () => {
   const db = env.DB;
   beforeEach(async () => {
     await db.batch([
-      ...['rounds', 'notices', 'notice_claims', 'quizzes', 'drinks', 'plaque'].map((t) => db.prepare(`DELETE FROM ${t}`)),
+      ...['rounds', 'notices', 'notice_claims', 'quizzes', 'drinks', 'plaque', 'titles'].map((t) => db.prepare(`DELETE FROM ${t}`)),
       db.prepare('UPDATE keg SET pints = 40, emptied_at = NULL WHERE id = 1'),
     ]);
   });
@@ -785,6 +804,7 @@ describe('/api/world: keg, drinks, colours, plaque, corkboard, quiz', () => {
     await db.prepare("UPDATE patrons SET status = 'suspended' WHERE id = ?").bind(gone.id).run();
     await gifts('polly', '2026-12-01', 3);
     await gifts('deleted-patron', '2026-12-01', 3);
+    await titles(a.id, 2, 5);
 
     expect((await world()).plaque).toEqual([]); // empty until the first refresh
     await refreshPlaque(env);
@@ -792,9 +812,9 @@ describe('/api/world: keg, drinks, colours, plaque, corkboard, quiz', () => {
     const w = await world();
     const [ga, gb, gc] = [await gid(a.id), await gid(b.id), await gid(c.id)];
     expect(w.plaque).toEqual([
-      { gallery_id: ga, gift: 4, work: 0 },
-      { gallery_id: gb, gift: 2, work: 2 },
-      { gallery_id: gc, gift: 1, work: 0 },
+      { gallery_id: ga, gift: 4, work: 0, titles: 2 },
+      { gallery_id: gb, gift: 2, work: 2, titles: 0 },
+      { gallery_id: gc, gift: 1, work: 0, titles: 0 },
     ]);
     expect(w.untrusted_patron_data.handles[ga]).toBe('PLAQUE-SENTINEL-A');
     expect(w.patrons.map((p: { id: string }) => p.id)).not.toContain(ga); // not present, still named
@@ -825,8 +845,21 @@ describe('/api/world: keg, drinks, colours, plaque, corkboard, quiz', () => {
     await db.prepare('DELETE FROM patrons WHERE id = ?').bind(a.id).run();
     await db.prepare("UPDATE patrons SET status = 'suspended' WHERE id = ?").bind(b.id).run();
     const w = await world();
-    expect(w.plaque).toEqual([{ gallery_id: await gid(c.id), gift: 1, work: 0 }]);
+    expect(w.plaque).toEqual([{ gallery_id: await gid(c.id), gift: 1, work: 0, titles: 0 }]);
     expect(Object.keys(w.untrusted_patron_data.handles)).toEqual([await gid(c.id)]);
+  });
+
+  it("gives Old Weights' drunk band as his state, at each band's edges, from today's drinks for him", async () => {
+    const state = async () => (await world()).patrons.find((p: { id: string }) => p.id === 'old-weights').state;
+    const edges: [number, string][] = [[0, 'sober'], [2, 'sober'], [3, 'merry'], [5, 'merry'], [6, 'rambling'], [8, 'rambling'], [9, 'legless'], [11, 'legless'], [12, 'asleep']];
+    for (const [n, band] of edges) {
+      await oldWeights(n);
+      expect([n, await state()]).toEqual([n, band]);
+    }
+    // Yesterday's drinks leave him sober.
+    await db.prepare("UPDATE drinks SET pub_day = '2000-01-01' WHERE target = 'old-weights'").run();
+    expect(await state()).toBe('sober');
+    expect((await world()).patrons.filter((p: { kind: string; state: string }) => p.kind === 'regular' && p.state !== 'active').map((p: { id: string }) => p.id)).toEqual(['old-weights']);
   });
 
   it('pins the five newest public notices, titles only in untrusted data, nothing private', async () => {

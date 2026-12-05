@@ -41,10 +41,10 @@ const handleOf = (s, id) => {
   return own(handles, id) && typeof handles[id] === 'string' ? handles[id] : '?';
 };
 
-// The top ten by Tab, in the server's order: rank, name (untrusted) and Tab.
+// The top ten by Tab, in the server's order: rank, name (untrusted), Tab and titles held (n of 7, never part of Tab).
 export function plaqueRows(s) {
   const rows = Array.isArray(s?.plaque) ? s.plaque.slice(0, 10) : [];
-  return rows.map((r, i) => ({ rank: i + 1, name: handleOf(s, r?.gallery_id), tab: num(r?.gift) + num(r?.work) }));
+  return rows.map((r, i) => ({ rank: i + 1, name: handleOf(s, r?.gallery_id), tab: num(r?.gift) + num(r?.work), titles: num(r?.titles) }));
 }
 
 const NOTICE_STATES = new Set(['open', 'claimed', 'submitted']);
