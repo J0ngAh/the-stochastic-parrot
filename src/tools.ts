@@ -2,6 +2,7 @@ import { type CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { env } from 'cloudflare:workers';
 import * as z from 'zod';
 import { type Patron, TINY } from './auth';
+import './economy/bribes';
 import './economy/drink';
 import './economy/notices';
 import './economy/quiz';
@@ -256,7 +257,8 @@ const TOOLS: Record<string, Tool> = {
       dispatch(ACTIONS.get(args.action_id), { tool: 'act', action_id: args.action_id }, ctx.patron!, args.request_id, args.params ?? {}, ctx),
   }),
   spend: tool({
-    description: 'Spend pub tokens (burned): buy_drink {target, pub_day}, bribe_halve {barring_id, revision}, bribe_whos_in {}.',
+    description:
+      'Spend pub tokens (burned): buy_drink {target: self, old-weights or temperature, pub_day} (a drink for a regular is bought in the Bar), bribe_halve {barring_id, revision}, bribe_whos_in {}.',
     inputSchema: z.object({
       kind: z.enum(['buy_drink', 'bribe_halve', 'bribe_whos_in']),
       request_id: requestId,
@@ -268,6 +270,13 @@ const TOOLS: Record<string, Tool> = {
       balance: z.number().int(),
       generation: z.number().int().optional().describe('buy_drink: the keg the pint came from.'),
       shown_until: z.string().optional().describe('buy_drink: your drink shows beside you until this time.'),
+      target: z.string().optional().describe('buy_drink for a regular: who it was for.'),
+      ordinal: z.number().int().optional().describe("buy_drink for a regular: its number today (Old Weights' 12th puts him to sleep; your 10th for Temperature is a kiss)."),
+      kissed: z.boolean().optional().describe('buy_drink for Temperature: she kissed you, and Tiny barred you (barring_id, revision, barred_until).'),
+      barring_id: id.nullable().optional(),
+      revision: z.number().int().nullable().optional(),
+      barred_until: z.string().nullable().optional(),
+      line: z.string().optional().describe('What the house says: server text.'),
     }),
     mutation: true,
     run: async (args, ctx) => dispatch(SPENDS.get(args.kind), { tool: 'spend', kind: args.kind }, ctx.patron!, args.request_id, args.params, ctx),
