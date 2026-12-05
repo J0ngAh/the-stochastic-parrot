@@ -403,15 +403,16 @@ registerAction('submit_notice', {
       terms: { ...terms, notice_id: n, expected_version: v, kind, ...(pr ? { pr_number: params.pr_number } : { digest: await digest(payload) }) },
       statements: [
         holds(db, p, n, v, t),
-        // The title bonus is frozen here: 0 until the Cellar's titles exist, so payout = bounty_base.
+        // The title bonus is frozen here, +5% a Cellar title held. Both columns come from one count: SET reads the
+        // old row, so naming titles_at_submit in payout would read NULL.
         db
           .prepare(
-            `UPDATE notices SET state = 'submitted', submission_kind = ?, submission = ?, submission_pr = ?, titles_at_submit = 0,
-               payout = bounty_base + bounty_base * 0 / 20, review_until = strftime(${ISO}, ${t.sql}, '+7 days'),
-               lease_until = NULL, version = version + 1, updated_at = ${t.sql}
+            `UPDATE notices SET state = 'submitted', submission_kind = ?, submission = ?, submission_pr = ?,
+               (titles_at_submit, payout) = (SELECT k, bounty_base + bounty_base * k / 20 FROM (SELECT COUNT(*) AS k FROM titles WHERE patron_id = ?)),
+               review_until = strftime(${ISO}, ${t.sql}, '+7 days'), lease_until = NULL, version = version + 1, updated_at = ${t.sql}
              WHERE id = ?`,
           )
-          .bind(kind, payload, pr ? params.pr_number : null, ...t.binds, ...t.binds, n),
+          .bind(kind, payload, pr ? params.pr_number : null, p.id, ...t.binds, ...t.binds, n),
       ],
       outcome: {
         sql: `json_object('notice_id', ?, 'version', (SELECT version FROM notices WHERE id = ?),
