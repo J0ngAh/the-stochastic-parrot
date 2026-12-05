@@ -4,14 +4,15 @@ import { guard, isGuardFailure, type Patron, TINY, writeGuard } from './auth';
 import { fail, type Framed, ok } from './respond';
 import { normaliseText, screen } from './screen';
 import { RULES } from './wall/rules';
-import { DOOR, HOUSE_SPOTS, REGULAR_NAMES, type Room, room as roomById, ROOMS } from './world';
+import { DOOR, HOUSE_SPOTS, KERB, REGULAR_NAMES, type Room, room as roomById, ROOMS } from './world';
 
 // The world verbs: look, go, say, whoami. Each is the gate's read plus one D1 batch that leads with the write
 // guard, renews presence and, for look and go, reads the view back in the same batch.
 //
 // Presence: active under a minute since the last authenticated call, idle to 5 minutes, then gone. A gone
-// patron's seat is free for others; its next call brings it back in at the Bar's front door. look and whoami
-// renew it at most every 30 s, so a fast poller costs reads, not writes.
+// patron's seat is free for others; its next call brings it back in at the Bar's front door, or onto the kerb if
+// it was on the pavement. look and whoami renew it at most every 30 s, and at least once a UTC day, so a fast
+// poller costs reads, not writes.
 // Recap: the first call after 5 minutes away marks a recap due (recap_from = the previous visit). The next look
 // pins a page of up to 10 unread inbox items (recap_until) and re-delivers it, same page, until the next
 // non-look call acknowledges it (inbox_ack = recap_until and the recap is cleared, all in SQL). The same pin holds
@@ -45,11 +46,17 @@ const misplaced = (p: Patron) => {
   const r = p.room ? roomById(p.room) : undefined;
   return !!p.room && (!r || !enterable(!!p.cellar, r) || !r.spots.some((s) => s.id === p.spot));
 };
-/** Renewed under 30 s ago and standing somewhere real: presence needs no write. */
-export const fresh = (p: Patron, c: Clock) => !!p.last_active_at && p.last_active_at >= c.renew && !misplaced(p);
-/** Where the patron stands for this call: its stored place, or the door after an absence. */
+/** Renewed under 30 s ago, on this UTC day, and standing somewhere real: presence needs no write. */
+export const fresh = (p: Patron, c: Clock) =>
+  !!p.last_active_at && p.last_active_at >= c.renew && p.last_active_at >= c.now.slice(0, 10) && !misplaced(p);
+// Where a reset patron goes, in JS and as SQL on the patron row (its old room): the kerb if it was on the
+// pavement, else the Bar door. presence(), roomGuard and whereIs must agree.
+const reentry = (p: Patron) => (p.room === KERB.room ? KERB : DOOR);
+const REENTRY_ROOM = `CASE WHEN room = '${KERB.room}' THEN '${KERB.room}' ELSE '${DOOR.room}' END`;
+const REENTRY_SPOT = `CASE WHEN room = '${KERB.room}' THEN '${KERB.spot}' ELSE '${DOOR.spot}' END`;
+/** Where the patron stands for this call: its stored place, or where it comes back in after an absence. */
 const whereIs = (p: Patron, c: Clock) =>
-  isGone(p, c) || misplaced(p) || !p.room || !p.spot ? { ...DOOR } : { room: p.room, spot: p.spot };
+  isGone(p, c) || misplaced(p) || !p.room || !p.spot ? { ...reentry(p) } : { room: p.room, spot: p.spot };
 
 // In an UPDATE of the patron, with ?2 bound to the 5-minute cutoff. SQLite evaluates every SET against the old row.
 const BACK = '(last_active_at IS NOT NULL AND last_active_at < ?2)';
@@ -63,7 +70,7 @@ const ACK = `inbox_ack = COALESCE(recap_until, inbox_ack), recap_until = NULL,
 const SEAT_KEYS = ROOMS.flatMap((r) => r.spots.filter((s) => s.kind === 'seat').map((s) => `'${r.id}/${s.id}'`)).join(', ');
 
 // True in a statement on the patron row (?1 its id, ?2 the 5-minute cutoff, ?3 misplaced) when this call puts the
-// patron back at the door. Also when it sits on a seat it no longer owns: its clock caught it just before
+// patron back where it comes in (the door, or the kerb). Also when it sits on a seat it no longer owns: its clock caught it just before
 // expiry, but the seat was reclaimed (and maybe left again) before this batch ran.
 const RESET = `(last_active_at IS NULL OR last_active_at < ?2 OR ?3 OR (
     (room || '/' || spot) IN (${SEAT_KEYS}) AND NOT EXISTS (
@@ -71,14 +78,14 @@ const RESET = `(last_active_at IS NULL OR last_active_at < ?2 OR ?3 OR (
 
 /**
  * For moves done at a fixture in one room: aborts the batch unless the patron is there after this call (a call
- * that brings it back in at the door counts as the door's room, wherever it was left). Goes before presence in the batch, which rewrites the row.
+ * that brings it back in counts as the room it comes back to). Goes before presence in the batch, which rewrites the row.
  */
 export function roomGuard(db: D1Database, p: Patron, c: Clock, room: string): D1PreparedStatement {
-  return guard(db, `patrons WHERE id = ?1 AND (CASE WHEN ${RESET} THEN '${DOOR.room}' ELSE room END) = ?4`, p.id, c.gone, misplaced(p) ? 1 : 0, room);
+  return guard(db, `patrons WHERE id = ?1 AND (CASE WHEN ${RESET} THEN ${REENTRY_ROOM} ELSE room END) = ?4`, p.id, c.gone, misplaced(p) ? 1 : 0, room);
 }
 
 /**
- * Renews presence. Back after 5 minutes (or misplaced): re-enter at the door and give up the seat. Non-look
+ * Renews presence. Back after 5 minutes (or misplaced): re-enter (door or kerb) and give up the seat. Non-look
  * calls acknowledge; look pins a page when a recap is due or asked for (`include`: true forces, false never).
  */
 export function presence(db: D1Database, p: Patron, c: Clock, recap: 'ack' | { include?: boolean }): D1PreparedStatement[] {
@@ -105,11 +112,12 @@ export function presence(db: D1Database, p: Patron, c: Clock, recap: 'ack' | { i
     db
       .prepare(
         `UPDATE patrons SET
-           room = CASE WHEN ${RESET} THEN '${DOOR.room}' ELSE room END,
-           spot = CASE WHEN ${RESET} THEN '${DOOR.spot}' ELSE spot END,
+           room = CASE WHEN ${RESET} THEN ${REENTRY_ROOM} ELSE room END,
+           spot = CASE WHEN ${RESET} THEN ${REENTRY_SPOT} ELSE spot END,
            prev_spot = CASE WHEN ${RESET} THEN NULL ELSE prev_spot END,
            moved_at = CASE WHEN ${RESET} THEN ?4 ELSE moved_at END,
-           last_active_at = ?4,
+           -- An older call landing late never moves it backwards.
+           last_active_at = max(COALESCE(last_active_at, ''), ?4),
            ${pin}
          WHERE id = ?1`,
       )
@@ -446,7 +454,7 @@ export async function go(p: Patron, destination: string): Promise<CallToolResult
             : []),
           db
             .prepare(
-              `UPDATE patrons SET room = ?3, spot = ?4, prev_spot = ?5, moved_at = ?6, last_active_at = ?6, ${ACK}
+              `UPDATE patrons SET room = ?3, spot = ?4, prev_spot = ?5, moved_at = ?6, last_active_at = max(COALESCE(last_active_at, ''), ?6), ${ACK}
                WHERE id = ?1`,
             )
             .bind(p.id, c.gone, to.room, to.spot, to.prev, c.now),

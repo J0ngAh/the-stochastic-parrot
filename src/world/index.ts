@@ -36,6 +36,9 @@ export const REGULAR_NAMES: Record<RegularId, string> = {
 };
 // Where a new patron, or one back after 5 minutes away, comes in.
 export const DOOR = { room: 'bar', spot: 'front-door' } as const;
+// Where a patron who was on the pavement comes back instead: a reset never takes anyone off the pavement, so a
+// barred patron stays outside.
+export const KERB = { room: 'pavement', spot: 'kerb' } as const;
 // The mechanics a room can place; their rules live in src/economy/ (corkboard: notices.ts; quiz: the daily slate)
 // and src/wall/ (wall: BTC-tip entries).
 export const MECHANICS: readonly string[] = ['corkboard', 'quiz', 'wall'];

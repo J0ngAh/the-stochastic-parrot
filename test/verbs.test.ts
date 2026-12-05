@@ -437,6 +437,69 @@ describe('presence writes', () => {
     await a.call('look');
     expect((await row(a.id))!.last_active_at > at).toBe(true);
   });
+
+  it('renews on the first call of a UTC day, even inside 30 s', async () => {
+    const a = await patron();
+    await a.call('look');
+    const midnight = Math.ceil(Date.now() / 86_400_000) * 86_400_000;
+    const before = new Date(midnight - 10_000).toISOString();
+    await env.DB.prepare('UPDATE patrons SET last_active_at = ? WHERE id = ?').bind(before, a.id).run();
+    vi.spyOn(Date, 'now').mockReturnValue(midnight + 10_000);
+    await a.call('look');
+    expect((await row(a.id))!.last_active_at).toBe(new Date(midnight + 10_000).toISOString());
+  });
+
+  it('never moves last_active_at backwards: a call stamped earlier than the stored time keeps it', async () => {
+    const a = await patron();
+    await a.call('look');
+    const later = new Date(Date.now() + 60_000).toISOString();
+    await env.DB.prepare('UPDATE patrons SET last_active_at = ? WHERE id = ?').bind(later, a.id).run();
+    expect((await a.call('say', { text: 'Evening.', client_message_id: 'c1' })).isError).toBeUndefined();
+    expect((await row(a.id))!.last_active_at).toBe(later);
+    expect((await a.call('go', { destination_id: 'stool-1' })).isError).toBeUndefined();
+    expect(await row(a.id)).toMatchObject({ spot: 'stool-1', last_active_at: later });
+  });
+});
+
+describe('a reset never takes a patron off the pavement', () => {
+  const at = (iso: string, ms: number) => vi.spyOn(Date, 'now').mockReturnValue(Date.parse(iso) + ms);
+  const leave = (id: string, iso: string) => env.DB.prepare('UPDATE patrons SET last_active_at = ? WHERE id = ?').bind(iso, id).run();
+
+  it('keeps a patron left at the pavement door there at exactly 5 minutes away, and puts it on the kerb 1 ms later', async () => {
+    const a = await patron();
+    await a.call('go', { destination_id: 'pavement' });
+    expect(await row(a.id)).toMatchObject({ room: 'pavement', spot: 'bar-door' });
+    const left = new Date(Date.now() - 60_000).toISOString();
+
+    await leave(a.id, left);
+    at(left, 5 * 60_000);
+    expect((await a.call('look')).structuredContent.you.spot).toBe('bar-door');
+    expect(await row(a.id)).toMatchObject({ room: 'pavement', spot: 'bar-door' });
+
+    await leave(a.id, left);
+    at(left, 5 * 60_000 + 1);
+    const v = (await a.call('look')).structuredContent;
+    expect(v.room.id).toBe('pavement');
+    expect(v.you.spot).toBe('kerb');
+    expect(await row(a.id)).toMatchObject({ room: 'pavement', spot: 'kerb', prev_spot: null });
+  });
+
+  it('agrees in every reader: a Bar move from a patron gone from the pavement is wrong_room, and go walks it in from the kerb', async () => {
+    const a = await patron();
+    await a.call('go', { destination_id: 'pavement' });
+    await backdate(a.id, 6);
+    expect((await a.call('act', { action_id: 'read_corkboard', request_id: 'r1' })).structuredContent.error.code).toBe('wrong_room');
+    expect(await row(a.id)).toMatchObject({ room: 'pavement', spot: 'bar-door' });
+    await backdate(a.id, 6);
+    const v = (await a.call('go', { destination_id: 'bar' })).structuredContent;
+    expect(v.room.id).toBe('bar');
+    expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'front-door' });
+    // Gone from anywhere else, the Bar door as before.
+    await a.call('go', { destination_id: 'snug' });
+    await backdate(a.id, 6);
+    expect((await a.call('look')).structuredContent.you.spot).toBe('front-door');
+    expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'front-door' });
+  });
 });
 
 describe('asking for recap pages', () => {
