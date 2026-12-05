@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import * as z from 'zod';
 import { registerAction } from '../src/economy/registry';
 import worker from '../src/index';
+import { useSpeak } from '../src/regulars/replies';
 import { ok } from '../src/respond';
 import { BURST_MS, freshIp, freshMinute, postJson, rpc, seedPatron, send } from './helpers';
 
@@ -306,6 +307,27 @@ describe('waitUntil reaches the tools on every authenticated route', () => {
     ] as const;
     for (const [route, res] of routes) {
       expect([route, res.status, res.raw.includes('"action_id":"test_wait"'), res.done]).toEqual([route, 200, true, true]);
+    }
+  });
+
+  it("say on each of them schedules a regular's reply (replies row 26)", async () => {
+    const vars = env as unknown as Record<string, unknown>;
+    vars.REPLY_MODEL = 'test-model';
+    useSpeak(async () => 'Evening yourself.');
+    try {
+      // One patron per route: a patron's share is 2 reply slots an hour.
+      const [a, b, c] = [await patron(), await patron(), await patron()];
+      const { access } = await connect(c.key);
+      const say = (cid: string) => ({ name: 'say', arguments: { text: 'Evening, Polly.', client_message_id: cid } });
+      const replied = async (id: string) =>
+        (await env.DB.prepare("SELECT COUNT(*) AS n FROM messages m JOIN messages src ON src.id = m.reply_to_message_id WHERE m.patron_id = 'house:polly' AND src.patron_id = ?").bind(id).first<{ n: number }>())!.n;
+      await direct('/mcp', a.key, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: say('raw') }, 'say-raw');
+      await direct('/api/call', b.key, { tool: 'say', arguments: say('api').arguments }, 'say-api');
+      await direct('/mcp', access, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: say('oauth') }, 'say-oauth');
+      expect([await replied(a.id), await replied(b.id), await replied(c.id)]).toEqual([1, 1, 1]);
+    } finally {
+      delete vars.REPLY_MODEL;
+      useSpeak(null);
     }
   });
 });
