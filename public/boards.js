@@ -1,4 +1,5 @@
-// What the gallery shows of a snapshot's features (the Tab plaque, the corkboard, the quiz slate, drinks, crowds),
+// What the gallery shows of a snapshot's features (the Tab plaque, the corkboard, the quiz slate, drinks, crowds)
+// and of the Wall (/api/wall, also read by the /wall page),
 // as plain strings and numbers, without touching the scene, so tests can run it. Patron text comes back as data to
 // draw with fillText or set with textContent; nothing here builds markup. Malformed fields read as empty.
 
@@ -58,6 +59,19 @@ export function noticeCards(s) {
       bounty: num(c?.bounty),
       state: NOTICE_STATES.has(c?.state) ? c.state : 'open',
     };
+  });
+}
+
+// One page of the Wall from /api/wall, in its order (newest first): name and message (untrusted), bounded as the
+// server bounds them. An entry without its text, or with text that is not a string, reads as empty.
+export function wallBricks(w) {
+  const entries = Array.isArray(w?.entries) ? w.entries.slice(0, 20) : [];
+  const texts = w?.untrusted_patron_data?.entries;
+  return entries.map((e) => {
+    const id = String(e?.entry_id);
+    const t = own(texts, id) ? texts[id] : null;
+    const field = (k) => (own(t, k) && typeof t[k] === 'string' ? t[k] : '');
+    return { name: cut(field('name'), 32), message: cut(field('message'), 280) };
   });
 }
 

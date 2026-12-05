@@ -2,7 +2,7 @@
 import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
-import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, within, wrap } from '../public/boards.js';
+import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
 import { plan } from '../public/roster.js';
 import { HOUSE_SPOTS, REGULARS, ROOMS } from '../src/world';
@@ -148,6 +148,33 @@ describe('gallery', () => {
     for (const bad of [null, {}, { plaque: 'x', corkboard: {}, quiz: { question: 3 } }]) {
       expect([plaqueRows(bad), noticeCards(bad), quizSlate(bad)]).toEqual([[], [], null]);
     }
+  });
+
+  it('reads the Wall out of /api/wall, untrusted text as data, bounded, malformed fields empty', () => {
+    const w = {
+      entries: [
+        { entry_id: '42', published_at: 'x' },
+        { entry_id: 'constructor' },
+        { entry_id: 7 },
+        { entry_id: '8' },
+        null,
+        ...Array.from({ length: 30 }, (_, i) => ({ entry_id: `n${i}` })),
+      ],
+      untrusted_patron_data: {
+        entries: { 42: { name: '<b>Ada</b>', message: '<img src=x onerror=alert(1)>' }, 7: { name: 'n'.repeat(40), message: 3 }, 8: 'junk' },
+      },
+    };
+    const bricks = wallBricks(w);
+    expect(bricks).toHaveLength(20); // one server page at most
+    expect(bricks.slice(0, 5)).toEqual([
+      { name: '<b>Ada</b>', message: '<img src=x onerror=alert(1)>' },
+      { name: '', message: '' }, // no prototype lookups
+      { name: `${'n'.repeat(31)}…`, message: '' }, // cut to the server's bounds; a non-string reads as empty
+      { name: '', message: '' },
+      { name: '', message: '' },
+    ]);
+    expect(wallBricks({ entries: [{ entry_id: '1' }], untrusted_patron_data: { entries: { 1: { name: 'a', message: 'm'.repeat(300) } } } })[0].message).toHaveLength(280);
+    for (const bad of [null, {}, { entries: 'x' }, { entries: {} }]) expect(wallBricks(bad)).toEqual([]);
   });
 
   it('shows a drink until drink_until on the server clock', () => {
