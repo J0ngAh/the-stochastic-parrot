@@ -1,4 +1,5 @@
 import { guard, TINY } from '../auth';
+import { KERB } from '../world';
 import type { At, Refusal } from './receipts';
 
 // The barred gate. A barring is active at time X while its barred_until > X; expiry is lazy (nothing runs when one
@@ -35,3 +36,53 @@ export async function activeBarring(db: D1Database, patronId: string, now?: stri
 }
 
 export const barred = (b: Barring): Refusal => ({ code: 'barred', message: TINY.barred(b.barred_until) });
+
+/** What Tiny takes, in pub tokens: to halve a barring's time left, and for today's visitor list. Look offers the same. */
+export const BRIBE_COSTS = { bribe_halve: 5, bribe_whos_in: 2 } as const;
+
+const ISO = "'%Y-%m-%dT%H:%M:%fZ'";
+
+/**
+ * Applies a barring cause already inserted under the key `cause`, at the move's time `at`, for `hours`, when `when`
+ * holds (the kiss predicate; `{sql: '1'}` for a landlord's bar). Extends an active barring that ends sooner, or
+ * starts one while clear (neither when one already ends later), links the cause to it, and aborts unless the
+ * barring now runs to at least at + hours. In the same batch it frees the patron's seat and puts it on the kerb,
+ * so a barred patron is never indoors.
+ */
+export function applyCause(db: D1Database, c: { patron: string; at: At; hours: number; cause: At; when: At }): D1PreparedStatement[] {
+  const { patron, at, cause, when } = c;
+  const end: At = { sql: `strftime(${ISO}, ${at.sql}, ?)`, binds: [...at.binds, `+${c.hours} hours`] };
+  return [
+    db
+      .prepare(
+        `UPDATE barrings SET barred_until = ${end.sql}, revision = revision + 1
+         WHERE patron_id = ? AND barred_until > ${at.sql} AND barred_until < ${end.sql} AND ${when.sql}`,
+      )
+      .bind(...end.binds, patron, ...at.binds, ...end.binds, ...when.binds),
+    db
+      .prepare(
+        `INSERT INTO barrings (patron_id, started_at, barred_until) SELECT ?, ${at.sql}, ${end.sql}
+         WHERE NOT EXISTS (SELECT 1 FROM barrings WHERE patron_id = ? AND barred_until > ${at.sql}) AND ${when.sql}`,
+      )
+      .bind(patron, ...at.binds, ...end.binds, patron, ...at.binds, ...when.binds),
+    db
+      .prepare(
+        `UPDATE barring_causes SET barring_id = (SELECT id FROM barrings WHERE patron_id = ? AND barred_until > ${at.sql}
+           ORDER BY barred_until DESC LIMIT 1)
+         WHERE cause = ${cause.sql} AND ${when.sql}`,
+      )
+      .bind(patron, ...at.binds, ...cause.binds, ...when.binds),
+    guard(
+      db,
+      `(SELECT 1) WHERE NOT (${when.sql}) OR EXISTS (SELECT 1 FROM barrings b JOIN barring_causes c ON c.barring_id = b.id
+         WHERE c.cause = ${cause.sql} AND b.barred_until >= ${end.sql})`,
+      ...when.binds,
+      ...cause.binds,
+      ...end.binds,
+    ),
+    db.prepare(`DELETE FROM seat_claims WHERE patron_id = ? AND ${when.sql}`).bind(patron, ...when.binds),
+    db
+      .prepare(`UPDATE patrons SET room = '${KERB.room}', spot = '${KERB.spot}', prev_spot = NULL, moved_at = ${at.sql} WHERE id = ? AND ${when.sql}`)
+      .bind(...at.binds, patron, ...when.binds),
+  ];
+}
