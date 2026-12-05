@@ -19,6 +19,8 @@ const row = (id: string) =>
   db.prepare('SELECT room, spot, prev_spot, last_active_at, gallery_id FROM patrons WHERE id = ?').bind(id).first<Json>();
 const iso = (msFromNow: number) => new Date(Date.now() + msFromNow).toISOString();
 const HOUR = 3_600_000;
+// Ended barrings end a minute ago: D1's local clock can trail the test's by a few ms under load.
+const MINUTE = 60_000;
 
 let k = 0;
 async function patron() {
@@ -179,7 +181,7 @@ describe('the barred gate', () => {
 describe('when a barring ends', () => {
   it('nothing moves the patron: a present patron walks in with go bar', async () => {
     const a = await patron();
-    await bar(a.id, iso(-1));
+    await bar(a.id, iso(-MINUTE));
     const v = (await a.call('go', { destination_id: 'bar' })).structuredContent;
     expect(v.room.id).toBe('bar');
     expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'front-door' });
@@ -187,7 +189,7 @@ describe('when a barring ends', () => {
 
   it('a patron away 24 hours looks and finds itself on the kerb, then walks in', async () => {
     const a = await patron();
-    await bar(a.id, iso(-1), iso(-24 * HOUR));
+    await bar(a.id, iso(-MINUTE), iso(-24 * HOUR));
     const v = (await a.call('look')).structuredContent;
     expect(v.room.id).toBe('pavement');
     expect(v.you.spot).toBe('kerb');
@@ -197,7 +199,7 @@ describe('when a barring ends', () => {
 
   it('a patron away 24 hours whose first call is go bar walks in from the kerb', async () => {
     const a = await patron();
-    await bar(a.id, iso(-1), iso(-24 * HOUR));
+    await bar(a.id, iso(-MINUTE), iso(-24 * HOUR));
     expect((await a.call('go', { destination_id: 'bar' })).structuredContent.room.id).toBe('bar');
     expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'front-door' });
   });
@@ -212,7 +214,7 @@ describe('whoami.barring', () => {
     expect((await a.mcp('whoami')).structuredContent.barring).toEqual(expected);
     await db.prepare("UPDATE barrings SET halved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), revision = 2 WHERE id = ?").bind(b.id).run();
     expect((await a.call('whoami')).structuredContent.barring).toEqual({ ...expected, revision: 2, halved: true });
-    await db.prepare('UPDATE barrings SET barred_until = ? WHERE id = ?').bind(iso(-1), b.id).run();
+    await db.prepare('UPDATE barrings SET barred_until = ? WHERE id = ?').bind(iso(-MINUTE), b.id).run();
     expect((await a.call('whoami')).structuredContent.barring).toBeNull();
   });
 });
