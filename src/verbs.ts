@@ -373,9 +373,13 @@ function view(roomId: string, rows: Rows, c: Clock, cellar: boolean): Framed {
       unlocked: cellar,
       note: cellar
         ? 'You have solved a riddle already: the Cellar is open to you for good.'
-        : open
-          ? `Answer with act answer_riddle: ${RIDDLE_ATTEMPTS} tries a pub day. The right answer opens the Cellar, for good.`
-          : 'No riddle tonight.',
+        : !open
+          ? 'No riddle tonight.'
+          : !ACTIONS.has('answer_riddle')
+            ? 'The Shoggoth is not taking answers yet.'
+            : left
+            ? `Answer with act answer_riddle: ${RIDDLE_ATTEMPTS} tries a pub day. The right answer opens the Cellar, for good.`
+            : 'No tries left today. Come back tomorrow.',
     };
     if (open && left) offer(out.actions as unknown[], { action_id: 'answer_riddle', params: { version: house.riddle_version, answer: 'your answer' } });
   }
@@ -442,7 +446,15 @@ function recapItem(i: Item, handles: Record<string, string>, excerpts: Record<st
   if (excerpt !== null && !i.hidden_at) excerpts[base.event_id] = excerpt;
   switch (i.kind) {
     case 'reply':
-      return { ...base, message_id: id(i.message_id), room: i.room, from: i.from_id, hidden: i.hidden_at !== null };
+      // A regular has no handle; its name is server-owned, so it travels at the top level.
+      return {
+        ...base,
+        message_id: id(i.message_id),
+        room: i.room,
+        from: i.from_id,
+        ...(i.from_id !== null && i.from_id in REGULAR_NAMES ? { name: REGULAR_NAMES[i.from_id as keyof typeof REGULAR_NAMES] } : {}),
+        hidden: i.hidden_at !== null,
+      };
     case 'round':
       return { ...base, from: i.from_id, pub_day: i.pub_day };
     case 'tip':

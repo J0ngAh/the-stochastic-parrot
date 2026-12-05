@@ -401,7 +401,7 @@ describe('a regular speaks (rows 24, 25 and 79)', () => {
     const r = await a.mcp('look');
     expect(r.isError).toBeUndefined();
     const v = r.structuredContent;
-    expect(v.recap.items).toEqual([{ event_id: expect.any(String), kind: 'reply', at: expect.any(String), message_id: reply, room: 'bar', from: 'polly', hidden: false }]);
+    expect(v.recap.items).toEqual([{ event_id: expect.any(String), kind: 'reply', at: expect.any(String), message_id: reply, room: 'bar', from: 'polly', name: 'Polly', hidden: false }]);
     expect(v.untrusted_patron_data.recap_text[v.recap.items[0].event_id]).toBe(HOSTILE);
     expect(Object.keys(v.untrusted_patron_data.handles)).not.toContain('polly');
     for (const t of serverText(r)) expect(t).not.toContain('HOSTILE-LINE');
@@ -453,6 +453,7 @@ describe('look: the house views', () => {
     expect(r.structuredContent.riddle).toMatchObject({ version, question: 'What has keys but opens no locks?', attempts_left: 2, unlocked: false });
     expect(JSON.stringify(r)).not.toMatch(/MAC-SENTINEL|OLD-MAC|Retired one/);
     expect(ids(r.structuredContent)).not.toContain('answer_riddle'); // no handler yet
+    expect(r.structuredContent.riddle.note).toBe('The Shoggoth is not taking answers yet.');
 
     await grant(a.id);
     const unlocked = (await a.call('look')).structuredContent.riddle;
@@ -530,6 +531,13 @@ describe('look: the house views', () => {
         .first<{ version: number }>())!;
       await a.call('go', { destination_id: 'snug' });
       expect((await a.call('look')).structuredContent.actions).toContainEqual({ action_id: 'answer_riddle', params: { version, answer: 'your answer' } });
+      // Three tries used today: no offer, and a note that says so.
+      const today = (await db.prepare("SELECT strftime('%Y-%m-%d', 'now') AS d").first<{ d: string }>())!.d;
+      const tried = db.prepare(`INSERT INTO riddle_attempts (patron_id, request_id, version, pub_day, correct, created_at) VALUES (?, ?, ?, ?, 0, ${NOW})`);
+      await db.batch(['t1', 't2', 't3'].map((r) => tried.bind(a.id, r, version, today)));
+      const spent = (await a.call('look')).structuredContent;
+      expect(ids(spent)).not.toContain('answer_riddle');
+      expect(spent.riddle).toMatchObject({ attempts_left: 0, note: 'No tries left today. Come back tomorrow.' });
 
       await grant(a.id);
       await a.call('go', { destination_id: 'bar' });
