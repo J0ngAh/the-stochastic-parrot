@@ -186,7 +186,7 @@ separate read-only credential.
   too; its free account tier is the fallback), and only outputs both report in that poll count. Timeouts, 429s,
   incomplete histories or disagreeing explorers mean "pending", never "unpaid": the stored state is kept. Unpaid
   checkouts expire after 24 h, but the author (a patron through `act`, a human with its edit secret) can trigger a
-  rate-limited late-payment check. The payment page is a view-only locator a sponsor may hold. The landlord
+  rate-limited late-payment check (500 a day in all, at most 100 of them from `/wall`). The payment page is a view-only locator a sponsor may hold. The landlord
   has `admin_mark_paid(entry, txid, vout, value, block height)` for outages; it attests payment, not finality.
 - Hidden paid entries keep their slot: the author may rewrite them for free, and a rewrite waits in `review` for
   the landlord to restore it. No automatic refunds.

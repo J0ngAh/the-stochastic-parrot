@@ -133,7 +133,7 @@ export const visibleWall = (db: D1Database, before: number | null) =>
   db
     .prepare(
       `SELECT id, publish_seq, published_at, name, message FROM wall_entries
-       WHERE payment IN ('paid', 'final') AND moderation = 'visible' AND (?1 IS NULL OR publish_seq < ?1)
+       WHERE payment IN ('paid', 'final') AND moderation = 'visible' AND publish_seq < COALESCE(?1, 9007199254740991)
        ORDER BY publish_seq DESC LIMIT ${PAGE + 1}`,
     )
     .bind(before);

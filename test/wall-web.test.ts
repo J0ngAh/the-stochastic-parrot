@@ -122,7 +122,7 @@ const landlord = async (body: Record<string, unknown>) =>
 
 beforeEach(async () => {
   await db.batch(['wall_outputs', 'wall_entries', 'wall_addresses', 'wall_explorer_backoff'].map((x) => db.prepare(`DELETE FROM ${x}`)));
-  await db.prepare("DELETE FROM daily_caps WHERE kind = 'wall_check'").run();
+  await db.prepare("DELETE FROM daily_caps WHERE kind IN ('wall_check', 'wall_check_web')").run();
   writer = `p${++patronN}-${hex(3)}`;
   secrets = [];
   raws = [];
@@ -471,15 +471,16 @@ describe('the POST boundary', () => {
   });
 
   it(
-    'counts the per-IP limit before anything else, and status on the reads limit',
+    'checks the origin first (cross-site spends no bucket), then the per-IP limit before the body, and status on the reads limit',
     async () => {
       await freshMinute();
       const ip = freshIp();
-      for (let i = 0; i < 10; i++) {
-        const r = await send('/wall/draft', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'x'.repeat(10_000), ip });
-        expect(r.status).toBe(403);
+      for (let i = 0; i < 12; i++) {
+        expect((await send('/wall/draft', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'x', ip })).status).toBe(403);
       }
-      const over = await send('/wall/draft', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'x'.repeat(10_000), ip });
+      const junk = { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'text/plain' }, body: 'x'.repeat(10_000), ip };
+      for (let i = 0; i < 10; i++) expect((await send('/wall/draft', junk)).status).toBe(415);
+      const over = await send('/wall/draft', junk);
       expect(over.status).toBe(429);
       expect(over.headers.get('Cache-Control')).toBe('no-store');
       expect((await web('/wall/check', { edit_secret: editSecret() }, {}, ip)).status).toBe(429);
@@ -559,6 +560,18 @@ describe('POST /wall/check', () => {
     expect(cap.body).toMatchObject({ error: { code: 'daily_cap' }, entry: { entry_id: String(spent) } });
     expect(await used()).toBe(500);
     expect(await db.prepare('SELECT manual_check_at FROM wall_entries WHERE id = ?').bind(spent).first('manual_check_at')).toBeNull();
+  });
+
+  it('web checks stop at their own 100 a day, leaving the pub allowance to patrons', async () => {
+    await db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), 'wall_check_web', 100)").run();
+    const s = editSecret();
+    const e = await seedEntry({ secret: s });
+    const cap = await check(s);
+    expect(cap.status).toBe(429);
+    expect(cap.body).toMatchObject({ error: { code: 'daily_cap' }, entry: { entry_id: String(e) } });
+    expect(await used()).toBe(0);
+    expect(await db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = 'wall_check_web'").first('n')).toBe(100);
+    expect(await db.prepare('SELECT manual_check_at FROM wall_entries WHERE id = ?').bind(e).first('manual_check_at')).toBeNull();
   });
 
   it('a retry after a lost answer is too_soon, with in_progress and the facts', async () => {
@@ -663,6 +676,15 @@ describe('GET /api/wall', () => {
     const after = await read();
     expect(after.body.entries).toHaveLength(0);
     expect(after.body.untrusted_patron_data).toEqual({ entries: {} });
+  });
+
+  it('seeks into the publish_seq index for every page, rather than reading the table above the cursor', async () => {
+    const sql = `EXPLAIN QUERY PLAN SELECT id FROM wall_entries WHERE payment IN ('paid', 'final') AND moderation = 'visible'
+      AND publish_seq < COALESCE(?1, 9007199254740991) ORDER BY publish_seq DESC LIMIT 21`;
+    for (const before of [null, 5]) {
+      const plan = (await db.prepare(sql).bind(before).all<{ detail: string }>()).results.map((r) => r.detail).join(' | ');
+      expect(plan).toMatch(/SEARCH wall_entries USING INDEX \S+ \(publish_seq<\?\)/);
+    }
   });
 
   it('refuses a malformed cursor', async () => {

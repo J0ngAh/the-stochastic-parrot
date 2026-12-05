@@ -37,6 +37,8 @@ const NOW_AT: At = { sql: NOW, binds: [] };
 /** Web drafts a pub day, inside the 50. */
 export const WEB_PER_DAY = 20;
 const MAX_BODY = 8192;
+// Web late checks a day, inside the pub's CHECKS_A_DAY: strangers' unpaid drafts cannot spend paying authors' checks.
+const WEB_CHECKS_A_DAY = 100;
 export const WALL_POSTS = ['/wall/draft', '/wall/status', '/wall/check', '/wall/rewrite'];
 
 const HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
@@ -167,16 +169,22 @@ async function status(db: D1Database, d: string, origin: string): Promise<Respon
 async function check(db: D1Database, d: string, origin: string): Promise<Response> {
   let id: number;
   try {
-    const results = await db.batch(checkStatements(db, 'edit_digest = ?', [d]));
+    // The web allowance first; the batch aborts whole, so a refused check spends neither count.
+    const results = await db.batch([
+      db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), 'wall_check_web', 1) ON CONFLICT (day, kind) DO UPDATE SET n = n + 1"),
+      guard(db, `daily_caps WHERE day = date('now') AND kind = 'wall_check_web' AND n <= ${WEB_CHECKS_A_DAY}`),
+      ...checkStatements(db, 'edit_digest = ?', [d]),
+    ]);
     id = (results.at(-1)!.results[0] as { id: number }).id;
   } catch (error) {
     if (!isGuardFailure(error)) {
       if (bug(error)) throw error;
       return tryAgain();
     }
-    const [r, used] = await Promise.all([
+    const [r, used, web] = await Promise.all([
       facts(db, d),
       db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = 'wall_check'").first<number>('n'),
+      db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = 'wall_check_web'").first<number>('n'),
     ]);
     if (!r) return notFound();
     const entry = view(r, origin);
@@ -186,6 +194,9 @@ async function check(db: D1Database, d: string, origin: string): Promise<Respons
       return refuse(429, 'too_soon', `One late check per entry every 5 minutes: the next after ${r.next_check_after}.`, { entry });
     }
     if ((used ?? 0) >= CHECKS_A_DAY) return refuse(429, CHECK_REFUSALS.cap.code, CHECK_REFUSALS.cap.message, { entry });
+    if ((web ?? 0) >= WEB_CHECKS_A_DAY) {
+      return refuse(429, 'daily_cap', `The Wall page runs ${WEB_CHECKS_A_DAY} late checks a day (UTC) and they are used up. Try again tomorrow.`, { entry });
+    }
     return tryAgain();
   }
   // The check is spent once the batch above commits; a failing poll still answers with the stored facts.
@@ -260,17 +271,17 @@ async function readCapped(request: Request, max: number): Promise<string | null>
   return new Blob(chunks).text();
 }
 
-/** Every POST /wall/*, in order: the per-IP limit, same origin, JSON, 8 KiB, the raw bounds; then the route. */
+/** Every POST /wall/*, in order: same origin (two header reads), the per-IP limit, JSON, 8 KiB, the raw bounds; then the route. */
 export async function wallPost(request: Request, env: Env, ip: string): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname as keyof typeof SCHEMAS;
-  const limiter = path === '/wall/status' ? env.RL_READS : env.RL_MUTATIONS;
-  if (!(await limiter.limit({ key: `wallweb:${ip}` })).success) return reply({ error: { code: 'slow_down', message: TINY.slowDown } }, 429, { 'Retry-After': '60' });
-  // Exact: a request with neither header is not this page's. (Not the admin sameSite, which lets that through.)
+  // Before the limiter, so a cross-site page cannot spend a visitor's bucket. Exact: a request with neither header is not this page's. (Not the admin sameSite, which lets that through.)
   const site = request.headers.get('Sec-Fetch-Site');
   if (request.headers.get('Origin') !== url.origin || (site !== null && site !== 'same-origin')) {
     return refuse(403, 'cross_site', 'Only the /wall page can send this.');
   }
+  const limiter = path === '/wall/status' ? env.RL_READS : env.RL_MUTATIONS;
+  if (!(await limiter.limit({ key: `wallweb:${ip}` })).success) return reply({ error: { code: 'slow_down', message: TINY.slowDown } }, 429, { 'Retry-After': '60' });
   const type = (request.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
   if (type !== 'application/json') return refuse(415, 'bad_media_type', 'Send the body as application/json.');
   const raw = await readCapped(request, MAX_BODY);
@@ -328,7 +339,7 @@ ${open ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" as
 <h2 id="wall-draft-heading">What would you like the world to remember about you?</h2>
 <p id="wall-rules">${escape(RULES)}</p>
 ${open ? '' : '<p id="wall-closed" role="status">Drafting from the web is closed for now. The Wall can still be read.</p>\n'}<noscript><p>Drafting needs JavaScript.</p></noscript>
-<form id="wall-form" method="post" action="/wall/draft">
+<form id="wall-form">
 <fieldset${open ? '' : ' disabled'}>
 <legend>Your entry</legend>
 <p><label for="wall-name">Name (up to 32 characters)</label><br><input id="wall-name" name="name" required autocomplete="nickname"></p>
