@@ -307,7 +307,7 @@ describe('act and spend dispatch', () => {
   it('keeps not_open for an action or kind nobody registered', async () => {
     const a = await patron();
     for (const res of [
-      await a.act('search_barrel', 'r1', { barrel: '1' }),
+      await a.act('no_such_action', 'r1'),
       await a.call('spend', { kind: 'bribe_halve', request_id: 'r2', params: {} }),
     ]) {
       expect(res.isError).toBe(true);

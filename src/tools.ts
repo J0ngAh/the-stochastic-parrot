@@ -5,6 +5,8 @@ import { type Patron, TINY } from './auth';
 import './economy/drink';
 import './economy/notices';
 import './economy/quiz';
+import './economy/cellar';
+import './regulars/riddle';
 import './wall/entries';
 import { activeBarring, barred, onPavementList } from './economy/barring';
 import { ACTIONS, type Handler, SPENDS } from './economy/registry';

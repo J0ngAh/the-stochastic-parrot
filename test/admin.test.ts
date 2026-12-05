@@ -105,6 +105,18 @@ describe('/admin', () => {
     expect(await res.json()).toEqual({ bank: expect.any(Array), quizzes: expect.any(Array) });
   });
 
+  it('routes the riddles behind the same check, cross-site posts refused', async () => {
+    const call = async (init: RequestInit, path = '/admin/riddles') =>
+      handleAdmin(new Request(`https://pub.test${path}`, init), adminEnv, certs);
+    expect((await call({})).status).toBe(403);
+    const res = await call({ headers: { 'Cf-Access-Jwt-Assertion': await jwt({}) } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ riddles: expect.any(Array) });
+    const post = { method: 'POST', body: JSON.stringify({ question: 'Q?', answers: ['x'] }) };
+    expect((await call({ ...post, headers: { 'Cf-Access-Jwt-Assertion': await jwt({}), 'Sec-Fetch-Site': 'cross-site' } })).status).toBe(403);
+    expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM riddles').first('n')).toBe(0);
+  });
+
   it.each([
     ['a wrong audience', { aud: ['someone-else'] }],
     ['an expired token', { exp: Date.now() / 1000 - 5 }],
