@@ -173,7 +173,7 @@ describe('answer_riddle', () => {
     expect(await tries(a.id)).toBe(1);
   });
 
-  it('takes three tries a pub day: a wrong one is an accepted move that replays as wrong, the fourth is refused (row 61)', async () => {
+  it('takes three tries a pub day: a wrong one is an accepted move that replays as wrong, the fourth is refused', async () => {
     const v = await openRiddle();
     const a = await patron();
     await a.stand('snug', 'bench');
@@ -193,7 +193,7 @@ describe('answer_riddle', () => {
     expect((await a.answer(v, 'stochastic parrot', 'r5')).structuredContent.result.correct).toBe(true);
   });
 
-  it('serialises two answers at two tries used, in both orders (row 62)', async () => {
+  it('serialises two answers at two tries used, in both orders', async () => {
     const v = await openRiddle();
     const [a, b, c, d] = [await patron(), await patron(), await patron(), await patron()];
     for (const x of [a, b, c, d]) {
@@ -218,7 +218,7 @@ describe('answer_riddle', () => {
     expect(await count('cellar_access WHERE patron_id = ?', d.id)).toBe(won ? 1 : 0);
   });
 
-  it('refuses a closed riddle, a rotation between look and the answer, and the wrong room, using no try (row 63)', async () => {
+  it('refuses a closed riddle, a rotation between look and the answer, and the wrong room, using no try', async () => {
     const v1 = await openRiddle();
     const a = await patron();
     await a.stand('snug', 'bench');
@@ -231,7 +231,7 @@ describe('answer_riddle', () => {
     expect(await count('receipts WHERE patron_id = ?', a.id)).toBe(0);
   });
 
-  it('replays wrong and right answers after a rotation to a riddle under a new key version (row 64)', async () => {
+  it('replays wrong and right answers after a rotation to a riddle under a new key version', async () => {
     const v1 = await openRiddle();
     const a = await patron();
     await a.stand('snug', 'bench');
@@ -247,7 +247,7 @@ describe('answer_riddle', () => {
     expect(await tries(a.id)).toBe(2);
   });
 
-  it('answers an unknown version no_riddle, or conflict for a request_id already spent, using no try (row 65)', async () => {
+  it('answers an unknown version no_riddle, or conflict for a request_id already spent, using no try', async () => {
     const v = await openRiddle();
     const a = await patron();
     await a.stand('snug', 'bench');
@@ -258,7 +258,7 @@ describe('answer_riddle', () => {
     expect(await count('receipts WHERE patron_id = ?', a.id)).toBe(1);
   });
 
-  it('never stores, logs or returns the raw guess (row 66)', async () => {
+  it('never stores, logs or returns the raw guess', async () => {
     const v = await openRiddle();
     const a = await patron();
     await a.stand('snug', 'bench');
@@ -279,7 +279,7 @@ describe('answer_riddle', () => {
     expect(results.map((r) => r.structuredContent.result.correct)).toEqual([false, false, true]);
   });
 
-  it('rolls the try and the unlock back when the layout is malformed (row 67)', async () => {
+  it('rolls the try and the unlock back when the layout is malformed', async () => {
     const v = await openRiddle();
     const a = await patron();
     await a.stand('snug', 'bench');
@@ -299,6 +299,28 @@ describe('answer_riddle', () => {
     const ok = await answerRiddle(gated.patron, 'r3', { version: v, answer: 'stochastic parrot' }, terms, whole);
     expect((ok.structuredContent as Json).result.unlocked).toBe(true);
     expect(await layout(a.id)).toEqual(whole.map((x) => ({ barrel: x.b, object: x.o })));
+  });
+});
+
+describe('a barred patron', () => {
+  it('is refused every house move, with nothing written', async () => {
+    const v = await openRiddle();
+    const a = await delver();
+    await db.batch([
+      db
+        .prepare(`INSERT INTO barrings (patron_id, started_at, barred_until) VALUES (?, strftime(${ISO}, 'now', '-1 hour'), strftime(${ISO}, 'now', '+1 hour'))`)
+        .bind(a.id),
+      db.prepare("UPDATE patrons SET room = 'pavement', spot = 'kerb' WHERE id = ?").bind(a.id),
+      db.prepare("UPDATE keg SET pints = 0, emptied_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = 1"),
+    ]);
+    const g = (await db.prepare('SELECT generation FROM keg WHERE id = 1').first<{ generation: number }>())!.generation;
+    expect(code(await a.answer(v, 'stochastic parrot', 'r1'))).toBe('barred');
+    expect(code(await a.search(1, 's1'))).toBe('barred');
+    expect(code(await a.change(g, 'k1'))).toBe('barred');
+    expect(await count('receipts WHERE patron_id = ?', a.id)).toBe(0);
+    expect(await tries(a.id)).toBe(0);
+    expect(await count('cellar_barrels WHERE patron_id = ? AND searched_at IS NOT NULL', a.id)).toBe(0);
+    expect((await db.prepare('SELECT pints, generation FROM keg WHERE id = 1').first())).toEqual({ pints: 0, generation: g });
   });
 });
 
@@ -323,7 +345,7 @@ describe('search_barrel', () => {
     expect(code(await a.search(13, 's4'))).toBe('invalid_call');
   });
 
-  it('takes three new barrels a pub day, one search of a barrel at a time, and each title once (row 68)', async () => {
+  it('takes three new barrels a pub day, one search of a barrel at a time, and each title once', async () => {
     const a = await delver();
     const d = await today();
     await db
@@ -341,7 +363,7 @@ describe('search_barrel', () => {
     ).rejects.toThrow(/UNIQUE|PRIMARY/);
   });
 
-  it('is locked without access and refused outside the Cellar (row 71)', async () => {
+  it('is locked without access and refused outside the Cellar', async () => {
     const a = await patron();
     await a.stand('bar', 'floor');
     expect((await a.search(1, 's1')).structuredContent.error).toEqual({ code: 'locked', message: TINY.cellar });
@@ -352,7 +374,7 @@ describe('search_barrel', () => {
     expect(await count('receipts WHERE patron_id IN (?, ?)', a.id, b.id)).toBe(0);
   });
 
-  it('never lets an unsearched barrel’s contents out of D1 (row 70)', async () => {
+  it('never lets an unsearched barrel’s contents out of D1', async () => {
     const v = await openRiddle();
     const a = await patron();
     await a.stand('snug', 'bench');
@@ -397,7 +419,7 @@ describe('titles at submit', () => {
     return count("token_txs WHERE patron_id = ? AND kind = 'bounty' AND leg = 'mint'", a.id).then(async (mints) => ({ mints, balance: await balance(a.id) }));
   };
 
-  it('freezes the count at submit: submit then search pays 63, search then submit 66, one mint each (row 69)', async () => {
+  it('freezes the count at submit: submit then search pays 63, search then submit 66, one mint each', async () => {
     const first = await claimant();
     expect((await first.submit()).structuredContent.result.payout).toBe(63);
     expect((await first.a.search(2, 'b1')).structuredContent.result.titles).toBe(2);
@@ -418,7 +440,7 @@ describe('change_keg', () => {
     db.prepare('UPDATE keg SET pints = ?, emptied_at = ?, generation = ? WHERE id = 1').bind(pints, emptiedAt, generation).run();
   const free = (id: string) => count('drinks WHERE patron_id = ? AND free = 1', id);
 
-  it('changes an empty keg: 39 left and the first pint free, with no ledger leg (rows 76, 77)', async () => {
+  it('changes an empty keg: 39 left and the first pint free, with no ledger leg', async () => {
     const a = await delver();
     await db.batch(mint(db, { patron: a.id, amount: 3, kind: 'quiz', source: `q:keg:${a.id}`, at: { sql: `strftime(${ISO}, 'now')`, binds: [] } }));
     await setKeg(5, null, 20);
@@ -448,7 +470,7 @@ describe('change_keg', () => {
     expect(paid.structuredContent).toMatchObject({ cost: 1, balance: 2, generation: 21 });
   });
 
-  it('lets one of two changers of one empty keg change it, in both orders and at once (row 74)', async () => {
+  it('lets one of two changers of one empty keg change it, in both orders and at once', async () => {
     const [a, b] = [await delver(), await delver()];
     await setKeg(0, ago(1), 30);
     expect(code(await a.change(30, 'k1'))).toBeUndefined();
@@ -463,7 +485,7 @@ describe('change_keg', () => {
     expect((await free(a.id)) + (await free(b.id))).toBe(3);
   });
 
-  it('change then a purchase leaves 38; a purchase that refills first leaves 39 and the changer stale (row 75)', async () => {
+  it('change then a purchase leaves 38; a purchase that refills first leaves 39 and the changer stale', async () => {
     const a = await delver();
     const buyer = await patron();
     await db.batch(mint(db, { patron: buyer.id, amount: 2, kind: 'quiz', source: `q:keg:${buyer.id}`, at: { sql: `strftime(${ISO}, 'now')`, binds: [] } }));
