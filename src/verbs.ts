@@ -4,7 +4,7 @@ import { guard, isGuardFailure, type Patron, TINY, writeGuard } from './auth';
 import { fail, type Framed, ok } from './respond';
 import { normaliseText, screen } from './screen';
 import { RULES } from './wall/rules';
-import { DOOR, HOUSE_SPOTS, REGULAR_NAMES, room as roomById, ROOMS } from './world';
+import { DOOR, HOUSE_SPOTS, REGULAR_NAMES, type Room, room as roomById, ROOMS } from './world';
 
 // The world verbs: look, go, say, whoami. Each is the gate's read plus one D1 batch that leads with the write
 // guard, renews presence and, for look and go, reads the view back in the same batch.
@@ -23,10 +23,14 @@ const RECAP_PAGE = 10;
 const MAX_TEXT = 500;
 const PRESENT = 50;
 const RENEW = 30_000;
-// Room ids are validated against ^[a-z][a-z0-9-]*$, so they inline safely.
-const OPEN_ROOMS = ROOMS.filter((r) => r.access === 'open')
-  .map((r) => `'${r.id}'`)
-  .join(', ');
+
+/** Open rooms for everyone; the Cellar only for a patron with access. */
+const enterable = (cellar: boolean, r: Room) => r.access === 'open' || (r.access === 'cellar' && cellar);
+// The rooms a patron may be in, as a SQL list. Room ids are validated against ^[a-z][a-z0-9-]*$, so they inline safely.
+const enterableRooms = (p: Patron) =>
+  ROOMS.filter((r) => enterable(!!p.cellar, r))
+    .map((r) => `'${r.id}'`)
+    .join(', ');
 
 export type Clock = { now: string; renew: string; idle: string; gone: string; month: string };
 export function clock(): Clock {
@@ -36,10 +40,10 @@ export function clock(): Clock {
 }
 
 const isGone = (p: Patron, c: Clock) => !p.last_active_at || p.last_active_at < c.gone;
-// A room or spot the world no longer has (a room PR removed it), or a locked room: back to the door.
+// A room or spot the world no longer has (a room PR removed it), or a room locked to this patron: back to the door.
 const misplaced = (p: Patron) => {
   const r = p.room ? roomById(p.room) : undefined;
-  return !!p.room && (!r || r.access !== 'open' || !r.spots.some((s) => s.id === p.spot));
+  return !!p.room && (!r || !enterable(!!p.cellar, r) || !r.spots.some((s) => s.id === p.spot));
 };
 /** Renewed under 30 s ago and standing somewhere real: presence needs no write. */
 export const fresh = (p: Patron, c: Clock) => !!p.last_active_at && p.last_active_at >= c.renew && !misplaced(p);
@@ -241,14 +245,14 @@ type Rows = { me: Me | null; others: Other[]; claims: Claim[]; talk: Line[]; rec
 
 const drink = (x: { drink_until: string | null }) => (x.drink_until ? { drink_until: x.drink_until } : {});
 
-function view(roomId: string, rows: Rows, c: Clock): Framed {
+function view(roomId: string, rows: Rows, c: Clock, cellar: boolean): Framed {
   const r = roomById(roomId)!;
   const handles: Record<string, string> = {};
   const claimed = new Map(rows.claims.map((x) => [x.spot, x.gallery_id]));
   const out: Framed = {
-    room: { id: r.id, name: r.name, description: r.description, locked: r.access !== 'open' },
+    room: { id: r.id, name: r.name, description: r.description, locked: !enterable(cellar, r) },
     you: rows.me ? { id: rows.me.gallery_id, spot: rows.me.spot, ...drink(rows.me) } : null,
-    exits: r.exits.map((e) => ({ id: e.id, to: e.to, locked: roomById(e.to)!.access !== 'open' })),
+    exits: r.exits.map((e) => ({ id: e.id, to: e.to, locked: !enterable(cellar, roomById(e.to)!) })),
     seats: r.spots
       .filter((s) => s.kind !== 'spot')
       .map((s) => ({ id: s.id, kind: s.kind, occupant: s.kind === 'house' ? s.regular! : (claimed.get(s.id) ?? null) })),
@@ -381,7 +385,7 @@ function rowsOf(results: D1Result[], withRecap: boolean): Rows {
 }
 
 export function guestLook(): CallToolResult {
-  return ok(view(DOOR.room, { me: null, others: [], claims: [], talk: [], recap: null }, clock()));
+  return ok(view(DOOR.room, { me: null, others: [], claims: [], talk: [], recap: null }, clock(), false));
 }
 
 export async function look(p: Patron, args: { include_recap?: boolean; since?: string }): Promise<CallToolResult> {
@@ -401,7 +405,7 @@ export async function look(p: Patron, args: { include_recap?: boolean; since?: s
   ]);
   if ('error' in results) return stale();
   const rows = rowsOf(results, include !== false && (results.at(-6)!.results[0] as Me).recap_until !== null);
-  return ok(view(rows.me!.room, rows, c));
+  return ok(view(rows.me!.room, rows, c, !!p.cellar));
 }
 
 export async function go(p: Patron, destination: string): Promise<CallToolResult> {
@@ -410,7 +414,8 @@ export async function go(p: Patron, destination: string): Promise<CallToolResult
   const r = roomById(here.room)!;
   const exit = r.exits.find((e) => e.id === destination);
   const s = exit ? undefined : r.spots.find((x) => x.id === destination);
-  if (exit && roomById(exit.to)!.access !== 'open') return fail('locked', TINY.cellar);
+  const into = exit ? roomById(exit.to)! : undefined;
+  if (into && !enterable(!!p.cellar, into)) return fail('locked', TINY.cellar);
   if (!exit && !s) return fail('unknown_destination', 'That is not an exit or a spot in this room: look lists them.');
   if (s?.kind === 'house') return fail('house_spot', `That is ${REGULAR_NAMES[s.regular as keyof typeof REGULAR_NAMES]}'s spot.`);
 
@@ -425,6 +430,7 @@ export async function go(p: Patron, destination: string): Promise<CallToolResult
       : [
           // Recheck where the patron is: a concurrent call may have moved it since the gate read.
           guard(db, 'patrons WHERE id = ? AND room IS ? AND spot IS ?', p.id, p.room, p.spot),
+          ...(into?.access === 'cellar' ? [guard(db, 'cellar_access WHERE patron_id = ?', p.id)] : []),
           db.prepare('DELETE FROM seat_claims WHERE patron_id = ?').bind(p.id),
           ...(seat
             ? [
@@ -450,10 +456,13 @@ export async function go(p: Patron, destination: string): Promise<CallToolResult
   if ('error' in results) {
     if (await credentialStale(p)) return stale();
     if (String(results.error).includes('seat_claims')) return fail('seat_taken', TINY.seatTaken);
+    if (into?.access === 'cellar' && !(await db.prepare('SELECT 1 FROM cellar_access WHERE patron_id = ?').bind(p.id).first())) {
+      return fail('locked', TINY.cellar);
+    }
     return fail('moved', 'You moved while that was on its way. Look again.');
   }
   const rows = rowsOf(results, false);
-  return ok(view(rows.me!.room, rows, c));
+  return ok(view(rows.me!.room, rows, c, !!p.cellar));
 }
 
 export async function say(
@@ -486,13 +495,13 @@ export async function say(
       text,
       replyTo,
     ),
-    // The target must be visible in a room patrons can enter, unless this is a replay (the stored original answers).
+    // The target must be visible in a room this patron can enter, unless this is a replay (the stored original answers).
     ...(replyTo === null
       ? []
       : [
           guard(
             db,
-            `messages WHERE (id = ? AND hidden_at IS NULL AND room IN (${OPEN_ROOMS})) OR (patron_id = ? AND client_message_id = ?)`,
+            `messages WHERE (id = ? AND hidden_at IS NULL AND room IN (${enterableRooms(p)})) OR (patron_id = ? AND client_message_id = ?)`,
             replyTo,
             p.id,
             cid,

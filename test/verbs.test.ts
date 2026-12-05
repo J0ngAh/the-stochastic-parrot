@@ -31,6 +31,9 @@ const row = (id: string) =>
   env.DB.prepare('SELECT room, spot, prev_spot, moved_at, last_active_at, gallery_id, inbox_ack, recap_until FROM patrons WHERE id = ?')
     .bind(id)
     .first<Json>();
+/** Cellar access, as a solved riddle grants it. */
+const grant = (id: string) =>
+  env.DB.prepare("INSERT INTO cellar_access (patron_id, riddle_version, granted_at) VALUES (?, 1, '2026-12-05T00:00:00.000Z')").bind(id).run();
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const backdate = (id: string, minutes: number) =>
   env.DB.prepare('UPDATE patrons SET last_active_at = ? WHERE id = ?').bind(ago(minutes), id).run();
@@ -129,6 +132,57 @@ describe('go', () => {
     expect((await a.call('go', { destination_id: 'perch' })).structuredContent.error.code).toBe('house_spot');
     expect((await a.call('go', { destination_id: 'seat-1' })).structuredContent.error.code).toBe('unknown_destination');
     expect(await row(a.id)).toEqual(before);
+  });
+
+  it('opens the Cellar to a patron with access only: go, its exits and its talk as a reply target', async () => {
+    const a = await patron();
+    const b = await patron();
+    const c = await patron();
+    await grant(a.id);
+    await grant(c.id);
+    expect((await a.call('look')).structuredContent.exits).toContainEqual({ id: 'cellar', to: 'cellar', locked: false });
+    const v = (await a.call('go', { destination_id: 'cellar' })).structuredContent;
+    expect(v.room).toMatchObject({ id: 'cellar', locked: false });
+    expect(v.you.spot).toBe('stairs');
+    expect(await row(a.id)).toMatchObject({ room: 'cellar', spot: 'stairs' });
+    const line = (await a.call('say', { text: 'Down here.', client_message_id: 'c1' })).structuredContent;
+    expect(line.room).toBe('cellar');
+
+    // Without access: the stairs stay locked, and a Cellar line is no reply target.
+    expect((await b.call('look')).structuredContent.exits).toContainEqual({ id: 'cellar', to: 'cellar', locked: true });
+    expect((await b.call('go', { destination_id: 'cellar' })).structuredContent.error).toEqual({ code: 'locked', message: TINY.cellar });
+    const blind = await b.call('say', { text: 'Hello?', client_message_id: 'c2', reply_to_message_id: line.message_id });
+    expect(blind.structuredContent.error.code).toBe('reply_not_found');
+    // With access, from the Bar: the reply goes through.
+    const reply = await c.call('say', { text: 'Coming.', client_message_id: 'c3', reply_to_message_id: line.message_id });
+    expect(reply.structuredContent).toMatchObject({ room: 'bar', reply_to_message_id: line.message_id });
+  });
+
+  it('answers locked, not moved, when the Cellar check fails inside the batch', async () => {
+    const a = await patron();
+    await grant(a.id);
+    await a.call('look');
+    const real = env.DB.batch.bind(env.DB);
+    vi.spyOn(env.DB, 'batch').mockImplementationOnce(async (stmts) => {
+      await env.DB.prepare('DELETE FROM cellar_access WHERE patron_id = ?').bind(a.id).run();
+      return real(stmts);
+    });
+    expect((await a.call('go', { destination_id: 'cellar' })).structuredContent.error).toEqual({ code: 'locked', message: TINY.cellar });
+    expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'front-door' });
+  });
+
+  it('keeps a patron with access in the Cellar while present, and brings it back at the Bar door after 5 minutes', async () => {
+    const a = await patron();
+    await grant(a.id);
+    await a.call('go', { destination_id: 'cellar' });
+    await backdate(a.id, 1);
+    expect((await a.call('look')).structuredContent.room.id).toBe('cellar');
+    expect(await row(a.id)).toMatchObject({ room: 'cellar', spot: 'stairs' });
+    await backdate(a.id, 6);
+    const v = (await a.call('look')).structuredContent;
+    expect(v.room.id).toBe('bar');
+    expect(v.you.spot).toBe('front-door');
+    expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'front-door' });
   });
 
   it('gives a raced seat to exactly one patron; the other keeps its own seat', async () => {
