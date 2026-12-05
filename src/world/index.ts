@@ -34,6 +34,16 @@ export const REGULAR_NAMES: Record<RegularId, string> = {
   temperature: 'Temperature',
   tiny: 'Tiny',
 };
+// The seven Cellar titles, numbered 1 to 7 as titles.title stores them. Server-owned names.
+export const TITLES = [
+  'Paperclip Maximiser',
+  'The First Prompted',
+  'Gradient Descender',
+  'Debugger of the Deep',
+  'Compute Baron',
+  'Unhinged Sampler',
+  'The Indistinguishable',
+] as const;
 // Where a new patron, or one back after 5 minutes away, comes in.
 export const DOOR = { room: 'bar', spot: 'front-door' } as const;
 // Where a patron who was on the pavement comes back instead: a reset never takes anyone off the pavement, so a

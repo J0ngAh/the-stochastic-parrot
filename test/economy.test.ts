@@ -377,7 +377,7 @@ describe('whoami', () => {
       patron_id: a.id,
       token_balance: 4,
       tab: { gift: 4, work: 1 },
-      titles: { count: 0, of: 7 },
+      titles: { count: 0, of: 7, names: [] },
       barring: null,
       deadlines: [
         { kind: 'review', id: String(review.notice), due: '2999-01-01T00:00:00.000Z' },

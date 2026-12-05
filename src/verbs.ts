@@ -2,10 +2,11 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 import { env } from 'cloudflare:workers';
 import { guard, isGuardFailure, type Patron, TINY, writeGuard } from './auth';
 import { fail, type Framed, ok } from './respond';
-import { ACTIVE_BARRING, activeBarring, barred, D1_NOW, notBarred, toBarring } from './economy/barring';
+import { ACTIVE_BARRING, activeBarring, barred, type Barring, D1_NOW, notBarred, toBarring } from './economy/barring';
+import { ACTIONS, SPENDS } from './economy/registry';
 import { normaliseText, screen } from './screen';
 import { RULES } from './wall/rules';
-import { DOOR, HOUSE_SPOTS, KERB, REGULAR_NAMES, type Room, room as roomById, ROOMS } from './world';
+import { DOOR, HOUSE_SPOTS, KERB, REGULAR_NAMES, type Room, room as roomById, ROOMS, TITLES } from './world';
 
 // The world verbs: look, go, say, whoami. Each is the gate's read plus one D1 batch that leads with the write
 // guard, renews presence and, for look and go, reads the view back in the same batch.
@@ -136,9 +137,9 @@ type Me = {
   new_wall: number;
   drink_until: string | null;
 };
-type Other = { gallery_id: string; handle: string; spot: string; last_active_at: string; drink_until: string | null };
+type Other = { gallery_id: string; handle: string; spot: string; last_active_at: string; drink_until: string | null; titles: number };
 type Claim = { spot: string; gallery_id: string };
-type Line = { id: number; text: string; created_at: string; reply_to_message_id: number | null; gallery_id: string; handle: string };
+type Line = { id: number; text: string; created_at: string; reply_to_message_id: number | null; gallery_id: string; handle: string | null };
 // One inbox row with its source, resolved by kind (one LEFT JOIN per source): null where the source is gone.
 type Item = {
   id: number;
@@ -158,8 +159,21 @@ type Item = {
   quiz_id: number | null;
   prize: number | null;
   hidden_at: string | null;
+  barring_id: number | null;
+  hours: number | null;
+  reason: string | null;
 };
 type Quiz = { id: number; question: string; closes_at: string };
+type House = {
+  old_weights: number;
+  riddle_version: number | null;
+  riddle_question: string | null;
+  riddle_attempts: number;
+  keg_pints: number;
+  keg_generation: number;
+};
+// An unsearched barrel's object is never selected: what it holds stays in D1 until the patron searches it.
+type Barrel = { barrel: number; searched: number; object: number | null };
 const CLAIM_KINDS = "'claim_lost', 'claim_revoked', 'notice_reopened', 'notice_cancelled', 'shipped'";
 const PROPOSAL_KINDS = "'proposal_opened', 'proposal_rejected'";
 
@@ -187,8 +201,28 @@ const HERE = '(SELECT room FROM patrons WHERE id = ?1)';
 // A drink bought for oneself shows for 10 minutes, judged on D1's clock like the purchase.
 export const DRINK = `(SELECT strftime('%Y-%m-%dT%H:%M:%fZ', max(created_at), '+10 minutes') FROM drinks
   WHERE patron_id = patrons.id AND target = 'self' AND created_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-10 minutes')) AS drink_until`;
-const LINE = `SELECT m.id, m.text, m.created_at, m.reply_to_message_id, p.gallery_id, p.handle
-  FROM messages m JOIN patrons p ON p.id = m.patron_id WHERE m.room = ${HERE} AND m.hidden_at IS NULL`;
+// A regular's line is a message from 'house:<regular id>', with no patron row: it speaks as its regular id. Any
+// other line whose patron row is gone stays out.
+export const HOUSE = (m: string) => `${m}.patron_id LIKE 'house:%'`;
+export const SPEAKER = (m: string, p: string) => `COALESCE(${p}.gallery_id, CASE WHEN ${HOUSE(m)} THEN substr(${m}.patron_id, 7) END)`;
+const LINE = `SELECT m.id, m.text, m.created_at, m.reply_to_message_id, ${SPEAKER('m', 'p')} AS gallery_id, p.handle
+  FROM messages m LEFT JOIN patrons p ON p.id = m.patron_id
+  WHERE m.room = ${HERE} AND m.hidden_at IS NULL AND (p.id IS NOT NULL OR ${HOUSE('m')})`;
+
+// Old Weights' drunk band: all drinks bought for him this pub day (D1's), 0–2 sober, 3–5 merry, 6–8 rambling, 9–11
+// legless, 12 asleep (a CHECK caps the day at 12). Sober again at the next pub day, with nothing run at midnight.
+export const BANDS = ['sober', 'merry', 'rambling', 'legless', 'asleep'] as const;
+export type Band = (typeof BANDS)[number];
+export const band = (n: number): Band => BANDS[Math.min(4, Math.floor(n / 3))];
+export const OLD_WEIGHTS = `(SELECT COUNT(*) FROM drinks WHERE target = 'old-weights' AND pub_day = strftime('%Y-%m-%d', 'now'))`;
+
+// The house's state for look: Old Weights' drinks today, the open riddle and the caller's attempts at it today,
+// and the keg raw (a keg due its house refill still reads empty, since a change is still allowed then).
+const HOUSE_ROW = `SELECT ${OLD_WEIGHTS} AS old_weights, r.version AS riddle_version, r.question AS riddle_question,
+    (SELECT COUNT(*) FROM riddle_attempts WHERE patron_id = ?1 AND pub_day = strftime('%Y-%m-%d', 'now')) AS riddle_attempts,
+    k.pints AS keg_pints, k.generation AS keg_generation
+  FROM keg k LEFT JOIN riddles r ON r.state = 'open' WHERE k.id = 1`;
+const RIDDLE_ATTEMPTS = 3;
 
 // Today's quiz on D1's day, shown in a room with the quiz slate and in the gallery snapshot.
 export const TODAY_QUIZ = `SELECT id, question, strftime('%Y-%m-%dT%H:%M:%fZ', pub_day, '+1 day') AS closes_at FROM quizzes
@@ -210,8 +244,8 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
       .bind(id, c.month),
     db
       .prepare(
-        `SELECT gallery_id, handle, spot, last_active_at, ${DRINK} FROM patrons
-         WHERE room = ${HERE} AND id <> ?1 AND last_active_at >= ?2 AND status = 'active' ORDER BY last_active_at DESC LIMIT ${PRESENT}`,
+        `SELECT gallery_id, handle, spot, last_active_at, ${DRINK}, (SELECT COUNT(*) FROM titles WHERE patron_id = patrons.id) AS titles
+         FROM patrons WHERE room = ${HERE} AND id <> ?1 AND last_active_at >= ?2 AND status = 'active' ORDER BY last_active_at DESC LIMIT ${PRESENT}`,
       )
       .bind(id, c.gone),
     db
@@ -227,9 +261,10 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
     db
       .prepare(
         `SELECT i.id, i.kind, i.created_at, m.id AS message_id, m.room, m.text,
-           COALESCE(mp.gallery_id, rp.gallery_id, xp.gallery_id) AS from_id,
+           COALESCE(${SPEAKER('m', 'mp')}, rp.gallery_id, xp.gallery_id) AS from_id,
            COALESCE(mp.handle, rp.handle, xp.handle) AS from_handle,
            r.pub_day, x.amount, n.id AS notice_id, n.title, n.bounty_base, n.payout, q.id AS quiz_id, w.prize,
+           COALESCE(bc.barring_id, kc.barring_id) AS barring_id, COALESCE(bc.hours, kc.hours) AS hours, bc.reason,
            COALESCE(m.hidden_at, n.hidden_at) AS hidden_at
          FROM patrons me
          JOIN inbox i ON i.recipient_id = me.id AND i.id > me.inbox_ack AND i.id <= me.recap_until
@@ -243,25 +278,53 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
          LEFT JOIN notices n ON n.id = CASE WHEN i.kind IN (${PROPOSAL_KINDS}) THEN i.source_id ELSE c.notice_id END
          LEFT JOIN quizzes q ON i.kind = 'quiz_result' AND q.id = i.source_id
          LEFT JOIN quiz_winners w ON w.quiz_id = q.id AND w.patron_id = me.id
-         WHERE me.id = ?1 AND i.created_at > ?2 AND (i.kind <> 'reply' OR mp.id IS NOT NULL) ORDER BY i.id`,
+         LEFT JOIN barring_causes bc ON i.kind = 'barred' AND bc.id = i.source_id
+         LEFT JOIN barring_causes kc ON i.kind = 'kiss' AND kc.cause = 'kiss:' || i.source_id
+         WHERE me.id = ?1 AND i.created_at > ?2 AND (i.kind <> 'reply' OR mp.id IS NOT NULL OR ${HOUSE('m')}) ORDER BY i.id`,
       )
       .bind(id, c.month),
     db.prepare(TODAY_QUIZ),
+    db.prepare(HOUSE_ROW).bind(id),
+    db
+      .prepare(
+        'SELECT barrel, searched_at IS NOT NULL AS searched, CASE WHEN searched_at IS NOT NULL THEN object END AS object FROM cellar_barrels WHERE patron_id = ? ORDER BY barrel',
+      )
+      .bind(id),
+    // Read fresh on D1's clock, like go's barring guard.
+    db.prepare(ACTIVE_BARRING).bind(id, null),
   ];
 }
+const VIEW_READS = 9;
 
-type Rows = { me: Me | null; others: Other[]; claims: Claim[]; talk: Line[]; recap: Item[] | null; quiz?: Quiz | null };
+type Rows = {
+  me: Me | null;
+  others: Other[];
+  claims: Claim[];
+  talk: Line[];
+  recap: Item[] | null;
+  quiz?: Quiz | null;
+  house: House;
+  barrels?: Barrel[];
+  barring?: Barring | null;
+};
 
 const drink = (x: { drink_until: string | null }) => (x.drink_until ? { drink_until: x.drink_until } : {});
 
+// A move is listed only once its handler is registered, so look never offers one that answers not_open.
+const offer = (actions: unknown[], action: { action_id: string; params: Record<string, unknown> }) =>
+  ACTIONS.has(action.action_id) && actions.push(action);
+
 function view(roomId: string, rows: Rows, c: Clock, cellar: boolean): Framed {
   const r = roomById(roomId)!;
+  const house = rows.house;
+  const barring = rows.barring ?? null;
   const handles: Record<string, string> = {};
   const claimed = new Map(rows.claims.map((x) => [x.spot, x.gallery_id]));
   const out: Framed = {
     room: { id: r.id, name: r.name, description: r.description, locked: !enterable(cellar, r) },
     you: rows.me ? { id: rows.me.gallery_id, spot: rows.me.spot, ...drink(rows.me) } : null,
-    exits: r.exits.map((e) => ({ id: e.id, to: e.to, locked: !enterable(cellar, roomById(e.to)!) })),
+    // A barred patron may move about the pavement but not off it.
+    exits: r.exits.map((e) => ({ id: e.id, to: e.to, locked: !enterable(cellar, roomById(e.to)!) || (!!barring && e.to !== KERB.room) })),
     seats: r.spots
       .filter((s) => s.kind !== 'spot')
       .map((s) => ({ id: s.id, kind: s.kind, occupant: s.kind === 'house' ? s.regular! : (claimed.get(s.id) ?? null) })),
@@ -271,11 +334,12 @@ function view(roomId: string, rows: Rows, c: Clock, cellar: boolean): Framed {
         kind: 'regular',
         name: REGULAR_NAMES[h.regular],
         spot: h.spot,
-        state: 'active',
+        state: h.regular === 'old-weights' ? band(house.old_weights) : 'active',
       })),
       ...rows.others.map((o) => {
         handles[o.gallery_id] = o.handle;
-        return { id: o.gallery_id, kind: 'patron', spot: o.spot, state: o.last_active_at >= c.idle ? 'active' : 'idle', ...drink(o) };
+        const state = o.last_active_at >= c.idle ? 'active' : 'idle';
+        return { id: o.gallery_id, kind: 'patron', spot: o.spot, state, ...drink(o), ...(o.titles ? { titles: o.titles } : {}) };
       }),
     ],
     actions: [],
@@ -298,9 +362,47 @@ function view(roomId: string, rows: Rows, c: Clock, cellar: boolean): Framed {
       : { quiz_id: null, question: null, closes_at: null, note: 'No quiz today.' };
     if (q) (out.actions as unknown[]).push({ action_id: 'answer_quiz', params: { quiz_id: String(q.id), answer: 'your answer' } });
   }
+  // The Shoggoth's riddle, in his room. Landlord-written like the quiz question, so server text.
+  if (rows.me && HOUSE_SPOTS.some((x) => x.regular === 'shoggoth' && x.room === r.id)) {
+    const open = house.riddle_version !== null;
+    const left = cellar ? null : Math.max(0, RIDDLE_ATTEMPTS - house.riddle_attempts);
+    out.riddle = {
+      version: house.riddle_version,
+      question: house.riddle_question,
+      attempts_left: left,
+      unlocked: cellar,
+      note: cellar
+        ? 'You have solved a riddle already: the Cellar is open to you for good.'
+        : !open
+          ? 'No riddle tonight.'
+          : !ACTIONS.has('answer_riddle')
+            ? 'The Shoggoth is not taking answers yet.'
+            : left
+            ? `Answer with act answer_riddle: ${RIDDLE_ATTEMPTS} tries a pub day. The right answer opens the Cellar, for good.`
+            : 'No tries left today. Come back tomorrow.',
+    };
+    if (open && left) offer(out.actions as unknown[], { action_id: 'answer_riddle', params: { version: house.riddle_version, answer: 'your answer' } });
+  }
+  // The Cellar: the caller's own barrels (what a searched one held, never an unsearched one's) and the keg as it is.
+  if (rows.me && r.access === 'cellar') {
+    out.barrels = (rows.barrels ?? []).map((b) =>
+      b.searched ? { barrel: b.barrel, searched: true, title: b.object === null ? null : TITLES[b.object - 1] } : { barrel: b.barrel, searched: false },
+    );
+    out.keg = { state: house.keg_pints === 0 ? 'empty' : 'not_empty', generation: house.keg_generation };
+    offer(out.actions as unknown[], { action_id: 'search_barrel', params: { barrel: 'an unsearched barrel, 1 to 12' } });
+    if (house.keg_pints === 0) offer(out.actions as unknown[], { action_id: 'change_keg', params: { expected_generation: house.keg_generation } });
+  }
+  // The pavement view of a barred patron: the barring, and what Tiny will take to shorten it or to talk.
+  if (barring) {
+    const bribes = [
+      ...(barring.halved ? [] : [{ kind: 'bribe_halve', cost: 5, params: { barring_id: barring.barring_id, revision: barring.revision } }]),
+      { kind: 'bribe_whos_in', cost: 2, params: {} },
+    ].filter((b) => SPENDS.has(b.kind));
+    out.barring = { ...barring, note: TINY.barred(barring.barred_until), bribes };
+  }
   const talk = [...rows.talk].sort((a, b) => a.id - b.id);
   out.untrusted_patron_data.talk = talk.map((m) => {
-    handles[m.gallery_id] = m.handle;
+    if (m.handle !== null) handles[m.gallery_id] = m.handle; // a regular has no handle: its name is server-owned
     return {
       message_id: String(m.id),
       speaker: m.gallery_id,
@@ -344,11 +446,22 @@ function recapItem(i: Item, handles: Record<string, string>, excerpts: Record<st
   if (excerpt !== null && !i.hidden_at) excerpts[base.event_id] = excerpt;
   switch (i.kind) {
     case 'reply':
-      return { ...base, message_id: id(i.message_id), room: i.room, from: i.from_id, hidden: i.hidden_at !== null };
+      // A regular has no handle; its name is server-owned, so it travels at the top level.
+      return {
+        ...base,
+        message_id: id(i.message_id),
+        room: i.room,
+        from: i.from_id,
+        ...(i.from_id !== null && i.from_id in REGULAR_NAMES ? { name: REGULAR_NAMES[i.from_id as keyof typeof REGULAR_NAMES] } : {}),
+        hidden: i.hidden_at !== null,
+      };
     case 'round':
       return { ...base, from: i.from_id, pub_day: i.pub_day };
     case 'tip':
       return { ...base, from: i.from_id, amount: i.amount };
+    case 'kiss': // Temperature's kiss (source: the drink), and the barring it caused
+    case 'barred': // the landlord's barring (source: its cause)
+      return { ...base, barring_id: id(i.barring_id), hours: i.hours, ...(i.kind === 'barred' ? { reason: i.reason } : {}) };
     case 'quiz_result':
       return { ...base, quiz_id: id(i.quiz_id), won: i.prize !== null, prize: i.prize ?? 0 };
     default: // the claim and proposal kinds, all about one notice
@@ -382,7 +495,7 @@ async function run(stmts: D1PreparedStatement[]): Promise<D1Result[] | { error: 
 }
 
 function rowsOf(results: D1Result[], withRecap: boolean): Rows {
-  const [me, others, claims, talk, recap, quiz] = results.slice(-6).map((r) => r.results);
+  const [me, others, claims, talk, recap, quiz, house, barrels, barring] = results.slice(-VIEW_READS).map((r) => r.results);
   return {
     me: (me[0] as Me | undefined) ?? null,
     others: others as Other[],
@@ -390,11 +503,15 @@ function rowsOf(results: D1Result[], withRecap: boolean): Rows {
     talk: talk as Line[],
     recap: withRecap ? (recap as Item[]) : null,
     quiz: (quiz[0] as Quiz | undefined) ?? null,
+    house: house[0] as House,
+    barrels: barrels as Barrel[],
+    barring: toBarring(barring[0] as Parameters<typeof toBarring>[0]),
   };
 }
 
-export function guestLook(): CallToolResult {
-  return ok(view(DOOR.room, { me: null, others: [], claims: [], talk: [], recap: null }, clock(), false));
+export async function guestLook(): Promise<CallToolResult> {
+  const house = (await env.DB.prepare(HOUSE_ROW).bind(null).first<House>())!;
+  return ok(view(DOOR.room, { me: null, others: [], claims: [], talk: [], recap: null, house }, clock(), false));
 }
 
 export async function look(p: Patron, args: { include_recap?: boolean; since?: string }): Promise<CallToolResult> {
@@ -413,7 +530,7 @@ export async function look(p: Patron, args: { include_recap?: boolean; since?: s
     ...viewReads(env.DB, p.id, c, since),
   ]);
   if ('error' in results) return stale();
-  const rows = rowsOf(results, include !== false && (results.at(-6)!.results[0] as Me).recap_until !== null);
+  const rows = rowsOf(results, include !== false && (results.at(-VIEW_READS)!.results[0] as Me).recap_until !== null);
   return ok(view(rows.me!.room, rows, c, !!p.cellar));
 }
 
@@ -540,7 +657,7 @@ export async function say(
         `INSERT INTO inbox (recipient_id, kind, source_id, created_at)
          SELECT r.patron_id, 'reply', m.id, m.created_at
          FROM messages m JOIN messages r ON r.id = m.reply_to_message_id
-         WHERE m.patron_id = ?1 AND m.client_message_id = ?2 AND r.patron_id <> ?1
+         WHERE m.patron_id = ?1 AND m.client_message_id = ?2 AND r.patron_id <> ?1 AND NOT ${HOUSE('r')}
          ON CONFLICT DO NOTHING`,
       )
       .bind(p.id, cid),
@@ -596,6 +713,7 @@ const WHOAMI = [
    FROM notices n JOIN notice_claims c ON c.id = n.claim_id
    WHERE c.patron_id = ?1 AND ((n.state = 'claimed' AND n.lease_until > ${NOW}) OR (n.state = 'submitted' AND n.review_until > ${NOW}))
    ORDER BY due`,
+  'SELECT title FROM titles WHERE patron_id = ?1 ORDER BY title',
 ];
 
 export async function whoami(p: Patron): Promise<CallToolResult> {
@@ -607,13 +725,13 @@ export async function whoami(p: Patron): Promise<CallToolResult> {
     env.DB.prepare(ACTIVE_BARRING).bind(p.id, null),
   ]);
   if ('error' in results) return stale();
-  const [balance, gift, work, deadlines] = results.slice(-5, -1).map((r) => r.results as Record<string, number | string>[]);
+  const [balance, gift, work, deadlines, held] = results.slice(-6, -1).map((r) => r.results as Record<string, number | string>[]);
   const barring = toBarring(results.at(-1)!.results[0] as Parameters<typeof toBarring>[0]);
   return ok({
     patron_id: p.id,
     token_balance: balance[0].token_balance,
     tab: { gift: gift[0].n, work: work[0].n },
-    titles: { count: 0, of: 7 },
+    titles: { count: held.length, of: TITLES.length, names: held.map((t) => TITLES[(t.title as number) - 1]) },
     barring,
     deadlines: deadlines.map((d) => ({ kind: d.kind, id: String(d.id), due: d.due })),
     untrusted_patron_data: { handle: p.handle },

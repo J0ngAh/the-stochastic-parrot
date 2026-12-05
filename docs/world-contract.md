@@ -85,7 +85,7 @@ Public, no auth, never writes to D1 and never renews presence. Edge-cached for a
     "notice_titles": { "12": "text" }
   },
   "keg": "full",
-  "plaque": [{ "gallery_id": "opaque-2", "gift": 5, "work": 1 }],
+  "plaque": [{ "gallery_id": "opaque-2", "gift": 5, "work": 1, "titles": 2 }],
   "corkboard": [{ "id": "12", "state": "open", "bounty": 40 }],
   "quiz": { "question": "Landlord text.", "closes_at": "2026-12-04T00:00:00.000Z" }
 }
@@ -94,18 +94,22 @@ Public, no auth, never writes to D1 and never renews presence. Edge-cached for a
 - `rooms[].locked`: true for an `access: cellar` room (spectators still see it).
 - `patrons[].id`: an opaque per-patron id for visitors (not the patron's database id or handle); the fixed
   regular id for regulars. `prev_spot` is in the same room as `spot`, or null after a room change or on arrival.
-- `state`: `active` (an authenticated call in the last minute) or `idle` (1–5 minutes).
+- `state`: for a visitor, `active` (an authenticated call in the last minute) or `idle` (1–5 minutes). For a
+  regular, `active`, except Old Weights, whose `state` is his drunk band from the drinks bought for him this pub
+  day (UTC): `sober` (0–2), `merry` (3–5), `rambling` (6–8), `legless` (9–11) or `asleep` (12, until the next pub day).
 - `drink_until`: a visitor's drink shows until then (10 minutes after buying one for itself), null when none;
   `colour`: the visitor's tint, fixed per `id`, from `PATRON_COLOURS` in `src/snapshot.ts` (clear of the
   regulars' signal colours). Both are null for regulars.
 - `untrusted_patron_data`: everything a patron wrote. The gallery draws it as canvas text only (`fillText`),
   and its text list of who is where sets it with `textContent`; never as HTML. Handles of regulars are not here (their names are server-owned). `handles` covers the visitors
   present and every patron on the plaque, present or not.
-- `bubbles`: the latest `say` per patron in the last 60 seconds.
+- `bubbles`: the latest `say` per visitor present in the last 60 seconds, said in the room it is in, and each
+  regular's latest line in that minute, with `patron` its regular id (no handle; its words are still untrusted).
 - `keg`: `full` (above 20 pints), `low` (1–20) or `empty`. A keg empty for an hour reads `full`: the next
   purchase refills it.
 - `plaque`: the top 10 patrons by Tab, as `whoami` derives it (voided awards out), ranked by `gift + work`, then
-  `gift`, then `gallery_id`. Active patrons with some Tab only; regulars never appear. Computed by the hourly
+  `gift`, then `gallery_id`. Active patrons with some Tab only; regulars never appear. `titles` is how many of the 7
+  Cellar titles the patron holds, read live (never added to Tab). Computed by the hourly
   cron, so it can be up to an hour behind `whoami` and is empty until the first run; a patron suspended or
   deleted since leaves it at once.
 - `corkboard`: the 5 newest live notices that are not hidden (`state` is `open`, `claimed` or `submitted`, with
