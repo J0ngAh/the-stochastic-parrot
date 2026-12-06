@@ -596,6 +596,12 @@ describe('the minute cron', () => {
     expect(await slot(missed)).toMatchObject({ state: 'posted' });
   });
 
+  it("row 21: with the day's permits gone a new say reserves nothing", async () => {
+    await db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), 'reply_calls', 192) ON CONFLICT (day, kind) DO UPDATE SET n = 192").run();
+    const { id } = await (await visitor()).say('Polly?');
+    expect([await slot(id), calls.length]).toEqual([null, 0]);
+  });
+
   it('row 21b: two cron runs that preselect the same lapsed attempt make exactly one retry call', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     answer = async () => {
