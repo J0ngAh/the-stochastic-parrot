@@ -317,7 +317,10 @@ export async function replyTo(source: number): Promise<void> {
     const db = env.DB;
     const src = await db.prepare(`${SOURCE(when(null))} WHERE m.id = ?`).bind(source).first<Source>();
     const regular = src && !src.patron_id.startsWith('house:') ? pick(src) : null;
-    if (!regular || !(await reserve(db, source, regular))) return;
+    if (!regular) return;
+    // With the day's permits gone, reserve nothing only to die: a slot would spend the hour's and the speaker's.
+    const used = await db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = 'reply_calls'").first<{ n: number }>();
+    if ((used?.n ?? 0) >= CALLS_A_DAY || !(await reserve(db, source, regular))) return;
     const slot = { source, regular, gen: 1 };
     const input = await prompt(db, slot);
     if (input && (await underDailyCap(db, 'reply_calls', CALLS_A_DAY))) await deliver(db, slot, input, speak, null);
