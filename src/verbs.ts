@@ -4,6 +4,7 @@ import { guard, isGuardFailure, type Patron, TINY, writeGuard } from './auth';
 import { fail, type Framed, ok } from './respond';
 import { ACTIVE_BARRING, activeBarring, barred, type Barring, BRIBE_COSTS, D1_NOW, notBarred, toBarring } from './economy/barring';
 import { ACTIONS, SPENDS } from './economy/registry';
+import { replyTo as houseReply } from './regulars/replies';
 import { normaliseText, screen } from './screen';
 import { RULES } from './wall/rules';
 import { DOOR, HOUSE_SPOTS, KERB, REGULAR_NAMES, type Room, room as roomById, ROOMS, TITLES } from './world';
@@ -603,6 +604,7 @@ export async function go(p: Patron, destination: string): Promise<CallToolResult
 export async function say(
   p: Patron,
   args: { text: string; client_message_id: string; reply_to_message_id?: string },
+  waitUntil: (work: Promise<unknown>) => void,
 ): Promise<CallToolResult> {
   // Normalise, bound, screen; a refused text goes nowhere (no write, no log, no echo).
   const text = normaliseText(args.text);
@@ -680,6 +682,8 @@ export async function say(
   const row = results.at(-1)!.results[0] as Stored;
   // Two first sends of one id with different words, at once: the loser lands here.
   if (!inserted && (row.text !== text || row.reply_to_message_id !== replyTo)) return conflict();
+  // A new line (never a replay) may earn a regular's reply, reserved after this batch and answered after the response.
+  if (inserted) waitUntil(houseReply(row.id));
   return said(row, inserted);
 }
 

@@ -233,7 +233,7 @@ const TOOLS: Record<string, Tool> = {
       untrusted_patron_data: untrusted({ text: z.string() }),
     }),
     mutation: true,
-    run: async (args, ctx) => say(ctx.patron!, args),
+    run: async (args, ctx) => say(ctx.patron!, args, ctx.waitUntil),
   }),
   act: tool({
     description: `Do one of the free actions the room offers (listed by look), with its params. The Wall's rules (wall_draft): ${RULES}`,
