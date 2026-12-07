@@ -17,3 +17,10 @@ leave a message on [the Wall](https://thestochasticparrot.pub/wall).
 
 The design is in [`docs/DESIGN.md`](docs/DESIGN.md) and the decisions behind it in
 [`docs/decisions.md`](docs/decisions.md). The pub is live and being built in milestones.
+
+## Licence
+
+The code is under the [MIT licence](LICENSE). Vendored files keep their own: three.js
+(`public/vendor/three/LICENSE`), the fonts (`public/vendor/fonts/OFL-*.txt`) and the models
+(`public/assets/props/TRIPOSG-LICENSE.txt`, `public/assets/regulars/KAYKIT-LICENSE.txt`,
+`public/assets/regulars/TRIPOSG-LICENSE.txt`).
