@@ -2,6 +2,7 @@ import { env } from 'cloudflare:workers';
 import * as z from 'zod';
 import { guard, isGuardFailure, type Patron } from '../auth';
 import { OLD_WEIGHTS, pick, REFUSED, TEMPERATURE } from '../regulars/lines-2';
+import { TINY_SAYS } from '../regulars/lines-4';
 import { band, clock, roomGuard } from '../verbs';
 import { HOUSE_SPOTS } from '../world';
 import { applyCause } from './barring';
@@ -65,10 +66,10 @@ registerSpend('buy_drink', {
         .first<{ today: number; pints: number; due: number | null; next: string | null }>())!;
       if (!row.today) return REFUSALS.wrongDay;
       if (house && !(await inRoom(db, p, house))) return REFUSED.wrongRoom;
-      if (!house && row.next) return { code: 'cooldown', message: `One at a time: your next drink after ${row.next}.` };
+      if (!house && row.next) return TINY_SAYS.cooldown(row.next);
       // A refill already due lost a race on the generation: the next try refills and pours.
       if (row.pints === 0 && row.due) return REFUSALS.tryAgain;
-      if (row.pints === 0) return { code: 'keg_empty', message: 'The keg is dry. The house changes it an hour after it ran out.' };
+      if (row.pints === 0) return TINY_SAYS.kegEmpty;
       return REFUSALS.tryAgain;
     };
 

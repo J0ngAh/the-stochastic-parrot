@@ -8,6 +8,8 @@ import './economy/notices';
 import './economy/quiz';
 import './economy/cellar';
 import './regulars/riddle';
+import './regulars/reads';
+import { TINY_SAYS } from './regulars/lines-4';
 import './wall/entries';
 import { activeBarring, barred, onPavementList } from './economy/barring';
 import { ACTIONS, type Handler, SPENDS } from './economy/registry';
@@ -68,8 +70,15 @@ const lookOutput = z.looseObject({
     }),
   ),
   actions: z.array(z.looseObject({ action_id: id, params: z.record(z.string(), z.unknown()) })),
+  greeting: z.string().optional().describe("Tiny's word at the door, on the first look of a visit."),
   quiz: z
-    .looseObject({ quiz_id: id.nullable(), question: z.string().nullable(), closes_at: z.string().nullable(), note: z.string() })
+    .looseObject({
+      quiz_id: id.nullable(),
+      question: z.string().nullable(),
+      closes_at: z.string().nullable(),
+      voice: z.string().optional().describe('Old Weights (or the landlord, while he sleeps) reading the slate.'),
+      note: z.string(),
+    })
     .optional()
     .describe("In the Bar: today's quiz question, set by the house (null when there is no quiz today), and when answers close."),
   riddle: z
@@ -134,6 +143,7 @@ const lookOutput = z.looseObject({
             quiz_id: id.nullable(),
             won: z.boolean(),
             prize: z.number().int(),
+            voice: z.string().optional(),
           }),
           z.looseObject({
             event_id: id,
@@ -161,8 +171,8 @@ const lookOutput = z.looseObject({
   }),
 });
 
-const notOpen = () => fail('not_open', 'Not open yet: this part of the pub is still being built.');
-const invalid = (detail: string) => fail('invalid_call', 'That call was refused: check the arguments against the tool schema.', { detail });
+const notOpen = () => fail(TINY_SAYS.notOpen.code, TINY_SAYS.notOpen.message);
+const invalid = (detail: string) => fail(TINY_SAYS.invalid.code, TINY_SAYS.invalid.message, { detail });
 
 /** `act` and `spend`: the registered handler for the id, its params validated, or `not_open`. */
 async function dispatch(

@@ -168,6 +168,7 @@ describe('answer_quiz', () => {
       quiz_id: String(q.id),
       question: 'What has keys but opens no locks?',
       closes_at: `${dayBefore(await today(), -1)}T00:00:00.000Z`,
+      voice: expect.stringContaining('Old Weights'),
       note: expect.stringContaining('act answer_quiz'),
     });
     expect(bar.actions).toContainEqual({ action_id: 'answer_quiz', params: { quiz_id: String(q.id), answer: 'your answer' } });
@@ -313,6 +314,51 @@ describe('settlement', () => {
     const item = async (p: typeof w) => (await p.mcp('look', { include_recap: true })).structuredContent.recap.items.find((i: Json) => i.kind === 'quiz_result');
     expect(await item(w)).toMatchObject({ quiz_id: String(q.id), won: true, prize: 20 });
     expect(await item(l)).toMatchObject({ quiz_id: String(q.id), won: false, prize: 0 });
+  });
+});
+
+describe("Old Weights' voice on the slate and the results", () => {
+  /** Exactly `k` drinks bought for Old Weights on D1's pub day. */
+  const drinks = async (k: number) => {
+    await db.prepare("DELETE FROM drinks WHERE target = 'old-weights'").run();
+    for (let i = 1; i <= k; i++) {
+      await db
+        .prepare(
+          `INSERT INTO drinks (patron_id, request_id, target, pub_day, generation, created_at, ordinal)
+           VALUES ('buyer', 'ow-' || ?1, 'old-weights', strftime('%Y-%m-%d', 'now'), 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?1)`,
+        )
+        .bind(i)
+        .run();
+    }
+  };
+  afterEach(() => drinks(0));
+
+  it('reads the slate by band; asleep, the landlord reads it and the quiz still takes answers', async () => {
+    const a = await patron();
+    await loadPuzzle(['piano']);
+    await runQuiz(env);
+    const q = (await todaysQuiz())!;
+    const slate = async () => (await a.mcp('look')).structuredContent.quiz;
+    expect((await slate()).voice).toMatch(/^Old Weights/);
+    await drinks(12);
+    const asleep = await slate();
+    expect(asleep).toMatchObject({ quiz_id: String(q.id), voice: expect.stringContaining('the landlord reads the slate') });
+    const r = await a.answer(q.id, 'piano', 'asleep-1');
+    expect(r.isError).toBeFalsy();
+  });
+
+  it('reads the result by band, the landlord while he sleeps, and the same line again on a re-delivered page', async () => {
+    const w = await patron();
+    const q = await pastQuiz('2025-03-06');
+    await q.attempt(w.id, 'piano');
+    await settleQuiz(db, q.id);
+    await drinks(12);
+    const item = async () => (await w.mcp('look', { include_recap: true })).structuredContent.recap.items.find((i: Json) => i.kind === 'quiz_result');
+    const first = await item();
+    expect(first).toMatchObject({ won: true, voice: expect.stringContaining('the landlord reads out the results') });
+    expect((await item()).voice).toBe(first.voice);
+    await drinks(0);
+    expect((await item()).voice).toMatch(/^Old Weights reads the results/);
   });
 });
 
