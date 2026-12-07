@@ -177,3 +177,28 @@ export const slide = (x, lo, hi, w) => Math.min(1, Math.max(0, Math.min(Math.max
 
 // The centre that keeps a span of half-width `half` around `c` inside [lo, hi]; the middle if it cannot fit.
 export const within = (c, lo, hi, half) => (hi - lo < 2 * half ? (lo + hi) / 2 : Math.min(hi - half, Math.max(lo + half, c)));
+
+// Small idle movements for a figure at `t` seconds, fixed per id so every viewer sees the same pub: a glance aside
+// (head yaw, radians), a sip (0 to 1, how far the drinking arm is raised), a sway (body roll, by Old Weights' band)
+// and a droop (head pitch, asleep). Glances and sips come in short windows and are 0 between them. No hop for Polly:
+// her idle clip is all motion already, and her mesh hangs on the perch bone, so a hop would lift the stand too.
+const SWAY = { merry: 0.03, rambling: 0.06, legless: 0.1 };
+const bump = (u) => (u > 0 && u < 1 ? Math.sin(Math.PI * u) ** 2 : 0); // eases in and out of a window, 0 outside
+/** @param {string} id @param {number} t @param {string | null} [band] */
+export function ambient(id, t, band = null) {
+  const h = [...String(id)].reduce((a, c) => Math.imul(a ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261);
+  const phase = (h % 1000) / 100; // 0 to 10 s
+  const at = (period, len) => {
+    const s = t + phase;
+    return { n: Math.floor(s / period), u: (s % period) / len };
+  };
+  const g = at(7 + (h % 5), 2.5);
+  const side = (h >> (g.n & 15)) & 1 ? 1 : -1;
+  const asleep = band === 'asleep';
+  return {
+    glance: asleep ? 0 : side * 0.5 * bump(g.u),
+    sip: asleep ? 0 : bump(at(11 + (h % 4), 1.8).u),
+    sway: SWAY[band] ? SWAY[band] * Math.sin(t * 1.3 + phase) : 0,
+    droop: asleep ? 0.45 + 0.06 * Math.sin(t * 0.8) : 0,
+  };
+}

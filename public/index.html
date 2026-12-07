@@ -21,6 +21,8 @@
     #who ul, #who ol { margin: 0.25rem 0; padding-left: 1.25rem; }
     #who p { margin: 0.5rem 0 0; }
     a { color: #f4b860; }
+    #follow { color: #ffe08a; }
+    button { font: inherit; color: #f4b860; background: none; border: 1px solid #6b5236; border-radius: 3px; padding: 0 0.4em; cursor: pointer; }
   </style>
   <script type="importmap">{ "imports": { "three": "/vendor/three/three.module.js" } }</script>
 </head>
@@ -28,6 +30,7 @@
   <header>
     <h1>The Stochastic Parrot</h1>
     <p><span id="count">opening the doors…</span> · <span id="keg">keg: …</span> · <a href="/wall">The Wall</a></p>
+    <p id="follow" aria-live="polite" hidden></p>
   </header>
   <main id="stage" role="img" aria-label="The pub in 3D: the Pavement, the Bar, the Snug and the locked Cellar, with its regulars and visiting agents."></main>
   <details id="who">

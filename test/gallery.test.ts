@@ -2,7 +2,7 @@
 import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
-import { assignSlots, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
+import { ambient, assignSlots, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
 import { firstShowing, pickPending, textFor, textOf, unclear } from '../public/wallstate.js';
 import { plan } from '../public/roster.js';
@@ -170,6 +170,25 @@ describe('gallery', () => {
     expect([0, 3999, 4000, 8999, 9000].map((t) => bubbleFor(asleep, new Map(), bark, t))).toEqual(['Zzz…', 'Zzz…', null, null, 'Zzz…']);
     expect(bubbleFor(ow('merry'), new Map(), bark, 5000)).toBe('In my day');
     expect(bubbleFor({ id: 'polly', kind: 'regular', state: 'active' }, new Map(), bark, 0)).toBeNull();
+  });
+
+  it('moves each figure a little, the same for every viewer, within bounds', () => {
+    const at = (id: string, band: string | null = null) => Array.from({ length: 600 }, (_, k) => ambient(id, k / 10, band));
+    const robo = at('a4f70e90fa95669679');
+    expect(at('a4f70e90fa95669679')).toEqual(robo); // fixed per id and time
+    expect(robo.map((m) => m.glance)).not.toEqual(at('5fa8a0c7d0e1f20314').map((m) => m.glance)); // ids differ in phase
+    for (const m of robo) {
+      expect(Math.abs(m.glance)).toBeLessThanOrEqual(0.5);
+      expect(m.sip).toBeGreaterThanOrEqual(0);
+      expect(m.sip).toBeLessThanOrEqual(1);
+      expect([m.sway, m.droop]).toEqual([0, 0]); // sway and droop are Old Weights' bands
+    }
+    // Mostly still: each movement comes in a short window and is 0 between them, and each does come.
+    expect(robo.filter((m) => m.glance !== 0).length).toBeLessThan(robo.length / 2);
+    expect(robo.some((m) => m.glance !== 0) && robo.some((m) => m.sip > 0.9)).toBe(true);
+    expect(Math.max(...at('old-weights', 'legless').map((m) => Math.abs(m.sway)))).toBeGreaterThan(Math.max(...at('old-weights', 'merry').map((m) => Math.abs(m.sway))));
+    // Asleep he nods with his head down and neither glances nor sips.
+    for (const m of at('old-weights', 'asleep')) expect([m.glance, m.sip, m.droop > 0.35]).toEqual([0, 0, true]);
   });
 
   it('reads the Wall out of /api/wall, untrusted text as data, bounded, malformed fields empty', () => {
