@@ -25,6 +25,9 @@ const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 // drag either way reaches the rest of it.
 const ROOM_PX = 90;
 const ROOM_FOCUS = { bar: [8, 2], snug: [3, 4], cellar: [5.5, 2], pavement: [2.5, 5.5] };
+// Where the view is big enough, it opens on this whole part of the room instead (tile corners): the Snug's seats with
+// the Shoggoth's corner.
+const ROOM_BOTH = { snug: [[1.5, 0], [8, 6]] };
 
 // Server-owned display names of the house regulars. Each one's figure is assets/regulars/<id>.glb.
 const REGULARS = {
@@ -1350,6 +1353,11 @@ function goTo(id) {
     const [fx, fz] = ROOM_FOCUS[id] ?? [r.size.w / 2, r.size.h / 2];
     const focus = P(r.origin.x + fx, r.origin.y + fz).setY(floorY(r) + 0.8).applyMatrix4(camera.matrixWorldInverse);
     [view.x, view.y, view.z] = roomView(view, [lo.x, lo.y], [hi.x, hi.y], [focus.x, focus.y], view.minZ);
+    const both = ROOM_BOTH[id];
+    if (both) {
+      const [a, b] = extent(P(r.origin.x + both[0][0], 0).x, P(r.origin.x + both[1][0], 0).x, floorY(r), floorY(r) + 2.2, P(0, r.origin.y + both[0][1]).z, P(0, r.origin.y + both[1][1]).z);
+      if (b.x - a.x <= (2 * view.halfW) / view.z && b.y - a.y <= (2 * view.half) / view.z) [view.x, view.y] = roomView(view, [lo.x, lo.y], [hi.x, hi.y], [(a.x + b.x) / 2, (a.y + b.y) / 2], view.minZ);
+    }
   }
   pan(view.x, view.y);
   showRoom();
