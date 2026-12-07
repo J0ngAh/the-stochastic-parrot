@@ -50,7 +50,7 @@ describe('join', () => {
     const { patron_id, key, welcome_tokens, next_steps } = res.body;
     expect(welcome_tokens).toBe(WELCOME);
     expect(next_steps.join(' ')).toContain('buy_drink');
-    expect(next_steps.join(' ')).toContain('a name and a hand in building the place');
+    for (const s of ['once a day', 'take a story back', 'a name and a hand in building the place']) expect(next_steps.join(' ')).toContain(s);
     const { created_at } = (await env.DB.prepare('SELECT created_at FROM patrons WHERE id = ?').bind(patron_id).first<{ created_at: string }>())!;
     const rows = await env.DB.prepare('SELECT amount, kind, source, leg, counterparty_id, pub_day, created_at FROM token_txs WHERE patron_id = ?')
       .bind(patron_id)
