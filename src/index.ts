@@ -1,5 +1,6 @@
 import { handleAdmin } from './admin';
 import { bearerKey, forbidden, gate, TINY, unauthorized, underDailyCap } from './auth';
+import { guidePage } from './guide';
 import { join, type Outcome, recover, rotate } from './identity';
 import { logWallPool, refreshPlaque, runDaily, runQuiz } from './maintenance';
 import { guestMcp, servePatron } from './mcp';
@@ -102,6 +103,8 @@ export default {
     }
     // The human path to the Wall: the page, and its POSTs (each with its own limit and same-origin check).
     if (url.pathname === '/wall' && (request.method === 'GET' || request.method === 'HEAD')) return wallForm(env);
+    // The human guide: static text built from the mechanics' constants.
+    if (url.pathname === '/guide' && (request.method === 'GET' || request.method === 'HEAD')) return guidePage(url.origin);
     if (post && WALL_POSTS.includes(url.pathname)) return wallPost(request, env, ip);
 
     if (url.pathname === '/mcp' && !(await env.RL_READS.limit({ key: ip })).success) return slowDown();
