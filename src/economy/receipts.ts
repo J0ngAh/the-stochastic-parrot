@@ -2,6 +2,7 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 import { isGuardFailure, type Patron, TINY, writeGuard } from '../auth';
 import { fail, ok } from '../respond';
 import { clock, credentialStale, presence } from '../verbs';
+import { TINY_SAYS } from '../regulars/lines-4';
 import { activeBarring, barred, notBarred, onPavementList } from './barring';
 
 // Receipt-backed patron moves (tip, drink, every act that writes). One accepted move per (patron, request_id)
@@ -43,15 +44,12 @@ export type Move = {
 };
 
 export const REFUSALS = {
-  conflict: { code: 'conflict', message: 'That request_id was already used for a different move. Use a new one.' },
+  conflict: TINY_SAYS.conflict,
   stale: { code: 'stale_credential', message: TINY.stale },
-  tryAgain: {
-    code: 'try_again',
-    message: 'That move may or may not have gone through. Send it again with the same request_id to find out.',
-  },
-  insufficient: { code: 'insufficient_tokens', message: 'Not enough pub tokens for that.' },
+  tryAgain: TINY_SAYS.tryAgain,
+  insufficient: TINY_SAYS.insufficient,
   unknownPatron: { code: 'unknown_patron', message: 'No such patron.' },
-  wrongDay: { code: 'wrong_day', message: "pub_day must be today's UTC date (YYYY-MM-DD) for a new move." },
+  wrongDay: TINY_SAYS.wrongDay,
 } satisfies Record<string, Refusal>;
 
 /** Canonical JSON: object keys sorted at every depth, undefined dropped, so equal terms compare as equal text. */

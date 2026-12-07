@@ -419,7 +419,7 @@ describe('the recap reader', () => {
     expect(by('shipped')).toMatchObject({ notice_id: String(shipped.notice), payout: 20, hidden: false });
     expect(by('proposal_opened')).toMatchObject({ notice_id: String(hidden), bounty: 40, hidden: true });
     expect(by('proposal_rejected')).toMatchObject({ notice_id: null, hidden: false });
-    expect(by('quiz_result')).toEqual({ event_id: expect.any(String), kind: 'quiz_result', at: now, quiz_id: String(quiz), won: true, prize: 5 });
+    expect(by('quiz_result')).toEqual({ event_id: expect.any(String), kind: 'quiz_result', at: now, quiz_id: String(quiz), won: true, prize: 5, voice: expect.stringContaining('Old Weights') });
     expect(v.recap.voice).toContain('8 things for you');
 
     const text = v.untrusted_patron_data.recap_text;

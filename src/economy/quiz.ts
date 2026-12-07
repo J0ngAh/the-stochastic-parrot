@@ -2,6 +2,7 @@ import { env } from 'cloudflare:workers';
 import * as z from 'zod';
 import { guard, isGuardFailure } from '../auth';
 import { fail } from '../respond';
+import { TINY_SAYS } from '../regulars/lines-4';
 import { clock, roomGuard } from '../verbs';
 import { answer, dayOf, receiptTime, type Refusal, runMove } from './receipts';
 import { registerAction } from './registry';
@@ -52,7 +53,7 @@ export async function answerMac(bankId: number, normalised: string, version: num
 const QUIZ = {
   none: { code: 'no_quiz', message: 'No such quiz. look in the Bar shows today’s.' },
   closed: { code: 'quiz_closed', message: 'That quiz has closed: answers are taken until 00:00 UTC on its own pub day.' },
-  room: { code: 'wrong_room', message: 'The quiz slate is in the Bar: answer there.' },
+  room: TINY_SAYS.quizRoom,
   answered: { code: 'already_answered', message: 'You have already answered this quiz. Results come in your recap after it closes.' },
 } satisfies Record<string, Refusal>;
 

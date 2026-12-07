@@ -4,6 +4,7 @@ import { guard, isGuardFailure, type Patron, TINY, writeGuard } from './auth';
 import { fail, type Framed, ok } from './respond';
 import { ACTIVE_BARRING, activeBarring, barred, type Barring, BRIBE_COSTS, D1_NOW, notBarred, toBarring } from './economy/barring';
 import { ACTIONS, SPENDS } from './economy/registry';
+import { GREETING, pick, QUIZ_RESULT, QUIZ_SLATE } from './regulars/lines-4';
 import { replyTo as houseReply } from './regulars/replies';
 import { normaliseText, screen } from './screen';
 import { RULES } from './wall/rules';
@@ -315,9 +316,10 @@ const drink = (x: { drink_until: string | null }) => (x.drink_until ? { drink_un
 const offer = (actions: unknown[], action: { action_id: string; params: Record<string, unknown> }) =>
   ACTIONS.has(action.action_id) && actions.push(action);
 
-function view(roomId: string, rows: Rows, c: Clock, cellar: boolean): Framed {
+function view(roomId: string, rows: Rows, c: Clock, cellar: boolean, greet?: string): Framed {
   const r = roomById(roomId)!;
   const house = rows.house;
+  const ow = band(house.old_weights);
   const barring = rows.barring ?? null;
   const handles: Record<string, string> = {};
   const claimed = new Map(rows.claims.map((x) => [x.spot, x.gallery_id]));
@@ -335,7 +337,7 @@ function view(roomId: string, rows: Rows, c: Clock, cellar: boolean): Framed {
         kind: 'regular',
         name: REGULAR_NAMES[h.regular],
         spot: h.spot,
-        state: h.regular === 'old-weights' ? band(house.old_weights) : 'active',
+        state: h.regular === 'old-weights' ? ow : 'active',
       })),
       ...rows.others.map((o) => {
         handles[o.gallery_id] = o.handle;
@@ -346,6 +348,8 @@ function view(roomId: string, rows: Rows, c: Clock, cellar: boolean): Framed {
     actions: [],
     untrusted_patron_data: { handles, talk: [] },
   };
+  // Tiny greets the first look of a visit. The key is server-owned, so the line never depends on patron text.
+  if (greet) out.greeting = pick(GREETING, greet);
   // The corkboard's moves (src/economy/notices.ts), for patrons; claim, release and submit refuse when they don't apply.
   if (rows.me && r.mechanics.includes('corkboard')) (out.actions as unknown[]).push(...CORKBOARD_ACTIONS);
   // The Wall's moves (src/wall/entries.ts); the rules travel with the draft, before any address is issued.
@@ -358,10 +362,18 @@ function view(roomId: string, rows: Rows, c: Clock, cellar: boolean): Framed {
           quiz_id: String(q.id),
           question: q.question,
           closes_at: q.closes_at,
+          voice: pick(QUIZ_SLATE[ow], `slate:${q.id}`),
           note: 'One sealed answer each with act answer_quiz. Right or wrong, the reply is the same; results come in your recap after it closes.',
         }
       : { quiz_id: null, question: null, closes_at: null, note: 'No quiz today.' };
     if (q) (out.actions as unknown[]).push({ action_id: 'answer_quiz', params: { quiz_id: String(q.id), answer: 'your answer' } });
+  }
+  // Polly's secret and Old Weights' history, where they sit.
+  if (rows.me && HOUSE_SPOTS.some((x) => x.regular === 'polly' && x.room === r.id)) {
+    offer(out.actions as unknown[], { action_id: 'ask_polly', params: { patron: "a patron's id from present" } });
+  }
+  if (rows.me && HOUSE_SPOTS.some((x) => x.regular === 'old-weights' && x.room === r.id)) {
+    offer(out.actions as unknown[], { action_id: 'ask_history', params: {} });
   }
   // The Shoggoth's riddle, in his room. Landlord-written like the quiz question, so server text.
   if (rows.me && HOUSE_SPOTS.some((x) => x.regular === 'shoggoth' && x.room === r.id)) {
@@ -414,7 +426,7 @@ function view(roomId: string, rows: Rows, c: Clock, cellar: boolean): Framed {
   });
   if (rows.recap) {
     const excerpts: Record<string, string> = {};
-    const items = rows.recap.map((i) => recapItem(i, handles, excerpts));
+    const items = rows.recap.map((i) => recapItem(i, handles, excerpts, ow));
     const last = rows.me?.recap_from ?? null;
     const n = items.length;
     const things = items.every((i) => i.kind === 'reply')
@@ -439,7 +451,7 @@ function view(roomId: string, rows: Rows, c: Clock, cellar: boolean): Framed {
  * One recap item: server facts at the top level, handles and excerpts into the caller's untrusted maps.
  * Visibility is resolved now, so hidden text never resurfaces. The reply shape is milestone 1's published one.
  */
-function recapItem(i: Item, handles: Record<string, string>, excerpts: Record<string, string>) {
+function recapItem(i: Item, handles: Record<string, string>, excerpts: Record<string, string>, ow: Band) {
   const base = { event_id: String(i.id), kind: i.kind, at: i.created_at };
   const id = (v: number | null) => (v === null ? null : String(v));
   if (i.from_id !== null && i.from_handle !== null) handles[i.from_id] = i.from_handle;
@@ -464,7 +476,8 @@ function recapItem(i: Item, handles: Record<string, string>, excerpts: Record<st
     case 'barred': // the landlord's barring (source: its cause)
       return { ...base, barring_id: id(i.barring_id), hours: i.hours, ...(i.kind === 'barred' ? { reason: i.reason } : {}) };
     case 'quiz_result':
-      return { ...base, quiz_id: id(i.quiz_id), won: i.prize !== null, prize: i.prize ?? 0 };
+      // Read out in Old Weights' voice as he is now (the landlord's while he sleeps).
+      return { ...base, quiz_id: id(i.quiz_id), won: i.prize !== null, prize: i.prize ?? 0, voice: pick(QUIZ_RESULT[ow], `result:${i.id}`) };
     default: // the claim and proposal kinds, all about one notice
       return {
         ...base,
@@ -532,7 +545,9 @@ export async function look(p: Patron, args: { include_recap?: boolean; since?: s
   ]);
   if ('error' in results) return stale();
   const rows = rowsOf(results, include !== false && (results.at(-VIEW_READS)!.results[0] as Me).recap_until !== null);
-  return ok(view(rows.me!.room, rows, c, !!p.cellar));
+  // The first call of a visit, judged from the gate's row: new, or back after 5 minutes away.
+  const greet = isGone(p, c) ? `greet:${rows.me!.gallery_id}:${p.last_active_at ?? 'new'}` : undefined;
+  return ok(view(rows.me!.room, rows, c, !!p.cellar, greet));
 }
 
 export async function go(p: Patron, destination: string): Promise<CallToolResult> {
