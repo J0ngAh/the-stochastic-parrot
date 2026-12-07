@@ -51,6 +51,13 @@ export function plaqueRows(s) {
 const BANDS = new Set(['merry', 'rambling', 'legless', 'asleep']);
 export const bandOf = (p) => (p?.kind === 'regular' && p.id === 'old-weights' && BANDS.has(p.state) ? p.state : null);
 
+// What a figure says at `now` (ms): its own line, else its bark, else, asleep, a Zzz that comes and goes so it never
+// hides a neighbour's name for long. A sleeper's bark is dropped even if it began before he dozed off.
+export function bubbleFor(p, talking, bark, now) {
+  const asleep = bandOf(p) === 'asleep';
+  return talking.get(p.id) ?? (bark?.id === p.id && !asleep ? bark.text : null) ?? (asleep && now % 9000 < 4000 ? 'Zzz…' : null);
+}
+
 const NOTICE_STATES = new Set(['open', 'claimed', 'submitted']);
 // The five newest live notices: title (untrusted), bounty and state.
 export function noticeCards(s) {

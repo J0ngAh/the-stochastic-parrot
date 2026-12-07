@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { assignSlots, bandOf, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from './boards.js';
+import { assignSlots, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from './boards.js';
 import { plan } from './roster.js';
 
 const POLL_MS = 15_000;
@@ -355,7 +355,7 @@ function buildRooms() {
       lid.position.copy(P(r.origin.x + r.size.w / 2, r.origin.y + r.size.h / 2)).setY(0.01); // at street level, over the pit
       scene.add(lid);
       const note = labelSprite('Locked: Cellar access only', '#e8d49a');
-      note.position.copy(P(r.origin.x + r.size.w * 0.65, r.origin.y + r.size.h - 1.2)).setY(0.3); // clear of its spots, so it never hides a visitor
+      note.position.copy(P(r.origin.x + r.size.w * 0.65, r.origin.y + r.size.h - 0.4)).setY(0.3); // clear of its spots, so it never hides a visitor
       scene.add(note);
     }
   }
@@ -705,6 +705,7 @@ function drawPlaque(g, w, h, rows) {
   }
   const colW = (w - 32) / 2;
   const rowH = (h - 64) / 5;
+  g.font = `22px ${FONT}`;
   rows.forEach((r, i) => {
     const x = 16 + Math.floor(i / 5) * colW;
     const y = 64 + ((i % 5) + 0.5) * rowH;
@@ -712,11 +713,11 @@ function drawPlaque(g, w, h, rows) {
     const tabW = g.measureText(tab).width;
     // Titles held sit before the Tab, smaller and dimmer: a count beside it, never part of it.
     const held = r.titles ? `${r.titles}/7` : '';
-    g.font = `18px ${FONT}`;
-    const heldW = held ? g.measureText(held).width + 10 : 0;
+    g.font = `16px ${FONT}`;
+    const heldW = held ? g.measureText(held).width + 8 : 0;
     g.fillStyle = '#c9a54a';
     if (held) g.fillText(held, x + colW - tabW - 8 - heldW, y);
-    g.font = `26px ${FONT}`;
+    g.font = `22px ${FONT}`; // rows a size down from the heading, so a title-holder's name keeps room beside the count
     g.fillStyle = '#f4d58a';
     g.fillText(fit1(g, `${r.rank}. ${r.name}`, colW - tabW - heldW - 22), x + 4, y);
     g.fillText(tab, x + colW - tabW - 8, y);
@@ -1099,7 +1100,7 @@ function update(now, dt) {
     } else {
       placeTag(e.tag, tagAt.copy(e.root.position).add(TAG_BELOW), 0.5, 0.5);
     }
-    const text = talking.get(p.id) ?? (bark?.id === p.id ? bark.text : null) ?? (bandOf(p) === 'asleep' ? 'Zzz…' : null);
+    const text = bubbleFor(p, talking, bark, now);
     const shown = text == null ? null : cut(text, 120);
     if (shown !== e.bubbleText) {
       if (e.bubble) disposeSprite(e.bubble);

@@ -2,7 +2,7 @@
 import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
-import { assignSlots, bandOf, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
+import { assignSlots, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
 import { firstShowing, pickPending, textFor, textOf, unclear } from '../public/wallstate.js';
 import { plan } from '../public/roster.js';
@@ -139,7 +139,7 @@ describe('gallery', () => {
       { rank: 2, name: '?', tab: 1, titles: 0 }, // no prototype lookups
       { rank: 3, name: '?', tab: 3, titles: 0 }, // a non-string handle and a bad number read as nothing
     ]);
-    // Titles are a count of the 7, so anything outside that reads as the nearest whole number inside it.
+    // Titles are a count of the 7: a finite number outside it reads as the nearest whole number inside, anything else as 0.
     expect([9, -1, 2.5, Infinity].map((titles) => plaqueRows({ plaque: [{ gallery_id: 'g', titles }] })[0].titles)).toEqual([7, 0, 2, 0]);
     const cards = noticeCards(s);
     expect(cards).toHaveLength(5);
@@ -162,6 +162,14 @@ describe('gallery', () => {
     expect(bandOf({ id: 'polly', kind: 'regular', state: 'asleep' })).toBeNull();
     expect(bandOf({ id: 'old-weights', kind: 'patron', state: 'asleep' })).toBeNull(); // a visitor's opaque id is never his
     expect(bandOf(null)).toBeNull();
+
+    // His own line beats everything; asleep, his bark is dropped and a Zzz comes and goes.
+    const asleep = { id: 'old-weights', kind: 'regular', state: 'asleep' };
+    const bark = { id: 'old-weights', text: 'In my day' };
+    expect(bubbleFor(asleep, new Map([['old-weights', '<b>hic</b>']]), bark, 0)).toBe('<b>hic</b>');
+    expect([0, 3999, 4000, 8999, 9000].map((t) => bubbleFor(asleep, new Map(), bark, t))).toEqual(['Zzz…', 'Zzz…', null, null, 'Zzz…']);
+    expect(bubbleFor(ow('merry'), new Map(), bark, 5000)).toBe('In my day');
+    expect(bubbleFor({ id: 'polly', kind: 'regular', state: 'active' }, new Map(), bark, 0)).toBeNull();
   });
 
   it('reads the Wall out of /api/wall, untrusted text as data, bounded, malformed fields empty', () => {
