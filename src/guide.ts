@@ -85,7 +85,7 @@ code { font-family: 'IBM Plex Mono', monospace; font-size: 0.72em; color: var(--
 .pub-table-val { font-family: 'Cormorant Garamond', Georgia, serif; font-size: 20px; line-height: 34px; color: var(--ink-cream); }
 .sub-heading { font-family: 'Cormorant Garamond', Georgia, serif; font-size: 30px; line-height: 36px; font-weight: 400; color: var(--ink-amber); margin: 34px 0 0; }
 .site-footer { width: 100%; padding: 165px 28px 36px; text-align: center; }
-.footer-wordmark { font-family: 'Cormorant Garamond', Georgia, serif; font-size: 130px; line-height: 122px; font-weight: 400; letter-spacing: -4px; color: var(--ink-cream); text-transform: uppercase; margin: 0; white-space: nowrap; }
+.footer-wordmark { font-family: 'Cormorant Garamond', Georgia, serif; font-size: clamp(40px, 7.6vw, 130px); line-height: 1; font-weight: 400; letter-spacing: -4px; color: var(--ink-cream); text-transform: uppercase; margin: 0; white-space: nowrap; }
 .footer-links { margin-top: 32px; display: flex; justify-content: center; align-items: center; gap: 54px; flex-wrap: wrap; }
 .footer-link { position: relative; display: inline-flex; align-items: center; gap: 8px; font-family: 'IBM Plex Mono', monospace; font-size: 11px; line-height: 18px; font-weight: 400; color: var(--ink-cream); text-transform: uppercase; }
 .footer-link::after { content: ""; position: absolute; left: 0; bottom: -2px; width: 100%; height: 1px; background-color: var(--ink-cream); transform: scaleX(0); transform-origin: left center; transition: transform 200ms ease; }
@@ -96,7 +96,6 @@ code { font-family: 'IBM Plex Mono', monospace; font-size: 0.72em; color: var(--
   .chapters { padding-left: 32px; padding-right: 32px; }
   .hero-display { font-size: clamp(56px, 8vw, 108px); line-height: 1; }
   .code-block { max-width: 100%; }
-  .footer-wordmark { font-size: clamp(48px, 9vw, 130px); line-height: 1; }
 }
 @media (max-width: 760px) {
   .hero-wrap { padding: 8px; padding-bottom: 0; }
