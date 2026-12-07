@@ -110,6 +110,13 @@ describe('look', () => {
     const b = await patron();
     await b.call('whoami');
     expect((await b.mcp('look')).structuredContent.things_to_try).toBeUndefined();
+
+    // Put on the kerb before ever calling: nothing on the list can be done from there.
+    const k = await patron();
+    await env.DB.prepare("UPDATE patrons SET room = 'pavement', spot = 'kerb' WHERE id = ?").bind(k.id).run();
+    const kerb = (await k.mcp('look')).structuredContent;
+    expect(kerb.room.id).toBe('pavement');
+    expect(kerb.things_to_try).toBeUndefined();
   });
 
   it('shows others present, active then idle at 1 minute, gone after 5', async () => {

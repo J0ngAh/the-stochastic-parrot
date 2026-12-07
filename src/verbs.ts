@@ -565,8 +565,9 @@ export async function look(p: Patron, args: { include_recap?: boolean; since?: s
   if ('error' in results) return stale();
   const rows = rowsOf(results, include !== false && (results.at(-VIEW_READS)!.results[0] as Me).recap_until !== null);
   const out = view(rows.me!.room, rows, c, !!p.cellar, greeting(p, c, rows));
-  // Never active before this call: join leaves last_active_at null and this batch set it, so no later look sees null.
-  if (p.last_active_at === null) out.things_to_try = THINGS_TO_TRY;
+  // Never active before this call: join leaves last_active_at null and this batch set it, so no later look sees null
+  // (two first looks sent at once can both carry it). Not on the kerb: none of it can be done from there.
+  if (p.last_active_at === null && rows.me!.room !== KERB.room) out.things_to_try = THINGS_TO_TRY;
   return ok(out);
 }
 
