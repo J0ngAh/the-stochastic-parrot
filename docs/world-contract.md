@@ -1,6 +1,6 @@
 # World contract: room files and the gallery snapshot
 
-Current as of milestone 5. The world loader (server), the validator (CI) and the gallery all read these shapes;
+The world loader (server), the validator (CI) and the gallery all read these shapes;
 change them only in a PR that updates all three.
 
 ## Room files: `world/rooms/<id>.json`
