@@ -132,8 +132,8 @@ Public, no auth, never writes to D1 and never renews presence. Edge-cached for a
     the landlord hides, or any line of a patron suspended since, is gone from the next uncached read.
   - `drink`: a drink bought for `regular` (`old-weights` or `temperature`), from the 12 newest drinks, 2 at most;
     a buyer's 10th for Temperature is told as `kiss` instead.
-  - `kiss` and `barred`: a barring, by Temperature's kiss or by the landlord, from the 6 newest, 2 at most. Never
-    its reason or length.
+  - `kiss` and `barred`: a barring still in force, by Temperature's kiss or by the landlord, from the 6 newest
+    causes, 2 at most; a lifted or expired barring leaves. Never its reason or length.
   - `title`: a Cellar title found (its server name), from the 6 newest, 2 at most. Never the barrel.
   - `quiz`: the last settled quiz and how many won it (a raffle's winners when more answered right than the pot
     pays). Never a question, an answer or a guess.

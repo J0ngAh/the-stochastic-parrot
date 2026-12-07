@@ -224,11 +224,13 @@ export async function readWorld(db: D1Database, now = new Date()): Promise<Snaps
        WHERE d.target <> 'self' AND NOT (d.target = 'temperature' AND d.ordinal = 10) AND p.status = 'active'
        ORDER BY d.id DESC LIMIT ${EVENTS}`,
     ),
-    // Barrings, by cause: Temperature's kiss or the landlord. Never the reason or the length.
+    // Barrings in force, by cause: Temperature's kiss or the landlord. A lift ends it now, so a lifted one leaves
+    // with it (as does an expired one). Never the reason or the length.
     db.prepare(
       `SELECT CASE WHEN c.cause LIKE 'kiss:%' THEN 'kiss' ELSE 'barred' END AS kind, c.created_at AS at, p.gallery_id AS patron, p.handle
-       FROM (SELECT id, cause, patron_id, created_at FROM barring_causes ORDER BY id DESC LIMIT ${WINDOW}) c
-       JOIN patrons p ON p.id = c.patron_id WHERE p.status = 'active' ORDER BY c.id DESC LIMIT ${EVENTS}`,
+       FROM (SELECT id, cause, patron_id, barring_id, created_at FROM barring_causes ORDER BY id DESC LIMIT ${WINDOW}) c
+       JOIN barrings b ON b.id = c.barring_id JOIN patrons p ON p.id = c.patron_id
+       WHERE b.barred_until > ${NOW} AND p.status = 'active' ORDER BY c.id DESC LIMIT ${EVENTS}`,
     ),
     // Cellar titles found (newest rows first; nothing deletes titles). Never the barrel.
     db.prepare(

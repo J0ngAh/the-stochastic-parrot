@@ -388,7 +388,9 @@ describe('search_barrel', () => {
     await a.stand('cellar', 'aisle');
     const empty = (await layout(a.id)).find((b) => b.object === null)!.barrel;
     const searched = await a.mcp('act', { action_id: 'search_barrel', request_id: 's1', params: { barrel: empty } });
-    const views = [unlocked, searched, await a.mcp('look'), await a.mcp('whoami'), (await send('/api/world')).body];
+    const world = (await send('/api/world')).body;
+    world.feed = world.feed.filter((f: { kind: string }) => f.kind !== 'title'); // titles others found (searched barrels), by design
+    const views = [unlocked, searched, await a.mcp('look'), await a.mcp('whoami'), world];
     const text = JSON.stringify(views);
     for (const t of TITLES) expect(text).not.toContain(t);
     expect(text).not.toMatch(/"object"|"layout"/);

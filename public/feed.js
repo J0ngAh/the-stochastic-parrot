@@ -13,9 +13,12 @@ export function feedLines(s) {
   const said = s.untrusted_patron_data?.feed_lines;
   const who = (id) => (typeof id !== 'string' ? '?' : Object.hasOwn(REGULARS, id) ? REGULARS[id] : cut(pick(handles, id) ?? '?', 24));
   const rooms = new Map((Array.isArray(s.rooms) ? s.rooms : []).map((r) => [r?.id, r?.name]));
+  const today = typeof s.generated_at === 'string' ? s.generated_at.slice(0, 10) : '';
   const out = [];
   for (const f of s.feed.slice(0, 20)) {
-    const time = typeof f?.at === 'string' && !Number.isNaN(Date.parse(f.at)) ? new Date(f.at).toISOString().slice(11, 16) : '';
+    const at = typeof f?.at === 'string' && !Number.isNaN(Date.parse(f.at)) ? new Date(f.at).toISOString() : '';
+    // An item from an earlier UTC day carries its date, so it never reads as tonight's.
+    const time = !at ? '' : at.startsWith(today) ? at.slice(11, 16) : `${at.slice(5, 10)} ${at.slice(11, 16)}`;
     let text = null;
     if (f?.kind === 'say') {
       const line = pick(said, String(f.id));
@@ -34,13 +37,18 @@ export function feedLines(s) {
   return out;
 }
 
-/** Rebuilds #feed from one snapshot (never appends, so a hidden line leaves the page with the next read). */
+/** Rebuilds #feed's list from one snapshot (never appends, so a hidden line leaves the page with the next read). The
+ * summary stays, so keyboard focus on it survives each poll. */
 export function renderFeed(s) {
   const out = document.getElementById('feed');
   if (!out) return;
   out.hidden = !Array.isArray(s?.feed); // the ?demo fixture and older servers have none
-  const summary = document.createElement('summary');
-  summary.textContent = 'Tonight at the Parrot (UTC)';
+  let summary = out.querySelector('summary');
+  if (!summary) {
+    summary = document.createElement('summary');
+    summary.textContent = 'Tonight at the Parrot (UTC)';
+    out.append(summary);
+  }
   const lines = feedLines(s);
   const list = document.createElement(lines.length ? 'ul' : 'p');
   list.style.cssText = 'margin: 0.25rem 0 0.5rem; padding-left: 1.25rem';
@@ -50,7 +58,8 @@ export function renderFeed(s) {
     li.textContent = l.time ? `${l.time} ${l.text}` : l.text;
     list.append(li);
   }
-  out.replaceChildren(summary, list);
+  for (const el of [...out.children]) if (el !== summary) el.remove();
+  out.append(list);
 }
 
 let copied = null; // the visitor whose link was just copied, kept across the who-list's rebuilds

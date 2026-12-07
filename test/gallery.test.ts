@@ -235,12 +235,13 @@ describe('gallery', () => {
 
   it('reads the feed as plain-text lines, patron text as data, malformed items dropped', () => {
     const s = {
+      generated_at: '2026-12-07T21:05:00.000Z',
       rooms: [{ id: 'bar', name: 'The Bar' }],
       feed: [
         { kind: 'say', at: '2026-12-07T21:04:09.000Z', id: '7', room: 'bar', patron: 'g1' },
         { kind: 'say', at: '2026-12-07T21:03:00.000Z', id: '8', room: 'bar', patron: 'polly' },
         { kind: 'say', at: 'x', id: 'constructor', room: 'bar', patron: '__proto__' }, // no text: dropped
-        { kind: 'drink', at: '2026-12-07T21:02:00.000Z', patron: 'g1', regular: 'old-weights' },
+        { kind: 'drink', at: '2026-12-05T21:02:00.000Z', patron: 'g1', regular: 'old-weights' }, // an earlier day: dated
         { kind: 'drink', patron: 'g1', regular: 'toString' },
         { kind: 'kiss', patron: 'gone' },
         { kind: 'barred', patron: 7 },
@@ -255,7 +256,7 @@ describe('gallery', () => {
     expect(feedLines(s)).toEqual([
       { time: '21:04', text: '<b onclick=x>ada</b>, in The Bar: <img src=x onerror=alert(1)>' },
       { time: '21:03', text: 'Polly, in The Bar: Pieces of eight' },
-      { time: '21:02', text: '<b onclick=x>ada</b> bought Old Weights a drink' },
+      { time: '12-05 21:02', text: '<b onclick=x>ada</b> bought Old Weights a drink' },
       { time: '', text: 'Temperature kissed ?, and Tiny barred them for a day' },
       { time: '', text: 'The landlord barred ?' },
       { time: '', text: '<b onclick=x>ada</b> found a title in the Cellar: Compute Baron' },
@@ -425,14 +426,15 @@ describe('gallery', () => {
         db.prepare("INSERT INTO drinks (patron_id, request_id, target, pub_day, generation, created_at, ordinal) VALUES ('db-feed-a', 'd1', 'old-weights', '2000-01-01', 1, ?, 1)").bind(at(6)),
         db.prepare("INSERT INTO drinks (patron_id, request_id, target, pub_day, generation, created_at, ordinal) VALUES ('db-feed-a', 'd2', 'temperature', '2000-01-01', 1, ?, 10)").bind(at(5)),
         db.prepare("INSERT INTO drinks (patron_id, request_id, target, pub_day, generation, created_at) VALUES ('db-feed-a', 'd3', 'self', '2000-01-01', 1, ?)").bind(at(5)),
-        db.prepare("INSERT INTO barring_causes (cause, patron_id, hours, created_at) VALUES ('kiss:1', 'db-feed-a', 24, ?)").bind(at(5)),
-        db.prepare("INSERT INTO barring_causes (cause, patron_id, hours, reason, created_at) VALUES ('landlord:1', 'db-feed-a', 2, 'conduct', ?)").bind(at(4)),
+        db.prepare("INSERT INTO barrings (id, patron_id, started_at, barred_until) VALUES (901, 'db-feed-a', ?, ?), (902, 'db-feed-a', ?, ?), (903, 'db-feed-b', ?, ?)").bind(at(5), at(-60), at(4), at(-60), at(1), at(-60)),
+        db.prepare("INSERT INTO barring_causes (cause, patron_id, hours, barring_id, created_at) VALUES ('kiss:1', 'db-feed-a', 24, 901, ?)").bind(at(5)),
+        db.prepare("INSERT INTO barring_causes (cause, patron_id, hours, reason, barring_id, created_at) VALUES ('landlord:1', 'db-feed-a', 2, 'conduct', 902, ?)").bind(at(4)),
         db.prepare("INSERT INTO titles (patron_id, title, barrel, found_at) VALUES ('db-feed-a', 3, 11, ?)").bind(at(3)),
         db.prepare("INSERT INTO quizzes (pub_day, state, bank_id, question, answer_macs, key_version, pot) VALUES ('2000-01-01', 'settled', 1, 'Q', '[\"mac\"]', 1, 2)"),
         db.prepare('INSERT INTO quiz_settlements (quiz_id, correct_count, prize_each, raffle, created_at) VALUES (last_insert_rowid(), 5, 1, 1, ?)').bind(at(2)),
         // b's events, all of which leave with b's suspension.
         db.prepare("INSERT INTO drinks (patron_id, request_id, target, pub_day, generation, created_at, ordinal) VALUES ('db-feed-b', 'd4', 'old-weights', '2000-01-01', 1, ?, 2)").bind(at(1)),
-        db.prepare("INSERT INTO barring_causes (cause, patron_id, hours, created_at) VALUES ('landlord:2', 'db-feed-b', 2, ?)").bind(at(1)),
+        db.prepare("INSERT INTO barring_causes (cause, patron_id, hours, barring_id, created_at) VALUES ('landlord:2', 'db-feed-b', 2, 903, ?)").bind(at(1)),
         db.prepare("INSERT INTO titles (patron_id, title, barrel, found_at) VALUES ('db-feed-b', 5, 2, ?)").bind(at(1)),
       ]);
       const before = await readWorld(db);
@@ -455,13 +457,17 @@ describe('gallery', () => {
       ]);
       expect(s.feed.map((f) => f.at)).toEqual([...s.feed.map((f) => f.at)].sort().reverse()); // newest first
       expect(s.untrusted_patron_data.feed_lines).toEqual({ [(polly as { id: string }).id]: 'Pieces of eight', [(said as { id: string }).id]: TEXT });
-            expect(s.untrusted_patron_data.handles[a]).toBe(HANDLE);
+      expect(s.untrusted_patron_data.handles[a]).toBe(HANDLE);
       // Patron text, the suspended patron, database ids, the barrel and the landlord's reason are nowhere outside the envelope.
       const { untrusted_patron_data: data, ...server } = s;
       const outside = JSON.stringify(server);
       for (const t of [HANDLE, TEXT, 'hostile', 'evening', b, 'gone-quiet', 'db-feed', 'conduct', '"barrel"']) expect(outside).not.toContain(t);
       expect(JSON.stringify(data)).not.toContain(b);
       expect(JSON.stringify(data)).not.toContain('from b');
+
+      // The landlord lifts the barring: it ends now, and its item leaves the feed with it.
+      await db.prepare('UPDATE barrings SET barred_until = ? WHERE id = 902').bind(at(0)).run();
+      expect((await readWorld(db)).feed.map((f) => f.kind)).toEqual(['quiz', 'title', 'kiss', 'drink', 'say', 'say']);
     });
 
     it('drops a hidden line on the next read, stays bounded, and reads a bounded number of rows', async () => {
@@ -483,10 +489,10 @@ describe('gallery', () => {
         )
         .run();
       const { snap, rows } = await feedRows();
-      expect(snap.feed.length).toBe(9 + 5); // three rooms' 3 lines and a's five events
+      expect(snap.feed.length).toBe(9 + 4); // three rooms' 3 lines and a's four events left (its barring was lifted)
       for (const r of ROOMS) expect(snap.feed.filter((f) => f.kind === 'say' && f.room === r.id).length).toBeLessThanOrEqual(3);
       expect(snap.feed.some((f) => f.kind === 'say' && f.room === 'bar')).toBe(false); // its newest lines are all hidden
-      expect(rows).toBeLessThanOrEqual(80);
+      expect(rows).toBeLessThanOrEqual(60); // 44 when written; a scan that grew with history would read hundreds
     });
 
     it('keeps the newest 20 when more rooms have lines', () => {
