@@ -130,10 +130,12 @@ Public, no auth, never writes to D1 and never renews presence. Edge-cached for a
   - `say`: a line said in `room`, its text in `feed_lines` under the message `id` (the id `look` gives). Up to 3
     per room, from each room's 6 newest lines: those not hidden, by a patron still active or a regular. A line
     the landlord hides, or any line of a patron suspended since, is gone from the next uncached read.
-  - `drink`: a drink bought for `regular` (`old-weights` or `temperature`), from the 12 newest drinks, 2 at most;
+  - `drink`: a drink bought for `regular` (`old-weights` or `temperature`), from the 12 newest drinks of any kind, 2 at most (so a run of
+    pints bought for oneself pushes it out);
     a buyer's 10th for Temperature is told as `kiss` instead.
   - `kiss` and `barred`: a barring still in force, by Temperature's kiss or by the landlord, from the 6 newest
-    causes, 2 at most between the two kinds; a lifted or expired barring leaves. Never its reason or length.
+    causes, 2 at most between the two kinds, one item per cause (a patron kissed and then barred by the landlord
+    is two items); a lifted or expired barring leaves. Never its reason or length.
   - `title`: a Cellar title found (its server name), from the 6 newest, 2 at most. Never the barrel.
   - `quiz`: the last settled quiz and how many won it (a raffle's winners when more answered right than the pot
     pays). Never a question, an answer or a guess.
