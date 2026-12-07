@@ -9,7 +9,18 @@ reference/
 *.docx
 *:Zone.Identifier
 
-# Agent tooling (spar key, transcripts, plans)
+# Agent tooling (spar key, transcripts, plans, local agent config, browser-test output)
 .gemini/
 .spar/
 .plans/
+.claude/
+.playwright-mcp/
+
+# Art pipeline working files (art/README.md): only prompts and scripts are committed
+art/raw/
+art/raw20k/
+art/renders/
+art/kaykit/
+art/pod/__pycache__/
+art/references/*.jpg
+art/references/*.png

@@ -2,7 +2,7 @@
 
 How the regulars and props in `public/assets/regulars/` and `public/assets/props/` are made. Provenance and the
 notes the gallery needs are in `public/assets/regulars/PROVENANCE.md`. Only the prompts and scripts are committed:
-the reference images, raw meshes, KayKit source and renders stay local (`.git/info/exclude`).
+the reference images, raw meshes, KayKit source and renders stay local (`.gitignore`).
 
 1. **Reference:** `gemini-api image "<prompt>" --out references/<asset>-v1.jpg` (a paid-tier key), prompt in
    `references/<asset>.prompt.txt`. Characters also get a back view: `-i <front>.jpg` with `<asset>-back.prompt.txt`.
@@ -29,5 +29,4 @@ the reference images, raw meshes, KayKit source and renders stay local (`.git/in
    `./shot.sh <out.png> <w> <h> 'glb=<path>&t=0.3'` renders `viewer.html` in headless Chrome with the gallery's own
    three.js. `contact.py` makes the contact sheets.
 
-Blender is the Windows build (5.1), called from WSL as `/mnt/c/Program Files/Blender Foundation/Blender 5.1/blender.exe`
-with paths converted by `wslpath -w`.
+`blender` is your Blender 5.1 install. A Windows build called from WSL needs its paths converted with `wslpath -w`.

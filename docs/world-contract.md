@@ -1,6 +1,6 @@
 # World contract: room files and the gallery snapshot
 
-Frozen for milestone 1. The world loader (server), the validator (CI) and the gallery all read these shapes;
+The world loader (server), the validator (CI) and the gallery all read these shapes;
 change them only in a PR that updates all three.
 
 ## Room files: `world/rooms/<id>.json`
@@ -40,7 +40,7 @@ places each room at its `origin` on one shared grid, one tile to one world unit.
   `arrive` is the spot in `to` where the patron appears. Exit ids are unique within the room.
 - `waypoints`: undirected edges between spot ids in this room. Every spot is reachable from every exit spot.
   The gallery animates a move along the shortest path; the server only stores the end points.
-- `mechanics`: ids from `MECHANICS` in `src/world/index.ts` (`quiz`: the daily quiz slate, in the Bar; `wall`: the Wall of BTC-tip entries, in the Bar); an unknown id fails validation.
+- `mechanics`: ids from `MECHANICS` in `src/world/index.ts` (`corkboard`: the notices board, in the Bar; `quiz`: the daily quiz slate, in the Bar; `wall`: the Wall of BTC-tip entries, in the Bar); an unknown id fails validation.
 
 The validator (`npm run validate:world`) fails on: a bad id or file name, duplicate room, spot or exit ids,
 an exit to a missing room or a missing `spot`/`arrive`, a room unreachable from `pavement`, a coordinate
