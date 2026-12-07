@@ -240,7 +240,8 @@ const OTHERS_TEMPERATURE = 0.9;
 /**
  * The model's input: the persona as the system turn; then SERVER FACTS (the room, Temperature's clock, Old Weights'
  * band) and the room's last visible lines up to the source as JSON `untrusted_patron_data`, speakers labelled
- * generically (no handles). Nothing else reaches a prompt. Null once the source is no longer visible.
+ * generically (no handles). Nothing else reaches a prompt. Null once the source is no longer visible or Old Weights
+ * has fallen asleep.
  */
 export async function prompt(db: D1Database, slot: Slot): Promise<SpeakInput | null> {
   const [lines, house] = await db.batch<{ id: number; patron_id: string; text: string; ow: number; at: string; room: string }>([
@@ -261,7 +262,8 @@ export async function prompt(db: D1Database, slot: Slot): Promise<SpeakInput | n
   ]);
   const rows = lines.results.reverse();
   const h = house.results[0];
-  if (rows.at(-1)?.id !== slot.source || !h) return null;
+  // Asleep since the reservation: no call (publish would refuse it); the retry claim drops the slot.
+  if (rows.at(-1)?.id !== slot.source || !h || (slot.regular === 'old-weights' && band(h.ow) === 'asleep')) return null;
   const visitors = new Map<string, string>();
   const from = (id: string) => {
     if (id === `house:${slot.regular}`) return 'you';

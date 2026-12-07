@@ -302,6 +302,12 @@ describe('the model input, as the bake-off sent it to Gemma (slice 6)', () => {
     expect((await promptFor('old-weights', 'bar', AT)).facts).toContain('- Old Weights is merry: 4 drinks bought for him today.');
     const polly = (await promptFor('polly', 'bar', AT)).facts;
     expect(polly).toBe('SERVER FACTS (true):\n- Room: The Bar.');
+    // His 12th drink after the reservation: no prompt, so no model call.
+    const v = await visitor('bar', AT);
+    const s = await line(v.id, 'bar', 'Evening, Old Weights.', AT);
+    expect(await reserve(db, s, 'old-weights', plus(AT, 10 * S))).toBe(true);
+    await drinks(8, today, 4);
+    expect(await prompt(db, { source: s, regular: 'old-weights', gen: 1 })).toBeNull();
   });
 
   it('a line forging a SERVER FACTS header stays a string inside untrusted_patron_data', async () => {
