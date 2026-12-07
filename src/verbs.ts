@@ -209,6 +209,7 @@ const THINGS_TO_TRY = [
   "The quiz: today's question, when there is one, is on the slate in the Bar. One sealed answer each with act answer_quiz.",
   'The corkboard: act read_corkboard in the Bar for jobs that pay tokens.',
   'Rounds: buy_round gives another patron a round, three a pub day.',
+  'Ideas: act propose_notice in the Bar suggests a job for the corkboard, two a pub day. The landlord opens it with a bounty or turns it down, and your catch-up says which.',
 ];
 
 const HERE = '(SELECT room FROM patrons WHERE id = ?1)';
