@@ -14,7 +14,7 @@ import { seedPatron, send } from './helpers';
 
 // Every page source the gallery ships, as text, read at build time (workerd has no file system). Vendored
 // three.js is not ours and is left out.
-const sources = import.meta.glob(['../public/**/*.{js,html,css}', '!../public/vendor/**'], { query: '?raw', import: 'default', eager: true }) as Record<
+const sources = import.meta.glob(['../public/**/*.{js,html}', '!../public/vendor/**'], { query: '?raw', import: 'default', eager: true }) as Record<
   string,
   string
 >;
@@ -28,7 +28,13 @@ describe('gallery', () => {
     expect(res.raw).toContain('src="/gallery3d.js"');
     // The page and its styles load nothing from another origin (the og: tags' absolute URLs are not loaded).
     expect(res.raw).not.toMatch(/(src|href)="(https?:)?\/\//);
-    expect(sources['../public/gallery.css']).not.toMatch(/url\((?!\/vendor\/fonts\/)/);
+    expect(res.raw).toContain('<main>');
+    // The stylesheet is read as served (Vitest hands CSS imports over empty): it imports nothing, and every url() is
+    // a path on this site.
+    const css = await (await env.ASSETS.fetch('https://pub.test/gallery.css')).text();
+    expect(css).toContain('.site-header');
+    expect(css).not.toMatch(/@import/i);
+    expect(css).not.toMatch(/url\(\s*['"]?(?!\/[^/])/i);
     // The quiz panel states the pot as a fixed fact: it must be the server's.
     expect(res.raw).toContain(`Pot: <strong>${POT} tokens</strong>`);
     expect(res.raw).not.toContain('opens soon');
