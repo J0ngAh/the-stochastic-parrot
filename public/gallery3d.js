@@ -98,6 +98,7 @@ const sun = new THREE.DirectionalLight(0xffe2b0, 1.6);
 sun.position.set(-6, 14, 8);
 scene.add(new THREE.HemisphereLight(0xffe7c4, 0x2a1d12, 1.6), sun);
 const hearthLights = [];
+const HEARTH = 10; // the fire's light: strong enough to pool on the brick and flags against the even daylight fill
 const statics = new THREE.Group(); // boxes and primitives, merged by material once built
 
 const loader = new GLTFLoader();
@@ -455,7 +456,7 @@ function primitive(kind, pos) {
     g.add(box(0.7, 0.08, 0.08, OAK, 0.4, 0.07, -0.2), box(0.6, 0.08, 0.08, OAK, 0.6, 0.12, -0.12));
     g.add(box(0.7, 0.18, 0.28, mat(0xff8a2a, { emissive: 0xff6a10, emissiveIntensity: 1.5 }), 0.5, 0.2, -0.2));
     g.add(box(0.4, 0.32, 0.16, mat(0xffc45a, { emissive: 0xffa030, emissiveIntensity: 2 }), 0.5, 0.42, -0.22));
-    const light = new THREE.PointLight(0xff9a40, 4, 6, 1.5);
+    const light = new THREE.PointLight(0xff9a40, HEARTH, 6, 1.5);
     light.position.copy(pos).add(new THREE.Vector3(0.5, 0.6, 0.8));
     scene.add(light);
     hearthLights.push(light);
@@ -1450,7 +1451,7 @@ function frame(now) {
   frustum(dt);
   if (!still) ooze.value = now / 1000;
   const s = now / 1000;
-  for (const l of hearthLights) l.intensity = still ? 4 : 4 + Math.sin(s * 7.1) * 0.9 + Math.sin(s * 13.7 + 1) * 0.5;
+  for (const l of hearthLights) l.intensity = still ? HEARTH : HEARTH * (1 + Math.sin(s * 7.1) * 0.22 + Math.sin(s * 13.7 + 1) * 0.12);
   update(now, dt);
   const t0 = performance.now();
   renderer.render(scene, camera);
