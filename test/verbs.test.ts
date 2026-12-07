@@ -687,6 +687,95 @@ describe('since your last visit', () => {
   });
 });
 
+/** The recap state of a patron row, and its inbox ids in order. */
+const recapState = (id: string) =>
+  env.DB.prepare('SELECT inbox_ack, recap_until, recap_from, last_active_at FROM patrons WHERE id = ?').bind(id).first<Json>();
+const inboxIds = async (id: string) =>
+  (await env.DB.prepare('SELECT id FROM inbox WHERE recipient_id = ? ORDER BY id').bind(id).all<{ id: number }>()).results.map((r) => String(r.id));
+const eventIds = (recap: Json) => recap.items.map((i: { event_id: string }) => i.event_id);
+
+describe('since your last visit: a lost page, then away again', () => {
+  /** Twelve replies, back after an absence: the look pins ten and its response is lost. A thirteenth reply comes,
+   * and the patron is away again with the page still pinned. */
+  async function lostThenAwayAgain() {
+    const a = await patron();
+    const m = (await a.call('say', { text: 'Dominoes later?', client_message_id: 'a1' })).structuredContent.message_id;
+    for (let i = 0; i < 12; i++) await (await patron()).call('say', { text: `Domino ${i}.`, client_message_id: 'r', reply_to_message_id: m });
+    await backdate(a.id, 6);
+    const lost = (await a.call('look')).structuredContent.recap;
+    await (await patron()).call('say', { text: 'Still on?', client_message_id: 'r', reply_to_message_id: m });
+    await backdate(a.id, 6);
+    const ids = await inboxIds(a.id);
+    expect(ids).toHaveLength(13);
+    expect(eventIds(lost)).toEqual(ids.slice(0, 10));
+    const state = await recapState(a.id);
+    expect(state).toMatchObject({ inbox_ack: 0, recap_until: Number(ids[9]) });
+    expect(state!.last_active_at < ago(5)).toBe(true);
+    return { a, lost, ids, state: state! };
+  }
+
+  it('re-delivers the same page to a look, and loses nothing that came after it', async () => {
+    const { a, lost, ids } = await lostThenAwayAgain();
+    const back = (await a.call('look')).structuredContent.recap;
+    expect(back).toEqual({ ...lost, more: true });
+    expect(await recapState(a.id)).toMatchObject({ inbox_ack: 0, recap_until: Number(ids[9]) });
+    await a.call('whoami');
+    expect(await recapState(a.id)).toMatchObject({ inbox_ack: Number(ids[9]), recap_until: null, recap_from: null });
+    const rest = (await a.call('look', { include_recap: true })).structuredContent.recap;
+    expect(eventIds(rest)).toEqual(ids.slice(10));
+    expect(rest.more).toBe(false);
+  });
+
+  it('acknowledges the unseen page on a non-look return and recaps from the second absence', async () => {
+    const { a, ids, state } = await lostThenAwayAgain();
+    expect((await a.call('go', { destination_id: 'floor' })).isError).toBeUndefined();
+    // The protocol's at-most-once edge: the next non-look call acknowledges a pinned page whose look response was lost.
+    expect(await recapState(a.id)).toMatchObject({ inbox_ack: Number(ids[9]), recap_until: null, recap_from: state.last_active_at });
+    const next = (await a.call('look')).structuredContent.recap;
+    expect(eventIds(next)).toEqual(ids.slice(10));
+    expect(next.more).toBe(false);
+    expect(await recapState(a.id)).toMatchObject({ inbox_ack: Number(ids[9]), recap_until: Number(ids[12]) });
+  });
+});
+
+describe('since your last visit: replies hidden between pages', () => {
+  it('marks them hidden on every page, keeps their text out of every response, and keeps the page edges', async () => {
+    const a = await patron();
+    const m = (await a.call('say', { text: 'Skittles on Friday?', client_message_id: 'a1' })).structuredContent.message_id;
+    const texts = Array.from({ length: 12 }, (_, i) => `Skittle ${i}.`);
+    for (const text of texts) await (await patron()).call('say', { text, client_message_id: 'r', reply_to_message_id: m });
+    await backdate(a.id, 6);
+    const first = await a.call('look');
+    const ids = await inboxIds(a.id);
+    expect(eventIds(first.structuredContent.recap)).toEqual(ids.slice(0, 10));
+    const [onPage1, onPage2] = [texts[3], texts[10]];
+    for (const t of [onPage1, onPage2]) expect(JSON.stringify(first)).toContain(t);
+
+    await env.DB.prepare('UPDATE messages SET hidden_at = ? WHERE text IN (?, ?)').bind(ago(0), onPage1, onPage2).run();
+    const again = await a.call('look');
+    const ack = await a.call('whoami');
+    const plain = await a.call('look');
+    const rest = await a.call('look', { include_recap: true });
+    for (const r of [again, ack, plain, rest]) {
+      expect(r.isError).toBeUndefined();
+      for (const t of [onPage1, onPage2]) expect(JSON.stringify(r)).not.toContain(t);
+    }
+    for (const r of [again, plain, rest]) expect(r.structuredContent.untrusted_patron_data.talk.map((l: Json) => l.text)).toContain(texts[0]);
+
+    const hiddenOf = (recap: Json) => recap.items.map((i: Json) => i.hidden);
+    const page1 = again.structuredContent;
+    expect(eventIds(page1.recap)).toEqual(ids.slice(0, 10));
+    expect(hiddenOf(page1.recap)).toEqual(ids.slice(0, 10).map((_, i) => i === 3));
+    expect(Object.keys(page1.untrusted_patron_data.recap_text)).toEqual(ids.slice(0, 10).filter((_, i) => i !== 3));
+    // Acknowledged and nothing due: page 2 waits for include_recap.
+    expect(plain.structuredContent.recap).toBeUndefined();
+    const page2 = rest.structuredContent;
+    expect(eventIds(page2.recap)).toEqual(ids.slice(10));
+    expect(hiddenOf(page2.recap)).toEqual([true, false]);
+    expect(page2.untrusted_patron_data.recap_text).toEqual({ [ids[11]]: texts[11] });
+  });
+});
+
 describe('since your last visit: a kiss and a barring', () => {
   it('resolves both kinds to their barring, over MCP', async () => {
     const db = env.DB;
