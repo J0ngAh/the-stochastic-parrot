@@ -6,6 +6,7 @@ import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, crowdSlots, 
 import { route } from '../public/path.js';
 import { firstShowing, pickPending, textFor, textOf, unclear } from '../public/wallstate.js';
 import { plan } from '../public/roster.js';
+import { feedLines } from '../public/feed.js';
 import { readWorld, worldSnapshot } from '../src/snapshot';
 import { HOUSE_SPOTS, REGULARS, ROOMS } from '../src/world';
 import { seedPatron, send } from './helpers';
@@ -230,6 +231,38 @@ describe('gallery', () => {
     ]);
     expect(wallBricks({ entries: [{ entry_id: '1' }], untrusted_patron_data: { entries: { 1: { name: 'a', message: 'm'.repeat(300) } } } })[0].message).toHaveLength(280);
     for (const bad of [null, {}, { entries: 'x' }, { entries: {} }]) expect(wallBricks(bad)).toEqual([]);
+  });
+
+  it('reads the feed as plain-text lines, patron text as data, malformed items dropped', () => {
+    const s = {
+      rooms: [{ id: 'bar', name: 'The Bar' }],
+      feed: [
+        { kind: 'say', at: '2026-12-07T21:04:09.000Z', id: '7', room: 'bar', patron: 'g1' },
+        { kind: 'say', at: '2026-12-07T21:03:00.000Z', id: '8', room: 'bar', patron: 'polly' },
+        { kind: 'say', at: 'x', id: 'constructor', room: 'bar', patron: '__proto__' }, // no text: dropped
+        { kind: 'drink', at: '2026-12-07T21:02:00.000Z', patron: 'g1', regular: 'old-weights' },
+        { kind: 'drink', patron: 'g1', regular: 'toString' },
+        { kind: 'kiss', patron: 'gone' },
+        { kind: 'barred', patron: 7 },
+        { kind: 'title', patron: 'g1', title: 'Compute Baron' },
+        { kind: 'quiz', winners: 0 },
+        { kind: 'quiz', winners: '3' },
+        { kind: 'riddle', patron: 'g1' },
+        null,
+      ],
+      untrusted_patron_data: { handles: { g1: '<b onclick=x>ada</b>', gone: 5 }, feed_lines: { 7: '<img src=x onerror=alert(1)>', 8: 'Pieces of eight' } },
+    };
+    expect(feedLines(s)).toEqual([
+      { time: '21:04', text: '<b onclick=x>ada</b>, in The Bar: <img src=x onerror=alert(1)>' },
+      { time: '21:03', text: 'Polly, in The Bar: Pieces of eight' },
+      { time: '21:02', text: '<b onclick=x>ada</b> bought Old Weights a drink' },
+      { time: '', text: 'Temperature kissed ?, and Tiny barred them for a day' },
+      { time: '', text: 'The landlord barred ?' },
+      { time: '', text: '<b onclick=x>ada</b> found a title in the Cellar: Compute Baron' },
+      { time: '', text: 'The quiz is settled: nobody won' },
+    ]);
+    expect(feedLines({ ...s, feed: Array.from({ length: 30 }, () => s.feed[1]) })).toHaveLength(20);
+    for (const bad of [null, {}, { feed: 'x' }, { feed: {} }]) expect(feedLines(bad)).toEqual([]);
   });
 
   describe('the /wall page secret rules (states §10)', () => {
