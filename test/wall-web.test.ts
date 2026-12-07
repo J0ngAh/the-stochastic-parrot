@@ -720,7 +720,12 @@ describe('GET /wall', () => {
     expect(r.raw).toContain('aria-live="polite"');
     expect(r.raw).toContain('prefers-reduced-motion');
     expect(r.raw).not.toContain('<fieldset disabled>');
-    expect(r.raw).not.toMatch(/https?:\/\/(?!challenges\.cloudflare\.com\/)/); // no third-party requests but Turnstile
+    // No third-party requests but Turnstile. The link-preview tags name the pub's own address and load nothing.
+    expect(r.raw.replace(/<meta property="og:[^>]*>/g, '')).not.toMatch(/https?:\/\/(?!challenges\.cloudflare\.com\/)/);
+    expect(r.raw).toContain('<link rel="icon" href="/favicon.svg" type="image/svg+xml">');
+    expect(r.raw).toContain('<meta property="og:url" content="https://thestochasticparrot.pub/wall">');
+    expect(r.raw).toContain('<meta property="og:image" content="https://thestochasticparrot.pub/og.png">');
+    expect(r.raw).toContain('<meta name="twitter:card" content="summary_large_image">');
     for (const tag of r.raw.match(/<script[^>]*>/g)!) expect(tag).toMatch(/ src="/);
     expect(r.raw).not.toMatch(/ on[a-z]+=/);
   });

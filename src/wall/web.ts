@@ -2,6 +2,7 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 import * as z from 'zod';
 import { guard, isGuardFailure, sha256Hex, TINY } from '../auth';
 import { type At, bug } from '../economy/receipts';
+import { shareHead } from '../guide';
 import {
   authorView,
   BEFORE,
@@ -397,7 +398,7 @@ export function wallForm(env: Env): Response {
   const html = `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The Wall · The Stochastic Parrot</title>
-<link rel="icon" href="data:,">
+${shareHead('The Wall · The Stochastic Parrot', 'Leave a name and a message at The Stochastic Parrot by tipping the pub in bitcoin.', '/wall')}
 <style>${STYLE}</style>
 ${open ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" defer></script>\n' : ''}<script type="module" src="/wall.js"></script></head>
 <body><div class="page">
