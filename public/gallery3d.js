@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { assignSlots, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from './boards.js';
+import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from './boards.js';
 import { plan } from './roster.js';
 
 const POLL_MS = 15_000;
@@ -540,6 +540,11 @@ async function person(p) {
   entry.half = bounds.max.clone().sub(bounds.min).multiplyScalar(0.5); // footprint, to keep a big figure off the walls
   entry.sit = SIT[model];
   entry.hand = rig.getObjectByName('handr'); // GLTFLoader drops the dot from hand.r
+  entry.head = rig.getObjectByName('head');
+  entry.arm = rig.getObjectByName('upperarmr');
+  entry.fore = rig.getObjectByName('lowerarmr');
+  entry.posed = [entry.head, entry.arm, entry.fore].filter(Boolean); // the bones ambient motion turns
+  entry.clipPose = null; // their poses before last frame's turns, put back before the mixer runs
   rig.traverse((o) => {
     if (!o.isMesh) return;
     o.material = o.material.clone(); // per figure, for its palette and idle dimming
@@ -587,6 +592,17 @@ function hueFor(id) {
   let h = 0;
   for (const ch of String(id)) h = (h * 31 + ch.codePointAt(0)) >>> 0;
   return new THREE.Color().setHSL((h % 360) / 360, 0.45, 0.72).getHex();
+}
+
+// Turns a bone about an axis given in world space, on top of its current pose.
+const side = new THREE.Vector3();
+const local = new THREE.Vector3();
+const parentTurn = new THREE.Quaternion();
+const turn = new THREE.Quaternion();
+function bend(bone, axis, angle) {
+  if (!bone || !angle) return;
+  bone.parent.getWorldQuaternion(parentTurn);
+  bone.quaternion.premultiply(turn.setFromAxisAngle(local.copy(axis).applyQuaternion(parentTurn.invert()), angle));
 }
 
 function play(entry, name) {
@@ -874,6 +890,8 @@ const displayName = (p, handles) =>
 function renderList(s) {
   const handles = s.untrusted_patron_data?.handles ?? {};
   const list = document.getElementById('who-list');
+  const focused = list.contains(document.activeElement) ? document.activeElement.followId : undefined;
+  let refocus = null; // the rebuilt button to hand keyboard focus back to, once it is on the page
   list.replaceChildren();
   for (const r of rooms) {
     const here = s.patrons.filter((p) => p.room === r.id);
@@ -884,13 +902,23 @@ function renderList(s) {
       for (const p of here) {
         const item = document.createElement('li');
         const spot = findSpot(r, p.spot);
-        item.textContent = `${displayName(p, handles)}${p.kind === 'regular' ? ' (regular)' : ''}, ${spot?.kind === 'seat' ? 'sitting at' : 'at'} ${p.spot}${p.state === 'idle' ? ', idle' : ''}${bandOf(p) ? `, ${bandOf(p)}` : ''}`;
+        item.textContent = `${displayName(p, handles)}${p.kind === 'regular' ? ' (regular)' : ''}, ${spot?.kind === 'seat' ? 'sitting at' : 'at'} ${p.spot}${p.state === 'idle' ? ', idle' : ''}${bandOf(p) ? `, ${bandOf(p)}` : ''} `;
+        if (renderer) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = p.id === follow ? 'unfollow' : 'follow';
+          btn.followId = p.id;
+          btn.addEventListener('click', () => setFollow(p.id === follow ? null : p.id));
+          item.append(btn);
+          if (p.id === focused) refocus = btn;
+        }
         ul.append(item);
       }
       li.append(ul);
     }
     list.append(li);
   }
+  refocus?.focus();
 }
 
 // The boards as text, for screen readers, small screens and browsers without WebGL.
@@ -943,6 +971,7 @@ function onSnapshot(s) {
   snap = s;
   snapClock = performance.now();
   for (const id of [...walks.keys()]) if (!change.present.has(id)) walks.delete(id);
+  showFollow();
   for (const id of change.remove) {
     const e = people.get(id);
     if (!e) continue; // still loading: dropped when it arrives
@@ -1012,6 +1041,7 @@ function update(now, dt) {
   const serverNow = Date.parse(snap.generated_at) + (now - snapClock);
   const placed = [];
   const crowds = new Map(); // room/spot -> figures standing or sitting there
+  let drawnNow = false;
   for (const p of snap.patrons) {
     const e = people.get(p.id);
     const room = findRoom(p.room);
@@ -1073,9 +1103,26 @@ function update(now, dt) {
       const [dx, y, dz] = seated(where.seat, e.sit, e.root.rotation.y);
       e.root.position.add(new THREE.Vector3(dx, y, dz));
     }
+    const still = reducedMotion.matches;
+    const amb = still || where.walking ? null : ambient(p.id, now / 1000, bandOf(p));
     if (p.id === 'polly') e.root.position.y = PERCH_TOP;
+    e.root.rotation.z = amb?.sway ?? 0;
     play(e, where.walking ? 'walk' : sit ? 'sit' : 'idle');
-    if (!(p.id === 'polly' && reducedMotion.matches)) e.mixer?.update(dt); // her idle is all motion; the others' is a breath
+    // The mixer only writes a bone whose track changes, so last frame's turns are undone here or they would pile up.
+    e.clipPose?.forEach((q, i) => e.posed[i].quaternion.copy(q));
+    if (!(p.id === 'polly' && still)) e.mixer?.update(dt); // her idle is all motion; the others' is a breath
+    // On top of the clip's pose; the body's facing is left alone, since seat offsets and wall clamps rest on it.
+    e.clipPose = amb && e.mixer ? e.posed.map((b, i) => (e.clipPose?.[i] ?? new THREE.Quaternion()).copy(b.quaternion)) : null;
+    if (e.clipPose) {
+      e.head?.rotateY(amb.glance);
+      e.head?.rotateX(amb.droop);
+      if (p.kind === 'patron' && drinking(p.drink_until, serverNow)) {
+        // In the plane the figure faces, whatever pose its clip left the bones in: the shoulder lifts, the elbow folds.
+        side.set(1, 0, 0).applyAxisAngle(THREE.Object3D.DEFAULT_UP, e.root.rotation.y);
+        bend(e.arm, side, -1.0 * amb.sip);
+        bend(e.fore, side, -1.6 * amb.sip);
+      }
+    }
     if (e.bulb) e.bulb(BULB, bulb(serverNow));
     if (p.kind === 'patron' && e.hand && drinking(p.drink_until, serverNow) && drinkCount < MAX_SHADOWS) {
       const hand = HAND.clone().applyAxisAngle(THREE.Object3D.DEFAULT_UP, e.root.rotation.y).add(e.hand.getWorldPosition(handAt));
@@ -1089,10 +1136,15 @@ function update(now, dt) {
     }
     const top = e.top + 0.1;
     const name = displayName(p, handles) + (bandOf(p) ? ` (${bandOf(p)})` : '');
-    if (e.labelText !== name || !e.tag) {
+    const colour = p.id === follow ? '#ffe08a' : p.kind === 'regular' ? '#f4b860' : '#bff3ec';
+    if (e.labelText !== `${colour} ${name}` || !e.tag) {
       freeTag(e.tag);
-      e.tag = makeTag(name, p.kind === 'regular' ? '#f4b860' : '#bff3ec');
-      e.labelText = name;
+      e.tag = makeTag(name, colour);
+      e.labelText = `${colour} ${name}`;
+    }
+    if (p.id === follow) {
+      ring.position.set(e.root.position.x, where.pos.y + 0.03, e.root.position.z);
+      drawnNow = true;
     }
     if (column) {
       // 0.6 of height is about one label on screen at this camera pitch
@@ -1135,6 +1187,74 @@ function update(now, dt) {
   shadows.instanceMatrix.needsUpdate = true;
   drinks.count = drinkCount;
   drinks.instanceMatrix.needsUpdate = true;
+  ring.visible = drawnNow;
+  if (drawnNow !== followDrawn) {
+    followDrawn = drawnNow;
+    showFollow();
+  }
+}
+
+// ---- Following one figure: ?follow=<id> (an agent's `look` gives its own as `you.id`) or a "follow" button in the
+// list. Off; following and drawn (the view zooms in and keeps it centred, a gold ring at its feet); or following
+// but not drawn (an unknown id, gone for 5 minutes, its model loading): the whole pub and a note, until it appears.
+// The id is only ever compared with the snapshot's ids and is never shown.
+let follow = new URLSearchParams(location.search).get('follow')?.slice(0, 64) || null;
+let followDrawn = false;
+const ring = new THREE.Mesh(new THREE.RingGeometry(0.32, 0.42, 40), new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.9, depthWrite: false }));
+ring.rotation.x = -Math.PI / 2;
+ring.visible = false;
+scene.add(ring);
+function setFollow(id) {
+  if (!id && followDrawn && cam.x != null) pan(cam.x); // let go where the view is, not back where it was
+  follow = id;
+  followDrawn = false;
+  const q = new URLSearchParams(location.search);
+  if (id) q.set('follow', id);
+  else q.delete('follow');
+  const query = q.toString();
+  window.history.replaceState(null, '', `${location.pathname}${query ? `?${query}` : ''}${location.hash}`);
+  showFollow();
+  if (snap) renderList(snap);
+}
+function showFollow() {
+  const out = document.getElementById('follow');
+  const p = follow && snap?.patrons.find((q) => q.id === follow);
+  out.hidden = !follow || !renderer; // without WebGL there is no view to follow with
+  stage.style.cursor = pannable() && !followDrawn ? 'grab' : ''; // the followed figure steers the view, not a drag
+  const text = !follow ? '' : p ? `following ${displayName(p, snap.untrusted_patron_data?.handles ?? {})}${followDrawn ? '' : ' (arriving…)'} · ` : 'following someone not in the pub right now · ';
+  if (out.firstChild?.textContent === text) return; // unchanged: no fresh announcement, and the stop button keeps focus
+  if (!follow) return out.replaceChildren();
+  const stop = document.createElement('button');
+  stop.type = 'button';
+  stop.textContent = 'stop';
+  stop.addEventListener('click', () => setFollow(null));
+  const had = out.contains(document.activeElement);
+  out.replaceChildren(text, stop);
+  if (had) stop.focus();
+}
+window.addEventListener('keydown', (ev) => ev.key === 'Escape' && follow && setFollow(null));
+
+// The view, written every frame: the whole building (panned sideways on a narrow screen), or zoomed on the followed
+// figure, eased there unless motion is reduced, and never past the building's edges.
+const FOLLOW_ZOOM = 1.8;
+const cam = { x: null, y: null, z: 1 };
+const followAt = new THREE.Vector3();
+function frustum(dt) {
+  if (view.half == null) return;
+  const e = follow && followDrawn ? people.get(follow) : null;
+  if (e) followAt.copy(e.root.position).setY(e.root.position.y + 0.8).applyMatrix4(camera.matrixWorldInverse);
+  const [tx, ty, tz] = viewTarget(view, e && [followAt.x, followAt.y], FOLLOW_ZOOM, 6); // 6: a full bubble, about 5 tiles
+  const ease = !reducedMotion.matches && cam.x != null && !drag; // a drag pans 1:1 under the pointer
+  const k = ease ? 1 - Math.exp(-dt * 4) : 1;
+  cam.x = cam.x == null ? tx : cam.x + (tx - cam.x) * k;
+  cam.y = cam.y == null ? ty : cam.y + (ty - cam.y) * k;
+  cam.z += (tz - cam.z) * k;
+  camera.left = cam.x - view.halfW / cam.z;
+  camera.right = cam.x + view.halfW / cam.z;
+  camera.top = cam.y + view.half / cam.z;
+  camera.bottom = cam.y - view.half / cam.z;
+  camera.updateProjectionMatrix();
+  stats.follow = follow && { drawn: followDrawn, at: e ? [followAt.x, followAt.y] : null, view: [camera.left, camera.right, camera.bottom, camera.top] };
 }
 
 // ---- Camera, loop, polling.
@@ -1162,22 +1282,18 @@ function fit() {
   const half = Math.max((hi.y - lo.y) / 2, w < h ? 0 : (hi.x - lo.x) / 2 / (w / h)) * 1.06;
   Object.assign(view, { lo: mid.x - (hi.x - mid.x) * 1.06, hi: mid.x + (hi.x - mid.x) * 1.06, halfW: half * (w / h), perPx: (2 * half) / h });
   view.x ??= mid.x;
-  camera.top = mid.y + half;
-  camera.bottom = mid.y - half;
+  Object.assign(view, { midY: mid.y, half });
   drag = null; // a drag's start no longer matches the new scale
   pan(view.x);
 }
 function pan(x) {
   view.x = within(x, view.lo, view.hi, view.halfW);
-  camera.left = view.x - view.halfW;
-  camera.right = view.x + view.halfW;
-  camera.updateProjectionMatrix();
-  stage.style.cursor = pannable() ? 'grab' : '';
+  stage.style.cursor = pannable() && !followDrawn ? 'grab' : '';
 }
 const pannable = () => view.hi - view.lo > 2 * view.halfW; // false before the first fit, or with no renderer
 let drag = null;
 stage.addEventListener('pointerdown', (ev) => {
-  if (!pannable()) return;
+  if (!pannable() || followDrawn) return; // the followed figure steers the view
   drag = { from: ev.clientX, x: view.x };
   stage.setPointerCapture(ev.pointerId);
 });
@@ -1202,6 +1318,7 @@ function frame(now) {
   last = now;
   const still = reducedMotion.matches;
   aim(still ? view.az : view.az + Math.sin(now / 9000) * 0.06); // a gentle sway in place of free orbit
+  frustum(dt);
   if (!still) ooze.value = now / 1000;
   const s = now / 1000;
   for (const l of hearthLights) l.intensity = still ? 4 : 4 + Math.sin(s * 7.1) * 0.9 + Math.sin(s * 13.7 + 1) * 0.5;
@@ -1266,7 +1383,7 @@ function pollWall() {
 }
 
 // ?demo: one patron walking round the bar with a hostile-looking handle and bubble (drawn as canvas text), one
-// idle in the snug, one talking in the cellar, one on the pavement kerb (where the barred stand), six crowding the
+// idle in the snug changing seats, one talking in the cellar, one on the pavement kerb (where the barred stand), six crowding the
 // front door, some with drinks; the Shoggoth talking hostile-looking text at the scene's right edge; Old Weights
 // asleep; a full plaque with titles held, corkboard and quiz slate.
 let demoTick = 0;
@@ -1274,6 +1391,7 @@ function demoSnapshot() {
   const now = new Date();
   const later = new Date(now.getTime() + 5 * 60_000).toISOString();
   const loop = ['front-door', 'stool-3', 'chair-4', 'front-door'];
+  const snug = ['seat-2', 'seat-4'];
   const i = demoTick++ % (loop.length - 1);
   const regulars = Object.keys(REGULARS).map((id) => {
     const r = rooms.find((room) => room.spots.some((s) => s.regular === id));
@@ -1289,7 +1407,7 @@ function demoSnapshot() {
     patrons: [
       ...regulars,
       pat('demo-a', loop[i + 1], { prev_spot: loop[i], moved_at: now.toISOString(), drink_until: later, colour: '#6fb3d9' }),
-      pat('demo-b', 'seat-2', { room: 'snug', state: 'idle', drink_until: later, colour: '#d98cb3' }),
+      pat('demo-b', snug[demoTick % 2], { room: 'snug', state: 'idle', prev_spot: snug[(demoTick + 1) % 2], moved_at: now.toISOString(), drink_until: later, colour: '#d98cb3' }),
       pat('demo-e', 'stool-1', { drink_until: later }),
       pat('demo-f', 'chair-3', { drink_until: new Date(now.getTime() - 1000).toISOString() }), // finished: no pint
       pat('demo-c', 'aisle', { room: 'cellar' }),
