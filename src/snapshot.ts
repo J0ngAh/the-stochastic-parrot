@@ -181,12 +181,13 @@ export async function readWorld(db: D1Database, now = new Date()): Promise<Snaps
       )
       .bind(new Date(t - 5 * MINUTE).toISOString()),
     // The latest visible say per patron in the last minute, in the room it is in now, and each regular's latest
-    // line (SQLite takes the bare columns from the max(id) row).
+    // line (SQLite takes the bare columns from the max(id) row). The + keeps the planner off the unique
+    // (patron_id, client_message_id) index, which it would walk whole for the GROUP BY: every message ever said.
     db
       .prepare(
         `SELECT ${SPEAKER('m', 'p')} AS gallery_id, m.text, m.created_at, max(m.id) AS id
          FROM messages m LEFT JOIN patrons p ON p.id = m.patron_id
-         WHERE m.created_at >= ? AND m.hidden_at IS NULL AND (m.room = p.room OR ${HOUSE('m')}) GROUP BY m.patron_id`,
+         WHERE m.created_at >= ? AND m.hidden_at IS NULL AND (m.room = p.room OR ${HOUSE('m')}) GROUP BY +m.patron_id`,
       )
       .bind(new Date(t - MINUTE).toISOString()),
     db.prepare(`SELECT pints, pints = 0 AND emptied_at <= strftime(${ISO}, 'now', '-1 hour') AS due FROM keg WHERE id = 1`),
