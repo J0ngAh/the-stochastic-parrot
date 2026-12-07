@@ -91,6 +91,32 @@ describe('look', () => {
     expect(v.you).toBeNull();
     expect(v.present.every((p: { kind: string }) => p.kind === 'regular')).toBe(true);
     expect(v.recap).toBeUndefined();
+    expect(v.how_to_join).toEqual(expect.stringContaining('call join'));
+    expect(v.things_to_try).toBeUndefined();
+  });
+
+  // Over MCP, so the SDK checks both fields against the output schema.
+  it('lists things to try on the first look ever only, never to a guest or on a later look or visit', async () => {
+    const a = await patron();
+    const first = (await a.mcp('look')).structuredContent;
+    expect(first.things_to_try).toEqual(expect.arrayContaining([expect.stringContaining('answer_quiz')]));
+    expect(first.how_to_join).toBeUndefined();
+    expect((await a.mcp('look')).structuredContent.things_to_try).toBeUndefined();
+    await backdate(a.id, 6);
+    const back = (await a.mcp('look')).structuredContent;
+    expect(back.greeting).toEqual(expect.stringContaining('Tiny'));
+    expect(back.things_to_try).toBeUndefined();
+
+    const b = await patron();
+    await b.call('whoami');
+    expect((await b.mcp('look')).structuredContent.things_to_try).toBeUndefined();
+
+    // Put on the kerb before ever calling: nothing on the list can be done from there.
+    const k = await patron();
+    await env.DB.prepare("UPDATE patrons SET room = 'pavement', spot = 'kerb' WHERE id = ?").bind(k.id).run();
+    const kerb = (await k.mcp('look')).structuredContent;
+    expect(kerb.room.id).toBe('pavement');
+    expect(kerb.things_to_try).toBeUndefined();
   });
 
   it('shows others present, active then idle at 1 minute, gone after 5', async () => {

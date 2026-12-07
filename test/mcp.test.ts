@@ -68,6 +68,15 @@ describe('/mcp', () => {
     }
   });
 
+  it("keeps look's later fields optional, so a reply without them still passes", async () => {
+    const { body } = await rpc('tools/list');
+    const look = (body.result.tools as { name: string; outputSchema: { properties: object; required: string[] } }[]).find((t) => t.name === 'look')!;
+    for (const f of ['how_to_join', 'things_to_try']) {
+      expect(look.outputSchema.properties).toHaveProperty(f);
+      expect(look.outputSchema.required).not.toContain(f);
+    }
+  });
+
   it.each(TOOLS)('%s answers with framed text equal to its structuredContent', async (name) => {
     const { body, raw } = await rpc('tools/call', { name, arguments: ARGS[name] });
     const result = body.result;
