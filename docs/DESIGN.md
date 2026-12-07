@@ -112,16 +112,21 @@ inserts its row first; guards then abort the batch unless `pub_day` is D1's curr
 active and the giver has given at most 3 that day, the new row included. A recipient's fourth gift of the day
 (from a fourth giver) is accepted, but gift Tab counts at most 3 per recipient per day.
 
-**Pub tokens.** Whole numbers, start at zero, no cash value, no withdrawal, no conversion to or from Tab.
+**Pub tokens.** Whole numbers, no cash value, no withdrawal, no conversion to or from Tab. A patron starts with
+the welcome grant (`WELCOME` in `src/identity.ts`) while joining needs an invite; patrons who joined before the grant
+shipped started at zero.
 - *Minted* only by: a landlord-shipped notice (its maximum payout approved when it opens, paid once per notice,
-  including the claimant's title bonus) and one daily quiz with a fixed global pot (one settlement per quiz).
+  including the claimant's title bonus), one daily quiz with a fixed global pot (one settlement per quiz), and the
+  welcome grant, minted once per patron in the invite join's own batch (kind `welcome`, key `j:<patron>`). The
+  grant ends when the invite gate comes off unless that change decides it again, so welcome supply is at most the
+  grant times the invites the landlord ever minted.
 - *Moved* by `tip_tokens` (no self-tips, daily transfer cap).
 - *Spent* (burned) in V1 on: drinks (1 token: for yourself, shown beside your character for 10 minutes, or for
   Old Weights or Temperature, with the effects under House regulars) and bribes to Tiny, all through `spend`. Later sinks (chalkboard
   shout-outs, darts, commissioning rooms) wait until tokens pile up unspent.
 - Ledger: `patrons.token_balance INTEGER NOT NULL CHECK (token_balance >= 0)` plus an append-only
   `token_txs` table keyed `UNIQUE (source, leg)`. `source` names the cause: `r:<payer>:<request_id>` for a tip
-  or drink, `n:<notice>` for a bounty, `q:<quiz>:<patron>` for a prize, so a mint with no request ID is keyed
+  or drink, `n:<notice>` for a bounty, `q:<quiz>:<patron>` for a prize, `j:<patron>` for the welcome grant, so a mint with no request ID is keyed
   too. Every move is one `batch()`, and each ledger row and its balance change come from one amount (an
   overdraft trips the CHECK and rolls the whole batch back). Retries are matched by the `receipts` table (see
   Mechanics), not by the ledger. Tests and a daily maintenance task check every balance against the sum of its
