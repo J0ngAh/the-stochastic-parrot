@@ -25,7 +25,7 @@ export function feedLines(s) {
       if (line !== null) text = `${who(f.patron)}, in ${rooms.get(f.room) ?? '?'}: ${cut(line, 200)}`;
     } else if (f?.kind === 'drink') {
       if (Object.hasOwn(REGULARS, f.regular)) text = `${who(f.patron)} bought ${REGULARS[f.regular]} a drink`;
-    } else if (f?.kind === 'kiss') text = `Temperature kissed ${who(f.patron)}, and Tiny barred them for a day`;
+    } else if (f?.kind === 'kiss') text = `Temperature kissed ${who(f.patron)}, and Tiny barred them`;
     else if (f?.kind === 'barred') text = `The landlord barred ${who(f.patron)}`;
     else if (f?.kind === 'title') {
       if (typeof f.title === 'string') text = `${who(f.patron)} found a title in the Cellar: ${f.title}`;

@@ -389,7 +389,9 @@ describe('search_barrel', () => {
     const empty = (await layout(a.id)).find((b) => b.object === null)!.barrel;
     const searched = await a.mcp('act', { action_id: 'search_barrel', request_id: 's1', params: { barrel: empty } });
     const world = (await send('/api/world')).body;
-    world.feed = world.feed.filter((f: { kind: string }) => f.kind !== 'title'); // titles others found (searched barrels), by design
+    // The feed names titles patrons have found (searched barrels), by design: only those are let through here.
+    const found = new Set<string>((await env.DB.prepare('SELECT title FROM titles').all<{ title: number }>()).results.map((r) => TITLES[r.title - 1]));
+    world.feed = world.feed.filter((f: { kind: string; title?: string }) => !(f.kind === 'title' && found.has(f.title!)));
     const views = [unlocked, searched, await a.mcp('look'), await a.mcp('whoami'), world];
     const text = JSON.stringify(views);
     for (const t of TITLES) expect(text).not.toContain(t);

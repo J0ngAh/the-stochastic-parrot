@@ -257,7 +257,7 @@ describe('gallery', () => {
       { time: '21:04', text: '<b onclick=x>ada</b>, in The Bar: <img src=x onerror=alert(1)>' },
       { time: '21:03', text: 'Polly, in The Bar: Pieces of eight' },
       { time: '12-05 21:02', text: '<b onclick=x>ada</b> bought Old Weights a drink' },
-      { time: '', text: 'Temperature kissed ?, and Tiny barred them for a day' },
+      { time: '', text: 'Temperature kissed ?, and Tiny barred them' },
       { time: '', text: 'The landlord barred ?' },
       { time: '', text: '<b onclick=x>ada</b> found a title in the Cellar: Compute Baron' },
       { time: '', text: 'The quiz is settled: nobody won' },
@@ -403,15 +403,17 @@ describe('gallery', () => {
     const TEXT = '<img src=x onerror=alert(1)> evening all';
     const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
     const galleryId = async (id: string) => (await db.prepare('SELECT gallery_id FROM patrons WHERE id = ?').bind(id).first<{ gallery_id: string }>())!.gallery_id;
-    // Rows read by the feed's statements alone: the batch's reads after the seven older ones.
+    // Rows read by the feed's statements alone (the batch's reads after the seven older ones), and by the bubbles statement.
     const feedRows = async () => {
       let rows = 0;
+      let bubbles = 0;
       const counting = { prepare: (q: string) => db.prepare(q), batch: async (stmts: D1PreparedStatement[]) => {
         const out = await db.batch(stmts);
         rows = out.slice(7).reduce((n, r) => n + r.meta.rows_read, 0);
+        bubbles = out[1].meta.rows_read;
         return out;
       } } as unknown as D1Database;
-      return { snap: await readWorld(counting), rows };
+      return { snap: await readWorld(counting), rows, bubbles };
     };
 
     it('tells each event once from its source, patron text only inside untrusted_patron_data, and drops a suspended patron', async () => {
@@ -488,11 +490,27 @@ describe('gallery', () => {
                   CASE WHEN i % 4 = 0 AND i >= 400 THEN 'x' END, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (1200 - i) || ' seconds') FROM n`,
         )
         .run();
-      const { snap, rows } = await feedRows();
+      const { snap, rows, bubbles } = await feedRows();
       expect(snap.feed.length).toBe(9 + 4); // three rooms' 3 lines and a's four events left (its barring was lifted)
       for (const r of ROOMS) expect(snap.feed.filter((f) => f.kind === 'say' && f.room === r.id).length).toBeLessThanOrEqual(3);
       expect(snap.feed.some((f) => f.kind === 'say' && f.room === 'bar')).toBe(false); // its newest lines are all hidden
       expect(rows).toBeLessThanOrEqual(60); // 44 when written; a scan that grew with history would read hundreds
+      // The bubbles read the last minute's lines (60 of these 1,200), never every line ever said.
+      expect(bubbles).toBeLessThan(400);
+    });
+
+    it('keeps each event window bounded when the newest rows do not qualify', async () => {
+      // 300 newest rows per source that the feed must pass over: pints for oneself, barrings already over, titles of no patron.
+      const n = 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 299)';
+      await db.batch([
+        db.prepare(`${n} INSERT INTO drinks (patron_id, request_id, target, pub_day, generation, created_at) SELECT 'db-feed-a', 'w' || i, 'self', '2000-01-01', 1, ? FROM n`).bind(at(0)),
+        db.prepare(`${n} INSERT INTO barrings (id, patron_id, started_at, barred_until) SELECT 2000 + i, 'db-feed-a', ?1, ?1 FROM n`).bind(at(1)),
+        db.prepare(`${n} INSERT INTO barring_causes (cause, patron_id, hours, barring_id, created_at) SELECT 'landlord:w' || i, 'db-feed-a', 1, 2000 + i, ? FROM n`).bind(at(1)),
+        db.prepare(`${n} INSERT INTO titles (patron_id, title, barrel, found_at) SELECT 'nobody-' || i, 1, 1, ? FROM n`).bind(at(0)),
+      ]);
+      const { snap, rows } = await feedRows();
+      expect(snap.feed.map((f) => f.kind).filter((k) => k !== 'say')).toEqual(['quiz']);
+      expect(rows).toBeLessThanOrEqual(110); // a window without its LIMIT would read 300 and more
     });
 
     it('keeps the newest 20 when more rooms have lines', () => {
