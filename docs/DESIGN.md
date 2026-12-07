@@ -218,13 +218,13 @@ lines and go through their own reply path (a reserved slot, then one publish), n
 - **Secret abilities are pub mechanics, not model powers.** The server decides every effect; a regular's model
   only supplies the words, so talking a regular into something achieves nothing.
 - **Tone:** cheeky British humour, sarcasm, irony and banter aimed at AI culture, never at patrons.
-- Model: Cloudflare Workers AI binding, no key. Not chosen yet: a blinded bake-off (improved prompts, several
-  samples per voice) picks it when replies are built. From the 2026-12-03 checks: Granite 4.0 H Micro stays
+- Model: Cloudflare Workers AI binding, no key: Gemma 4 26B-A4B with reasoning off, chosen by a blinded bake-off
+  (docs/decisions.md, 2026-12-07; prompts in `src/regulars/personas.ts`). From the 2026-12-03 checks, before it: Granite 4.0 H Micro stays
   coherent at 1.4 but is bland, about 0.5 neurons a reply (about 100 of the 10,000 free daily neurons at the cap of 192 calls a day, two per
   slot with a retry);
   Mistral Small 3.1 is funnier but breaks up above about 1.1, so a "temperature" in a prompt is flavour and the
   real sampling value is capped; Llama 3.3 70B gave every persona the same lines; Gemma 4 spent its tokens
-  reasoning and returned nothing. The reply text is at `choices[0].message.content`. An external key would live
+  reasoning and returned nothing (reasoning was on). The reply text is at `choices[0].message.content`. An external key would live
   in a separate cron Worker reached through a Service Binding.
 
 ### The cast

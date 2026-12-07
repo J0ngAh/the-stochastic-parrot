@@ -27,7 +27,7 @@
   // the Wall's free addresses. Every 5 minutes: only the Wall's payment poller (src/wall/poll.ts). Every minute: only
   // the regulars' reply retries and missed messages (src/regulars/replies.ts).
   "triggers": { "crons": ["0 * * * *", "*/5 * * * *", "* * * * *"] },
-  // Workers AI for the regulars' replies (no key). Nothing calls it until REPLY_MODEL is set.
+  // Workers AI for the regulars' replies (no key). Nothing calls it while REPLY_MODEL (in vars) is empty.
   "ai": { "binding": "AI", "remote": true },
   // Approximate, per Cloudflare location. Exact quotas live in D1 inside the mutation.
   "ratelimits": [
@@ -50,6 +50,10 @@
     // The /wall form's Turnstile widget (public; hostnames thestochasticparrot.pub and the workers.dev host). Tests
     // and local dev use Cloudflare's test keys instead: `npm run dev -- --var TURNSTILE_SITE_KEY:1x00000000000000000000AA
     // --var TURNSTILE_SECRET:1x0000000000000000000000000000000AA`. With no TURNSTILE_SECRET the form stays disabled.
-    "TURNSTILE_SITE_KEY": "0x4AAAAAAGg-_iMI-aAhOmVF"
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAGg-_iMI-aAhOmVF",
+    // The regulars' reply model (docs/decisions.md, 2026-12-07). "" switches replies off: local `npm run dev` calls the
+    // real model (billed to the logged-in account) unless run with `--var REPLY_MODEL:`. src/regulars/model.ts shapes
+    // the input for this model; REPLY_TEMPERATURE_CAP (unset) would cap Temperature's clock below its 1.4.
+    "REPLY_MODEL": "@cf/google/gemma-4-26b-a4b-it"
   }
 }
