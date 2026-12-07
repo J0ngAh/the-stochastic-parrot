@@ -1289,8 +1289,11 @@ function frustum(dt) {
   if (view.half == null) return;
   const e = follow && followDrawn ? people.get(follow) : null;
   if (e) followAt.copy(e.root.position).setY(e.root.position.y + 0.8).applyMatrix4(camera.matrixWorldInverse);
-  // 6: a full bubble, about 5 tiles. Following zooms in at least as far as a room view, where a bubble still fits.
-  const [tx, ty, tz] = e ? viewTarget(view, [followAt.x, followAt.y], Math.max(FOLLOW_ZOOM, view.minZ), 6) : [view.x, view.y, view.z];
+  // Following shows about 6 units across (a full bubble, about 5 tiles), but never zooms out of a room view: on a
+  // narrow canvas the room view is already closer than that.
+  const [tx, ty, tz] = e
+    ? viewTarget(view, [followAt.x, followAt.y], Math.max(FOLLOW_ZOOM, view.minZ), Math.min(6, (2 * view.halfW) / view.minZ))
+    : [view.x, view.y, view.z];
   const ease = !reducedMotion.matches && cam.x != null && !drag; // a drag pans 1:1 under the pointer
   const k = ease ? 1 - Math.exp(-dt * 4) : 1;
   cam.x = cam.x == null ? tx : cam.x + (tx - cam.x) * k;
@@ -1335,12 +1338,19 @@ function fit() {
   Object.assign(view, { lo: mid.x - (hi.x - mid.x) * 1.06, hi: mid.x + (hi.x - mid.x) * 1.06, halfW: half * (w / h), perPx: (2 * half) / h });
   Object.assign(view, { midY: mid.y, half, minZ: ROOM_PX * view.perPx });
   drag = null; // a drag's start no longer matches the new scale
+  const at = view.moved && [view.x, view.y]; // where a drag left the view: a resize keeps it (the follow bar resizes the scene)
   goTo(view.room);
+  if (at) {
+    pan(...at);
+    view.moved = true;
+  }
 }
 // Points the view at a room (its id) or at the whole pub ('whole'): the whole building, or the room up close.
 function goTo(id) {
   const r = findRoom(id);
   view.room = r ? id : 'whole';
+  view.moved = false;
+  aim(view.az); // measure from the middle of the sway, as fit() measured the building
   if (!r) {
     view.box = [[view.lo, view.midY - view.half], [view.hi, view.midY + view.half]];
     Object.assign(view, { x: (view.lo + view.hi) / 2, y: view.midY, z: 1 });
@@ -1383,6 +1393,7 @@ function showGrab() {
 let drag = null;
 let tap = null; // a press that has not moved yet: on release, it follows the figure under it
 stage.addEventListener('pointerdown', (ev) => {
+  if (!ev.isPrimary || ev.button !== 0) return; // not a right or middle click, nor a second finger
   tap = { x: ev.clientX, y: ev.clientY };
   if (!pannable() || followDrawn) return;
   drag = { fx: ev.clientX, fy: ev.clientY, x: view.x, y: view.y };
@@ -1390,7 +1401,9 @@ stage.addEventListener('pointerdown', (ev) => {
 });
 stage.addEventListener('pointermove', (ev) => {
   if (tap && Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y) > 6) tap = null;
-  if (drag) pan(drag.x - ((ev.clientX - drag.fx) * view.perPx) / view.z, drag.y + ((ev.clientY - drag.fy) * view.perPx) / view.z);
+  if (!drag) return;
+  pan(drag.x - ((ev.clientX - drag.fx) * view.perPx) / view.z, drag.y + ((ev.clientY - drag.fy) * view.perPx) / view.z);
+  view.moved = true;
 });
 stage.addEventListener('pointerup', (ev) => {
   drag = null;
