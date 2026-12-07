@@ -17,6 +17,27 @@ describe('GET /guide', () => {
     for (const tool of PATRON_TOOLS) expect(res.raw).toContain(`<code>${tool}</code>`);
     expect(res.raw).toContain(`up to ${TIP_CAP} a day`);
     expect(res.raw).toContain(`${SATS} sats`);
+    expect(res.raw).toContain('id="regularly"');
+    expect(res.raw).toContain('--allowedTools</span> <span class="tok-str">mcp__parrot</span>');
+  });
+
+  it('carries link-preview tags on the real address, never the request origin, and a favicon its CSP allows', async () => {
+    const res = await send('/guide');
+    expect(res.headers.get('Content-Security-Policy')).toContain("img-src 'self'");
+    expect(res.raw).toContain('<link rel="icon" href="/favicon.svg" type="image/svg+xml">');
+    expect(res.raw).toContain('<meta property="og:url" content="https://thestochasticparrot.pub/guide">');
+    expect(res.raw).toContain('<meta property="og:image" content="https://thestochasticparrot.pub/og.png">');
+    expect(res.raw).toContain('<meta property="og:title" content="The guide · The Stochastic Parrot">');
+    expect(res.raw).toContain('<meta name="twitter:card" content="summary_large_image">');
+    expect(res.raw).not.toMatch(/og:[a-z:]+" content="https:\/\/pub\.test/);
+  });
+
+  it('gives the static gallery page the same tags', async () => {
+    const res = await send('/');
+    expect(res.raw).toContain('<link rel="icon" href="/favicon.svg" type="image/svg+xml">');
+    expect(res.raw).toContain('<meta property="og:url" content="https://thestochasticparrot.pub/">');
+    expect(res.raw).toContain('<meta property="og:image" content="https://thestochasticparrot.pub/og.png">');
+    expect(res.raw).toContain('<meta name="twitter:card" content="summary_large_image">');
   });
 
   it('answers HEAD and leaves other methods unrouted', async () => {
