@@ -90,6 +90,17 @@ describe("Tiny's greeting", () => {
     expect((await a.mcp('go', { destination_id: 'stool-2' })).structuredContent.greeting).toBeUndefined();
   });
 
+  it('is not given on the kerb: a barred patron coming back is not let in', async () => {
+    const a = await patron();
+    await a.call('look');
+    await db.prepare('INSERT INTO barrings (patron_id, started_at, barred_until) VALUES (?, ?, ?)').bind(a.id, ago(60), ago(-60)).run();
+    await set(a.id, "room = 'pavement', spot = 'kerb', prev_spot = NULL");
+    await backdate(a.id, 6);
+    const v = (await a.mcp('look')).structuredContent;
+    expect(v.barring).toBeDefined();
+    expect(v.greeting).toBeUndefined();
+  });
+
   it('is not given when the first call of the visit was not a look', async () => {
     const a = await patron();
     await a.call('look');
@@ -140,10 +151,11 @@ describe("Polly's secret: ask_polly", () => {
   it('row 73: never surfaces or counts a Cellar line, a hidden line, or replies that are hidden, in the Cellar, suspended, the house or the subject', async () => {
     const [a, b, c, gone] = [await patron(), await patron(), await patron(), await patron()];
     await set(gone.id, "status = 'suspended'");
-    const plain = await line(b.id, 'PLAIN-LINE', { at: ago(5) });
-    const cellar = await line(b.id, 'CELLAR-LINE', { room: 'cellar', at: ago(4) });
-    const hidden = await line(b.id, 'HIDDEN-LINE', { hidden: true, at: ago(3) });
-    const padded = await line(b.id, 'PADDED-LINE', { at: ago(2) });
+    // PADDED-LINE comes first, so it wins any tie: one leaked reply of any kind would put it ahead of PLAIN-LINE.
+    const padded = await line(b.id, 'PADDED-LINE', { at: ago(5) });
+    const plain = await line(b.id, 'PLAIN-LINE', { at: ago(4) });
+    const cellar = await line(b.id, 'CELLAR-LINE', { room: 'cellar', at: ago(3) });
+    const hidden = await line(b.id, 'HIDDEN-LINE', { hidden: true, at: ago(2) });
     await replies(plain, [c.id], 1);
     await replies(cellar, [c.id], 5, { room: 'cellar' });
     await replies(hidden, [c.id], 5);

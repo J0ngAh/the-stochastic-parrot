@@ -524,9 +524,10 @@ function rowsOf(results: D1Result[], withRecap: boolean): Rows {
 }
 
 // Tiny's greeting goes on the view of the first call of a visit (look or go), judged from the gate's row: new, or
-// back after 5 minutes away. A visit that starts with any other call is not greeted.
+// back after 5 minutes away. A visit that starts with any other call is not greeted, nor one that comes back to the
+// kerb: every greeting lets the patron in, and a barred patron is never let in.
 const greeting = (p: Patron, c: Clock, rows: Rows) =>
-  isGone(p, c) ? `greet:${rows.me!.gallery_id}:${p.last_active_at ?? 'new'}` : undefined;
+  isGone(p, c) && rows.me!.room !== KERB.room ? `greet:${rows.me!.gallery_id}:${p.last_active_at ?? 'new'}` : undefined;
 
 export async function guestLook(): Promise<CallToolResult> {
   const house = (await env.DB.prepare(HOUSE_ROW).bind(null).first<House>())!;

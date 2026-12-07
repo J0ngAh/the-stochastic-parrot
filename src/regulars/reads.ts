@@ -40,7 +40,7 @@ const KNOWN_FOR = `WITH s AS (SELECT id, gallery_id, handle FROM patrons WHERE g
 // on room keeps the first-words walk in id order, so it stops at the first line in scope.
 const HISTORY_ROW = `SELECT ${OLD_WEIGHTS} AS old_weights,
   (SELECT json_object('id', gallery_id, 'handle', handle, 'at', created_at) FROM patrons
-    WHERE status = 'active' ORDER BY created_at, id LIMIT 1) AS first_patron,
+    WHERE status = 'active' AND last_active_at IS NOT NULL ORDER BY created_at, id LIMIT 1) AS first_patron,
   (SELECT json_object('message_id', m.id, 'id', p.gallery_id, 'handle', p.handle, 'room', m.room, 'at', m.created_at, 'text', m.text)
     FROM messages m JOIN patrons p ON p.id = m.patron_id AND p.status = 'active'
     WHERE m.hidden_at IS NULL AND +m.room IN (${OPEN}) ORDER BY m.id LIMIT 1) AS first_words,
