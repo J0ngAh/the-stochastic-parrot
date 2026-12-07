@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from './boards.js';
+import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, pick, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from './boards.js';
 import { plan } from './roster.js';
 import { copyLink, renderFeed } from './feed.js';
 
@@ -20,6 +20,10 @@ const BPX = 160; // board canvas pixels per world unit
 const KEG_FILL = { full: 1, low: 0.3, empty: 0 };
 const HEX = /^#[0-9a-f]{6}$/i;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+// A room view draws at least this many CSS px per world unit, so a standing figure is over 80 px tall at any size; a
+// room bigger than that view is shown around its focus (in tiles from the room's corner), where its people gather.
+const ROOM_PX = 90;
+const ROOM_FOCUS = { bar: [8, 2], snug: [6, 2], cellar: [5.5, 2], pavement: [2, 5.5] };
 
 // Server-owned display names of the house regulars. Each one's figure is assets/regulars/<id>.glb.
 const REGULARS = {
@@ -84,7 +88,7 @@ try {
 }
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x17110c);
+scene.background = new THREE.Color(0x0e0a07);
 const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 200);
 const sun = new THREE.DirectionalLight(0xffe2b0, 1.6);
 sun.position.set(-6, 14, 8);
@@ -235,16 +239,26 @@ const corner = new THREE.Vector3();
 const TAG_BELOW = new THREE.Vector3(0, -0.15, 0.45); // a name sits just below and in front of its figure
 const tagAt = new THREE.Vector3();
 const bubbleAt = new THREE.Vector3();
+// Names and bubbles drawn this frame at `textScale` of their size in the world: up close (a room view, following) they
+// shrink so their letters stay at most TEXT_MAX of their canvas size on screen, and a bubble fits a phone.
+const TEXT_MAX = 0.55;
+let textScale = 1;
+const signs = new Set(); // the scene's own text sprites (room names, the Cellar's lock, the keg), sized the same way
+function sizeText(s) {
+  const { width, height } = s.material.map.image;
+  s.scale.set((width / PX) * textScale, (height / PX) * textScale, 1);
+}
 // Shows a tag this frame at `pos`, anchored at `center` like Sprite.center, facing the camera.
 function placeTag(t, pos, cx, cy) {
   if (t.sprite) {
     t.sprite.visible = true;
     t.sprite.center.set(cx, cy);
     t.sprite.position.copy(pos);
+    sizeText(t.sprite);
     return;
   }
-  const w = t.w / PX;
-  const h = 38 / PX;
+  const w = (t.w / PX) * textScale;
+  const h = (38 / PX) * textScale;
   const p = tags.geo.attributes.position;
   const uv = tags.geo.attributes.uv;
   const i = tags.quads++ * 4;
@@ -350,6 +364,7 @@ function buildRooms() {
     name.center.set(0, 0);
     name.position.copy(P(r.origin.x + 0.2, r.origin.y + r.size.h - 0.2)).setY(floorY(r) + 0.05);
     scene.add(name);
+    signs.add(name);
     if (r.access === 'cellar') {
       const lid = new THREE.Mesh(new THREE.PlaneGeometry(r.size.w, r.size.h), new THREE.MeshBasicMaterial({ color: 0x08060a, transparent: true, opacity: 0.45 }));
       lid.rotation.x = -Math.PI / 2;
@@ -358,6 +373,7 @@ function buildRooms() {
       const note = labelSprite('Locked: Cellar access only', '#e8d49a');
       note.position.copy(P(r.origin.x + r.size.w * 0.65, r.origin.y + r.size.h - 0.4)).setY(0.3); // clear of its spots, so it never hides a visitor
       scene.add(note);
+      signs.add(note);
     }
   }
 }
@@ -834,7 +850,10 @@ function showKeg(level) {
   const bar = findRoom('bar');
   const cell = bar?.tiles.find((t) => t.sprite.join(',') === '22,4');
   if (!cell || kegGauge?.level === level) return;
-  if (kegGauge) disposeSprite(kegGauge.sprite);
+  if (kegGauge) {
+    disposeSprite(kegGauge.sprite);
+    signs.delete(kegGauge.sprite);
+  }
   const fill = Object.hasOwn(KEG_FILL, level) ? KEG_FILL[level] : 0;
   const sprite = textSprite((g, w, h) => {
     g.fillStyle = 'rgba(16,10,6,0.82)';
@@ -855,6 +874,7 @@ function showKeg(level) {
   sprite.position.copy(at(bar, cell)).setY(1.15);
   scene.add(sprite);
   kegGauge = { level, sprite };
+  signs.add(sprite);
 }
 
 // ---- Snapshot state.
@@ -887,88 +907,90 @@ function position(p, room, now) {
 const displayName = (p, handles) =>
   p.kind === 'regular' ? REGULARS[p.id]?.name ?? p.id : Object.hasOwn(handles, p.id) ? cut(handles[p.id], 18) : '?';
 
-// The same people as text, for screen readers and for browsers without WebGL.
+const el = (tag, className, text) => {
+  const e = document.createElement(tag);
+  if (className) e.className = className;
+  if (text != null) e.textContent = text;
+  return e;
+};
+
+// The same people as text, for screen readers and for browsers without WebGL: visitors, then the house regulars,
+// each with the room and place the scene shows them in.
 function renderList(s) {
   const handles = s.untrusted_patron_data?.handles ?? {};
   const list = document.getElementById('who-list');
   const was = list.contains(document.activeElement) ? document.activeElement : null;
   let refocus = null; // the rebuilt button to hand keyboard focus back to, once it is on the page
-  list.replaceChildren();
-  for (const r of rooms) {
-    const here = s.patrons.filter((p) => p.room === r.id);
-    const li = document.createElement('li');
-    li.textContent = `${r.name}${r.access === 'cellar' ? ' (locked to most)' : ''}: ${here.length ? '' : 'nobody'}`;
-    if (here.length) {
-      const ul = document.createElement('ul');
-      for (const p of here) {
-        const item = document.createElement('li');
-        const spot = findSpot(r, p.spot);
-        item.textContent = `${displayName(p, handles)}${p.kind === 'regular' ? ' (regular)' : ''}, ${spot?.kind === 'seat' ? 'sitting at' : 'at'} ${p.spot}${p.state === 'idle' ? ', idle' : ''}${bandOf(p) ? `, ${bandOf(p)}` : ''} `;
-        if (renderer) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.textContent = p.id === follow ? 'unfollow' : 'follow';
-          btn.followId = p.id;
-          btn.addEventListener('click', () => setFollow(p.id === follow ? null : p.id));
-          item.append(btn);
-          if (p.id === was?.followId) refocus = btn;
-        }
-        if (p.kind === 'patron') {
-          const copy = copyLink(p.id);
-          item.append(' ', copy);
-          if (p.id === was?.copyId) refocus = copy;
-        }
-        ul.append(item);
+  const order = (p) => rooms.findIndex((r) => r.id === p.room);
+  const groups = [['patron', 'Visiting'], ['regular', 'House regulars']].map(([kind, title]) => {
+    const here = s.patrons.filter((p) => p.kind === kind).sort((a, b) => order(a) - order(b));
+    const ul = el('ul', 'roster-list');
+    for (const p of here) {
+      const r = findRoom(p.room);
+      const spot = findSpot(r, p.spot);
+      const row = el('li', `roster-row${p.id === follow ? ' is-following' : ''}`);
+      const who = el('div', 'roster-who');
+      const where = `${r ? `${r.name}${r.access === 'cellar' ? ' (locked to most)' : ''}` : '?'} · ${spot?.kind === 'seat' ? 'sitting at' : 'at'} ${p.spot}`;
+      who.append(el('span', 'roster-name', displayName(p, handles)), el('span', 'roster-room', `${where}${p.state === 'idle' ? ' · idle' : ''}${bandOf(p) ? ` · ${bandOf(p)}` : ''}`));
+      const actions = el('div', 'roster-actions');
+      if (renderer) {
+        const btn = el('button', `mini-btn${p.id === follow ? ' is-active' : ''}`, p.id === follow ? 'Following' : 'Follow');
+        btn.type = 'button';
+        btn.setAttribute('aria-pressed', String(p.id === follow));
+        btn.followId = p.id;
+        btn.addEventListener('click', () => setFollow(p.id === follow ? null : p.id));
+        actions.append(btn);
+        if (p.id === was?.followId) refocus = btn;
       }
-      li.append(ul);
+      if (p.kind === 'patron') {
+        const copy = copyLink(p.id, displayName(p, handles));
+        actions.append(copy);
+        if (p.id === was?.copyId) refocus = copy;
+      }
+      row.append(who, actions);
+      ul.append(row);
     }
-    list.append(li);
-  }
+    if (!here.length) ul.append(el('li', 'roster-row quiet-empty', 'Nobody'));
+    return [el('p', 'roster-group-label', `${title} (${here.length})`), ul];
+  });
+  list.replaceChildren(...groups.flat());
+  document.getElementById('who-count').textContent = `${s.patrons.length} in the pub`;
   refocus?.focus();
 }
 
 // The boards as text, for screen readers, small screens and browsers without WebGL.
 function renderBoards(s) {
-  const out = document.getElementById('boards-text');
-  out.replaceChildren();
-  const add = (tag, text) => {
-    const el = document.createElement(tag);
-    el.textContent = text;
-    out.append(el);
-    return el;
-  };
-  const quiz = quizSlate(s);
-  add('p', quiz ? `Quiz: ${quiz.question}${quiz.closes ? ` (closes ${quiz.closes})` : ''}` : 'Quiz: none today');
   const rows = plaqueRows(s);
-  add('p', rows.length ? 'The Tab, top ten:' : 'The Tab: nobody yet');
-  if (rows.length) {
-    const ol = add('ol', '');
-    for (const r of rows) {
-      const li = document.createElement('li');
-      li.textContent = `${cut(r.name, 40)}: ${r.tab}${r.titles ? `, ${r.titles} of 7 titles` : ''}`;
-      ol.append(li);
-    }
-  }
-  const cards = noticeCards(s);
-  add('p', cards.length ? 'The corkboard:' : 'The corkboard: nothing pinned');
-  if (cards.length) {
-    const ul = add('ul', '');
-    for (const c of cards) {
-      const li = document.createElement('li');
-      li.textContent = `${cut(c.title, 80)}: ${c.bounty} tokens, ${c.state}`;
-      ul.append(li);
-    }
-  }
+  document.getElementById('plaque').hidden = !rows.length;
+  document.getElementById('plaque-empty').hidden = Boolean(rows.length);
+  document.getElementById('plaque-rows').replaceChildren(
+    ...rows.map((r) => {
+      const tr = el('tr');
+      tr.append(el('td', 'plaque-rank', String(r.rank).padStart(2, '0')), el('td', 'plaque-name', cut(r.name, 40)), el('td', 'num', String(r.tab)), el('td', 'num', r.titles ? `${r.titles}/7` : ''));
+      return tr;
+    }),
+  );
+  const cards = noticeCards(s).map((c) => {
+    const li = el('li', 'job-item');
+    const top = el('div', 'job-top');
+    top.append(el('h3', 'job-title', cut(c.title, 80)), el('span', 'job-bounty', `${c.bounty} TOKENS`));
+    li.append(top, el('div', 'job-meta', c.state));
+    return li;
+  });
+  document.getElementById('cork').replaceChildren(...(cards.length ? cards : [el('li', 'quiet-empty', 'Nothing pinned')]));
+  const quiz = quizSlate(s);
+  document.getElementById('quiz-question').textContent = quiz ? `“${quiz.question}”` : '';
+  for (const id of ['quiz-question', 'quiz-details']) document.getElementById(id).hidden = !quiz;
+  document.getElementById('quiz-empty').hidden = Boolean(quiz);
+  document.getElementById('quiz-closes').hidden = !quiz?.closes;
+  document.querySelector('#quiz-closes strong').textContent = quiz?.closes ?? '';
   if (!wallNow) return; // not read yet
-  add('p', wallNow.length ? 'The Wall, newest first:' : 'The Wall: nothing on it yet');
-  if (wallNow.length) {
-    const ul = add('ul', '');
-    for (const b of wallNow) {
-      const li = document.createElement('li');
-      li.textContent = `${b.name}: ${b.message}`;
-      ul.append(li);
-    }
-  }
+  const bricks = wallNow.slice(0, 3).map((b) => {
+    const li = el('li', 'wall-item');
+    li.append(el('p', 'wall-msg', b.message), el('span', 'wall-author', b.name));
+    return li;
+  });
+  document.getElementById('wall').replaceChildren(...(bricks.length ? bricks : [el('li', 'quiet-empty', 'Nothing on it yet')]));
 }
 
 function onSnapshot(s) {
@@ -1023,6 +1045,8 @@ function onSnapshot(s) {
 
 function update(now, dt) {
   tags.quads = 0;
+  textScale = Math.min(1, (TEXT_MAX * PX * view.perPx) / cam.z); // view.perPx / cam.z: world units per CSS px
+  for (const s of signs) sizeText(s);
   right.setFromMatrixColumn(camera.matrixWorld, 0);
   up.setFromMatrixColumn(camera.matrixWorld, 1);
   if (!snap) return;
@@ -1155,7 +1179,7 @@ function update(now, dt) {
     }
     if (column) {
       // 0.6 of height is about one label on screen at this camera pitch
-      placeTag(e.tag, tagAt.set(column.x, column.y + 1.4 - n * 0.6, column.z), column.side > 0 ? 0 : 1, 0.5);
+      placeTag(e.tag, tagAt.set(column.x, column.y + 1.4 - n * 0.6 * textScale, column.z), column.side > 0 ? 0 : 1, 0.5);
     } else {
       placeTag(e.tag, tagAt.copy(e.root.position).add(TAG_BELOW), 0.5, 0.5);
     }
@@ -1173,12 +1197,14 @@ function update(now, dt) {
       // 1/16 steps) to keep pointing at the speaker; never past the speaker, so an off-screen speaker's stays off.
       bubbleAt.copy(e.root.position).setY(e.root.position.y + top);
       const x = tagAt.copy(bubbleAt).applyMatrix4(camera.matrixWorldInverse).x;
+      sizeText(e.bubble);
       const tail = Math.round(slide(x, camera.left, camera.right, e.bubble.scale.x) * 16) / 16;
       if (tail !== e.bubbleTail) {
         disposeSprite(e.bubble);
         e.bubble = bubbleSprite(shown, p.kind === 'regular', tail);
         scene.add(e.bubble);
         e.bubbleTail = tail;
+        sizeText(e.bubble);
       }
       e.bubble.position.copy(bubbleAt);
     }
@@ -1201,9 +1227,10 @@ function update(now, dt) {
   }
 }
 
-// ---- Following one figure: ?follow=<id> (an agent's `look` gives its own as `you.id`) or a "follow" button in the
-// list. Off; following and drawn (the view zooms in and keeps it centred, a gold ring at its feet); or following
-// but not drawn (an unknown id, gone for 5 minutes, its model loading): the whole pub and a note, until it appears.
+// ---- Following one figure: ?follow=<id> (an agent's `look` gives its own as `you.id`), a "follow" button in the
+// list, or a click on the figure. Off; following and drawn (the view zooms in and keeps it centred, a gold ring at its
+// feet); or following but not drawn (an unknown id, gone for 5 minutes, its model loading): the chosen view and a
+// note, until it appears.
 // The id is only ever compared with the snapshot's ids and is never shown.
 let follow = new URLSearchParams(location.search).get('follow')?.slice(0, 64) || null;
 let followDrawn = false;
@@ -1226,23 +1253,30 @@ function setFollow(id) {
 function showFollow() {
   const out = document.getElementById('follow');
   const p = follow && snap?.patrons.find((q) => q.id === follow);
-  out.hidden = !follow || !renderer; // without WebGL there is no view to follow with
+  out.classList.toggle('is-active', Boolean(follow && renderer)); // without WebGL there is no view to follow with
   stage.style.cursor = pannable() && !followDrawn ? 'grab' : ''; // the followed figure steers the view, not a drag
-  const text = !follow ? '' : p ? `following ${displayName(p, snap.untrusted_patron_data?.handles ?? {})}${followDrawn ? '' : ' (arriving…)'} · ` : 'following someone not in the pub right now · ';
-  if (out.firstChild?.textContent === text) return; // unchanged: no fresh announcement, and the stop button keeps focus
+  showRoom();
+  const name = p ? displayName(p, snap.untrusted_patron_data?.handles ?? {}) : '';
+  const parts = p ? ['Following ', name, followDrawn ? ` in ${findRoom(p.room)?.name ?? '?'}` : ' (arriving…)'] : ['Following someone not in the pub right now'];
   if (!follow) return out.replaceChildren();
-  const stop = document.createElement('button');
+  if (out.firstChild?.textContent === parts.join('')) return; // unchanged: no fresh announcement, and Stop keeps focus
+  const who = el('span', 'follow-bar-who');
+  who.append(...parts.map((t, i) => (i % 2 ? el('strong', null, t) : t)));
+  const stop = el('button', 'follow-stop-btn', 'Stop');
   stop.type = 'button';
-  stop.textContent = 'stop';
   stop.addEventListener('click', () => setFollow(null));
   const had = out.contains(document.activeElement);
-  out.replaceChildren(text, stop);
+  out.replaceChildren(who, stop);
   if (had) stop.focus();
+}
+// The camera bar shows the room in view as pressed; none while the view follows a figure.
+function showRoom() {
+  for (const b of document.querySelectorAll('.room-btn')) b.setAttribute('aria-pressed', String(!followDrawn && b.dataset.room === view.room));
 }
 window.addEventListener('keydown', (ev) => ev.key === 'Escape' && follow && setFollow(null));
 
-// The view, written every frame: the whole building (panned sideways on a narrow screen), or zoomed on the followed
-// figure, eased there unless motion is reduced, and never past the building's edges.
+// The view, written every frame: the chosen one (a room up close or the whole building, panned sideways by a drag),
+// or zoomed on the followed figure, eased there unless motion is reduced, and never past the building's edges.
 const FOLLOW_ZOOM = 1.8;
 const cam = { x: null, y: null, z: 1 };
 const followAt = new THREE.Vector3();
@@ -1250,7 +1284,8 @@ function frustum(dt) {
   if (view.half == null) return;
   const e = follow && followDrawn ? people.get(follow) : null;
   if (e) followAt.copy(e.root.position).setY(e.root.position.y + 0.8).applyMatrix4(camera.matrixWorldInverse);
-  const [tx, ty, tz] = viewTarget(view, e && [followAt.x, followAt.y], FOLLOW_ZOOM, 6); // 6: a full bubble, about 5 tiles
+  // 6: a full bubble, about 5 tiles. Following zooms in at least as far as a room view, where a bubble still fits.
+  const [tx, ty, tz] = e ? viewTarget(view, [followAt.x, followAt.y], Math.max(FOLLOW_ZOOM, view.minZ), 6) : [view.x, view.y, view.z];
   const ease = !reducedMotion.matches && cam.x != null && !drag; // a drag pans 1:1 under the pointer
   const k = ease ? 1 - Math.exp(-dt * 4) : 1;
   cam.x = cam.x == null ? tx : cam.x + (tx - cam.x) * k;
@@ -1265,47 +1300,91 @@ function frustum(dt) {
 }
 
 // ---- Camera, loop, polling.
-const view = { az: 0.42, el: 0.78 };
+const view = { az: 0.42, el: 0.78, room: 'bar', z: 1 }; // the pub opens on the Bar, up close
 function aim(az) {
   camera.position.set(Math.sin(az) * 40, Math.sin(view.el) * 40, Math.cos(az) * 40);
   camera.lookAt(0, 0, 0);
   camera.updateMatrixWorld();
 }
-// Fit the frustum to the building's box as seen from the middle of the sway, with a margin for the sway.
+// The x and y extent, in camera space, of a box of the world from (x0, y0, z0) to (x1, y1, z1).
+function extent(x0, x1, y0, y1, z0, z1) {
+  const lo = new THREE.Vector2(Infinity, Infinity);
+  const hi = new THREE.Vector2(-Infinity, -Infinity);
+  for (const x of [x0, x1]) for (const y of [y0, y1]) for (const z of [z0, z1]) {
+    const v = new THREE.Vector3(x, y, z).applyMatrix4(camera.matrixWorldInverse);
+    lo.min(new THREE.Vector2(v.x, v.y));
+    hi.max(new THREE.Vector2(v.x, v.y));
+  }
+  return [lo, hi];
+}
+// Fit the frustum to the building's box as seen from the middle of the sway, with a margin for the sway, then frame
+// the chosen view (a room, or the whole pub) in it.
 function fit() {
   const w = stage.clientWidth || 800;
   const h = stage.clientHeight || 500;
   renderer.setSize(w, h, false);
   aim(view.az);
-  const lo = new THREE.Vector2(Infinity, Infinity);
-  const hi = new THREE.Vector2(-Infinity, -Infinity);
-  for (const x of [-WT / 2, WT / 2]) for (const y of [-Math.max(0, ...Object.values(SUNK)), 2.6]) for (const z of [-HT / 2, HT / 2]) {
-    const v = new THREE.Vector3(x, y, z).applyMatrix4(camera.matrixWorldInverse);
-    lo.min(new THREE.Vector2(v.x, v.y));
-    hi.max(new THREE.Vector2(v.x, v.y));
-  }
+  const [lo, hi] = extent(-WT / 2, WT / 2, -Math.max(0, ...Object.values(SUNK)), 2.6, -HT / 2, HT / 2);
   const mid = lo.clone().add(hi).multiplyScalar(0.5);
-  // A portrait screen fills its height and pans sideways, so the figures and names stay readable on a phone.
-  const half = Math.max((hi.y - lo.y) / 2, w < h ? 0 : (hi.x - lo.x) / 2 / (w / h)) * 1.06;
+  const half = Math.max((hi.y - lo.y) / 2, (hi.x - lo.x) / 2 / (w / h)) * 1.06;
   Object.assign(view, { lo: mid.x - (hi.x - mid.x) * 1.06, hi: mid.x + (hi.x - mid.x) * 1.06, halfW: half * (w / h), perPx: (2 * half) / h });
-  view.x ??= mid.x;
-  Object.assign(view, { midY: mid.y, half });
+  Object.assign(view, { midY: mid.y, half, minZ: ROOM_PX * view.perPx });
   drag = null; // a drag's start no longer matches the new scale
+  goTo(view.room);
+}
+// Points the view at a room (its id) or at the whole pub ('whole'): the whole building, or the room up close.
+function goTo(id) {
+  const r = findRoom(id);
+  view.room = r ? id : 'whole';
+  if (!r) Object.assign(view, { x: (view.lo + view.hi) / 2, y: view.midY, z: 1 });
+  else {
+    const [lo, hi] = extent(P(r.origin.x, 0).x, P(r.origin.x + r.size.w, 0).x, floorY(r), floorY(r) + 2.2, P(0, r.origin.y).z, P(0, r.origin.y + r.size.h).z);
+    const [fx, fz] = ROOM_FOCUS[id] ?? [r.size.w / 2, r.size.h / 2];
+    const focus = P(r.origin.x + fx, r.origin.y + fz).setY(floorY(r) + 0.8).applyMatrix4(camera.matrixWorldInverse);
+    [view.x, view.y, view.z] = roomView(view, [lo.x, lo.y], [hi.x, hi.y], [focus.x, focus.y], view.minZ);
+  }
   pan(view.x);
+  showRoom();
 }
 function pan(x) {
-  view.x = within(x, view.lo, view.hi, view.halfW);
+  view.x = within(x, view.lo, view.hi, view.halfW / view.z);
   stage.style.cursor = pannable() && !followDrawn ? 'grab' : '';
 }
-const pannable = () => view.hi - view.lo > 2 * view.halfW; // false before the first fit, or with no renderer
+const pannable = () => view.hi - view.lo > (2 * view.halfW) / view.z; // false before the first fit, or with no renderer
 let drag = null;
+let tap = null; // a press that has not moved yet: on release, it follows the figure under it
 stage.addEventListener('pointerdown', (ev) => {
+  tap = { x: ev.clientX, y: ev.clientY };
   if (!pannable() || followDrawn) return; // the followed figure steers the view
   drag = { from: ev.clientX, x: view.x };
   stage.setPointerCapture(ev.pointerId);
 });
-stage.addEventListener('pointermove', (ev) => drag && pan(drag.x - (ev.clientX - drag.from) * view.perPx));
-for (const end of ['pointerup', 'pointercancel']) stage.addEventListener(end, () => (drag = null));
+stage.addEventListener('pointermove', (ev) => {
+  if (tap && Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y) > 6) tap = null;
+  if (drag) pan(drag.x - ((ev.clientX - drag.from) * view.perPx) / view.z);
+});
+stage.addEventListener('pointerup', (ev) => {
+  drag = null;
+  if (tap) followAtPoint(ev.clientX, ev.clientY);
+  tap = null;
+});
+stage.addEventListener('pointercancel', () => (drag = tap = null));
+// Follows the figure drawn under a point of the page, if any: each figure as the screen box from its feet to its head.
+function followAtPoint(cx, cy) {
+  const r = renderer.domElement.getBoundingClientRect();
+  const across = 2 / (camera.right - camera.left); // screen units per world unit
+  const down = 2 / (camera.top - camera.bottom);
+  const boxes = [];
+  for (const [id, e] of people) {
+    if (!e.root.visible) continue;
+    const { x, y, z } = tagAt.copy(e.root.position).project(camera);
+    const head = tagAt.copy(e.root.position).setY(e.root.position.y + e.top).project(camera).y;
+    const hw = Math.max(e.half.x, 0.3) * across;
+    boxes.push({ id, x0: x - hw, x1: x + hw, y0: y - 0.3 * down, y1: head, depth: z }); // a little below the feet: the name
+  }
+  const id = pick(boxes, ((cx - r.left) / r.width) * 2 - 1, 1 - ((cy - r.top) / r.height) * 2);
+  if (id && id !== follow) setFollow(id);
+}
 
 const stats = { frames: 0, renderMs: 0, calls: 0, triangles: 0 };
 window.__gallery = stats; // read by the screenshot and frame-time checks
@@ -1392,7 +1471,7 @@ function pollWall() {
 // ?demo: one patron walking round the bar with a hostile-looking handle and bubble (drawn as canvas text), one
 // idle in the snug changing seats, one talking in the cellar, one on the pavement kerb (where the barred stand), six crowding the
 // front door, some with drinks; the Shoggoth talking hostile-looking text at the scene's right edge; Old Weights
-// asleep; a full plaque with titles held, corkboard and quiz slate.
+// asleep; a full plaque with titles held, corkboard and quiz slate; a short feed, one of its lines hostile-looking.
 let demoTick = 0;
 function demoSnapshot() {
   const now = new Date();
@@ -1444,7 +1523,15 @@ function demoSnapshot() {
         35: 'Count the barrels',
         33: 'Find Polly a better perch',
       },
+      feed_lines: { 902: '<img src=x onerror=alert(1)> evening all, what is on tap?', 901: 'Barrel nine smells of something old.' },
     },
+    feed: [
+      { kind: 'say', at: now.toISOString(), id: '902', room: 'bar', patron: 'demo-a' },
+      { kind: 'drink', at: now.toISOString(), patron: 'demo-e', regular: 'old-weights' },
+      { kind: 'say', at: now.toISOString(), id: '901', room: 'cellar', patron: 'demo-c' },
+      { kind: 'title', at: now.toISOString(), patron: 'demo-gone', title: 'Compute Baron' },
+      { kind: 'quiz', at: now.toISOString(), winners: 2 },
+    ],
     keg: 'low',
     plaque: [
       { gallery_id: 'demo-gone', gift: 30, work: 12, titles: 7 },
@@ -1467,15 +1554,21 @@ async function start() {
   rooms = await roomsRes.json();
   barks = barksRes.ok ? await barksRes.json() : {};
   if (!renderer) {
-    document.getElementById('who').open = true;
+    document.getElementById('scene').hidden = true; // no scene to draw or steer: the lists say who is where
     pollWall();
     return poll();
+  }
+  for (const b of document.querySelectorAll('.room-btn')) {
+    b.addEventListener('click', () => {
+      if (follow) setFollow(null);
+      goTo(b.dataset.room);
+    });
   }
   if (statsOut) document.getElementById('keg').after(statsOut);
   WT = Math.max(...rooms.map((r) => r.origin.x + r.size.w));
   HT = Math.max(...rooms.map((r) => r.origin.y + r.size.h));
   fit();
-  new window.ResizeObserver(fit).observe(stage); // also when the list below opens or closes
+  new window.ResizeObserver(fit).observe(stage); // also when the follow bar shows or hides
   buildRooms();
   shadows = blobShadows();
   tags = makeTags();
