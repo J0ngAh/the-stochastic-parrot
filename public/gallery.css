@@ -366,7 +366,7 @@ a:focus-visible,
   font-family: 'IBM Plex Mono', monospace;
   font-size: 10px;
   line-height: 14px;
-  color: var(--ink-muted);
+  color: var(--ink-meta);
   text-transform: uppercase;
 }
 
@@ -605,7 +605,7 @@ a:focus-visible,
   font-family: 'IBM Plex Mono', monospace;
   font-size: 10px;
   line-height: 14px;
-  color: var(--ink-muted);
+  color: var(--ink-meta);
   text-transform: uppercase;
 }
 
@@ -620,7 +620,7 @@ a:focus-visible,
   font-size: 10px;
   line-height: 14px;
   font-weight: 400;
-  color: var(--ink-muted);
+  color: var(--ink-meta);
   text-transform: uppercase;
   text-align: left;
   padding: 0 0 8px;
@@ -649,7 +649,7 @@ a:focus-visible,
 .plaque-rank {
   font-family: 'IBM Plex Mono', monospace;
   font-size: 10px;
-  color: var(--ink-muted);
+  color: var(--ink-meta);
   width: 28px;
 }
 
@@ -718,6 +718,12 @@ a:focus-visible,
   text-transform: uppercase;
 }
 
+/* Small labels on the panels' wells take the lighter label ink, for contrast (4.5:1 and up); on the page they stay muted. */
+.job-meta,
+.quiet-panel .quiet-empty {
+  color: var(--ink-meta);
+}
+
 /* Today's Quiz */
 .quiz-question {
   font-family: 'Cormorant Garamond', Georgia, serif;
@@ -778,7 +784,7 @@ a:focus-visible,
   font-family: 'IBM Plex Mono', monospace;
   font-size: 10px;
   line-height: 14px;
-  color: var(--ink-muted);
+  color: var(--ink-meta);
   text-transform: uppercase;
   letter-spacing: 0.6px;
 }
@@ -845,10 +851,25 @@ a:focus-visible,
   text-transform: uppercase;
 }
 
+/* Patron text (handles, lines, notice titles, Wall entries) breaks inside its box, however long its words. */
+.feed-speaker,
+.feed-line,
+.feed-event,
+.follow-bar-who,
+.roster-room,
+.plaque-name,
+.job-title,
+.quiz-question,
+.wall-msg,
+.wall-author {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* ── Responsive: Tablet ── */
 @media (max-width: 1020px) {
   .stage {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     min-height: auto;
   }
 
@@ -876,7 +897,7 @@ a:focus-visible,
   }
 
   .deck-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 28px;
   }
 }
