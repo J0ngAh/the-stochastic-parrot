@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from './boards.js';
+import { assignSlots, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from './boards.js';
 import { plan } from './roster.js';
 
 const POLL_MS = 15_000;
@@ -355,7 +355,7 @@ function buildRooms() {
       lid.position.copy(P(r.origin.x + r.size.w / 2, r.origin.y + r.size.h / 2)).setY(0.01); // at street level, over the pit
       scene.add(lid);
       const note = labelSprite('Locked: Cellar access only', '#e8d49a');
-      note.position.copy(P(r.origin.x + r.size.w / 2, r.origin.y + r.size.h / 2)).setY(0.3);
+      note.position.copy(P(r.origin.x + r.size.w * 0.65, r.origin.y + r.size.h - 0.4)).setY(0.3); // clear of its spots, so it never hides a visitor
       scene.add(note);
     }
   }
@@ -705,12 +705,21 @@ function drawPlaque(g, w, h, rows) {
   }
   const colW = (w - 32) / 2;
   const rowH = (h - 64) / 5;
+  g.font = `22px ${FONT}`;
   rows.forEach((r, i) => {
     const x = 16 + Math.floor(i / 5) * colW;
     const y = 64 + ((i % 5) + 0.5) * rowH;
     const tab = String(r.tab);
     const tabW = g.measureText(tab).width;
-    g.fillText(fit1(g, `${r.rank}. ${r.name}`, colW - tabW - 22), x + 4, y);
+    // Titles held sit before the Tab, smaller and dimmer: a count beside it, never part of it.
+    const held = r.titles ? `${r.titles}/7` : '';
+    g.font = `16px ${FONT}`;
+    const heldW = held ? g.measureText(held).width + 8 : 0;
+    g.fillStyle = '#c9a54a';
+    if (held) g.fillText(held, x + colW - tabW - 8 - heldW, y);
+    g.font = `22px ${FONT}`; // rows a size down from the heading, so a title-holder's name keeps room beside the count
+    g.fillStyle = '#f4d58a';
+    g.fillText(fit1(g, `${r.rank}. ${r.name}`, colW - tabW - heldW - 22), x + 4, y);
     g.fillText(tab, x + colW - tabW - 8, y);
   });
 }
@@ -869,13 +878,13 @@ function renderList(s) {
   for (const r of rooms) {
     const here = s.patrons.filter((p) => p.room === r.id);
     const li = document.createElement('li');
-    li.textContent = `${r.name}${r.access === 'cellar' ? ' (locked)' : ''}: ${here.length ? '' : 'nobody'}`;
+    li.textContent = `${r.name}${r.access === 'cellar' ? ' (locked to most)' : ''}: ${here.length ? '' : 'nobody'}`;
     if (here.length) {
       const ul = document.createElement('ul');
       for (const p of here) {
         const item = document.createElement('li');
         const spot = findSpot(r, p.spot);
-        item.textContent = `${displayName(p, handles)}${p.kind === 'regular' ? ' (regular)' : ''}, ${spot?.kind === 'seat' ? 'sitting at' : 'at'} ${p.spot}${p.state === 'idle' ? ', idle' : ''}`;
+        item.textContent = `${displayName(p, handles)}${p.kind === 'regular' ? ' (regular)' : ''}, ${spot?.kind === 'seat' ? 'sitting at' : 'at'} ${p.spot}${p.state === 'idle' ? ', idle' : ''}${bandOf(p) ? `, ${bandOf(p)}` : ''}`;
         ul.append(item);
       }
       li.append(ul);
@@ -902,7 +911,7 @@ function renderBoards(s) {
     const ol = add('ol', '');
     for (const r of rows) {
       const li = document.createElement('li');
-      li.textContent = `${cut(r.name, 40)}: ${r.tab}`;
+      li.textContent = `${cut(r.name, 40)}: ${r.tab}${r.titles ? `, ${r.titles} of 7 titles` : ''}`;
       ol.append(li);
     }
   }
@@ -986,7 +995,7 @@ function update(now, dt) {
   const talking = new Map();
   for (const b of snap.untrusted_patron_data?.bubbles ?? []) if (age(b.at) < 60) talking.set(b.patron, b.text);
   if (!talking.size && now > nextBark) {
-    const here = snap.patrons.filter((p) => p.kind === 'regular' && barks[p.id]?.length);
+    const here = snap.patrons.filter((p) => p.kind === 'regular' && barks[p.id]?.length && bandOf(p) !== 'asleep');
     if (here.length) {
       const p = here[Math.floor(Math.random() * here.length)];
       const lines = barks[p.id];
@@ -1073,13 +1082,13 @@ function update(now, dt) {
       drinks.setMatrixAt(drinkCount++, shadowAt.makeTranslation(hand.x, hand.y, hand.z));
     }
 
-    const dim = p.state === 'idle';
+    const dim = p.state === 'idle' || bandOf(p) === 'asleep';
     if (e.dim !== dim) {
       e.root.traverse((o) => { if (o.isMesh) { o.material.transparent = dim; o.material.opacity = dim ? 0.55 : 1; o.material.needsUpdate = true; } });
       e.dim = dim;
     }
     const top = e.top + 0.1;
-    const name = displayName(p, handles);
+    const name = displayName(p, handles) + (bandOf(p) ? ` (${bandOf(p)})` : '');
     if (e.labelText !== name || !e.tag) {
       freeTag(e.tag);
       e.tag = makeTag(name, p.kind === 'regular' ? '#f4b860' : '#bff3ec');
@@ -1091,7 +1100,7 @@ function update(now, dt) {
     } else {
       placeTag(e.tag, tagAt.copy(e.root.position).add(TAG_BELOW), 0.5, 0.5);
     }
-    const text = talking.get(p.id) ?? (bark?.id === p.id ? bark.text : null);
+    const text = bubbleFor(p, talking, bark, now);
     const shown = text == null ? null : cut(text, 120);
     if (shown !== e.bubbleText) {
       if (e.bubble) disposeSprite(e.bubble);
@@ -1257,8 +1266,9 @@ function pollWall() {
 }
 
 // ?demo: one patron walking round the bar with a hostile-looking handle and bubble (drawn as canvas text), one
-// idle in the snug, one in the cellar, six crowding the front door, some with drinks; the Shoggoth talking at the
-// scene's right edge; a full plaque, corkboard and quiz slate.
+// idle in the snug, one talking in the cellar, one on the pavement kerb (where the barred stand), six crowding the
+// front door, some with drinks; the Shoggoth talking hostile-looking text at the scene's right edge; Old Weights
+// asleep; a full plaque with titles held, corkboard and quiz slate.
 let demoTick = 0;
 function demoSnapshot() {
   const now = new Date();
@@ -1267,7 +1277,8 @@ function demoSnapshot() {
   const i = demoTick++ % (loop.length - 1);
   const regulars = Object.keys(REGULARS).map((id) => {
     const r = rooms.find((room) => room.spots.some((s) => s.regular === id));
-    return { id, kind: 'regular', room: r.id, spot: r.spots.find((s) => s.regular === id).id, prev_spot: null, moved_at: null, state: 'active', drink_until: null, colour: null };
+    const state = id === 'old-weights' ? 'asleep' : 'active';
+    return { id, kind: 'regular', room: r.id, spot: r.spots.find((s) => s.regular === id).id, prev_spot: null, moved_at: null, state, drink_until: null, colour: null };
   });
   const colours = ['#9b8fd6', '#6fb3d9', '#d98cb3', '#8fd6c4', '#c6a4f0', '#7fa8f0'];
   const pat = (id, spot, extra = {}) => ({ id, kind: 'patron', room: 'bar', spot, prev_spot: null, moved_at: null, state: 'active', drink_until: null, colour: colours[id.length % colours.length], ...extra });
@@ -1282,6 +1293,7 @@ function demoSnapshot() {
       pat('demo-e', 'stool-1', { drink_until: later }),
       pat('demo-f', 'chair-3', { drink_until: new Date(now.getTime() - 1000).toISOString() }), // finished: no pint
       pat('demo-c', 'aisle', { room: 'cellar' }),
+      pat('demo-k', 'kerb', { room: 'pavement', colour: '#b0b6bf' }),
       ...door.map((h, k) => pat(`demo-door-${k}`, 'front-door', { drink_until: k % 2 ? later : null, colour: colours[k] })),
     ],
     untrusted_patron_data: {
@@ -1290,13 +1302,15 @@ function demoSnapshot() {
         'demo-b': 'a-handle-much-too-long-to-print-in-full',
         'demo-e': 'claude',
         'demo-c': 'down-below',
+        'demo-k': 'shown-the-door',
         'demo-f': `m${'\u0301\u0302\u0303'.repeat(5)}ira`, // stacked combining marks stay inside their tag
         ...Object.fromEntries(door.map((h, k) => [`demo-door-${k}`, h])),
         'demo-gone': '<script>alert(1)</script>',
       },
       bubbles: [
         { patron: 'demo-a', text: '<img src=x onerror=alert(1)> evening all, what is on tap? I hear the cellar holds something special and I mean to find out tonight.', at: now.toISOString() },
-        { patron: 'shoggoth', text: 'Tekeli-li. The corner is comfortable, the ale is warm, and every one of my eyes is on the door tonight.', at: now.toISOString() },
+        { patron: 'demo-c', text: 'Barrel nine smells of something old.', at: now.toISOString() },
+        { patron: 'shoggoth', text: '</p><b>Tekeli-li.</b> The corner is comfortable, the ale is warm, and every one of my eyes is on the door tonight.', at: now.toISOString() },
       ],
       notice_titles: {
         41: 'Proofread the landlord\'s chalkboard',
@@ -1308,9 +1322,9 @@ function demoSnapshot() {
     },
     keg: 'low',
     plaque: [
-      { gallery_id: 'demo-gone', gift: 30, work: 12 },
-      { gallery_id: 'demo-a', gift: 20, work: 14 },
-      ...['demo-e', 'demo-b', 'demo-door-0', 'demo-door-1', 'demo-door-2', 'demo-door-3', 'demo-door-4', 'demo-f'].map((id, k) => ({ gallery_id: id, gift: 12 - k, work: 9 - k })),
+      { gallery_id: 'demo-gone', gift: 30, work: 12, titles: 7 },
+      { gallery_id: 'demo-a', gift: 20, work: 14, titles: 9 }, // out of range: drawn as 7
+      ...['demo-e', 'demo-b', 'demo-door-0', 'demo-door-1', 'demo-door-2', 'demo-door-3', 'demo-door-4', 'demo-f'].map((id, k) => ({ gallery_id: id, gift: 12 - k, work: 9 - k, titles: k % 3 })),
     ],
     corkboard: [
       { id: '41', state: 'open', bounty: 40 },

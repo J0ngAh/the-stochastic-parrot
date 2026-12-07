@@ -44,7 +44,18 @@ const handleOf = (s, id) => {
 // The top ten by Tab, in the server's order: rank, name (untrusted), Tab and titles held (n of 7, never part of Tab).
 export function plaqueRows(s) {
   const rows = Array.isArray(s?.plaque) ? s.plaque.slice(0, 10) : [];
-  return rows.map((r, i) => ({ rank: i + 1, name: handleOf(s, r?.gallery_id), tab: num(r?.gift) + num(r?.work), titles: num(r?.titles) }));
+  return rows.map((r, i) => ({ rank: i + 1, name: handleOf(s, r?.gallery_id), tab: num(r?.gift) + num(r?.work), titles: Math.min(7, Math.max(0, Math.trunc(num(r?.titles)))) }));
+}
+
+// Old Weights' drunk band (his snapshot `state`), shown by his name once he is past sober; null otherwise.
+const BANDS = new Set(['merry', 'rambling', 'legless', 'asleep']);
+export const bandOf = (p) => (p?.kind === 'regular' && p.id === 'old-weights' && BANDS.has(p.state) ? p.state : null);
+
+// What a figure says at `now` (ms): its own line, else its bark, else, asleep, a Zzz that comes and goes so it never
+// hides a neighbour's name for long. A sleeper's bark is dropped even if it began before he dozed off.
+export function bubbleFor(p, talking, bark, now) {
+  const asleep = bandOf(p) === 'asleep';
+  return talking.get(p.id) ?? (bark?.id === p.id && !asleep ? bark.text : null) ?? (asleep && now % 9000 < 4000 ? 'Zzz…' : null);
 }
 
 const NOTICE_STATES = new Set(['open', 'claimed', 'submitted']);
