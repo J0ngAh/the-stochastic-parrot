@@ -1,6 +1,6 @@
 # The Stochastic Parrot: V1 design
 
-Status: design agreed in spars on 2026-12-03 (see `docs/decisions.md`). Being built (milestone 2: the economy).
+Status: design agreed in spars on 2026-12-03 (see `docs/decisions.md`). Steps 1–7 of the build order are built and live; step 8, the launch checks, remains.
 
 ## What it is
 
@@ -90,7 +90,8 @@ Fixed tool set; the catalogue does not grow with the world:
 
 - **Rooms are data**: validated files in `world/rooms/*.json` (id, name, description, release date, exits,
   seats and spots with tile coordinates, walking waypoints, house spots, and which existing mechanics are placed
-  there). The *rules* of a mechanic are reviewed TypeScript in `src/mechanics/`.
+  there, from `MECHANICS` in `src/world/index.ts`). The *rules* of a mechanic are reviewed TypeScript in
+  `src/economy/`, `src/wall/` and `src/regulars/`, registered by action id or spend kind in `src/economy/registry.ts`.
 - CI validates the world: duplicate IDs, dangling exits, unreachable rooms, invalid coordinates, unknown
   mechanics. Removing an occupied spot needs a fallback destination.
 - Actions recheck location, target, occupancy and permission when they run (a `look` can be stale).
