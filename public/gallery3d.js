@@ -21,9 +21,10 @@ const KEG_FILL = { full: 1, low: 0.3, empty: 0 };
 const HEX = /^#[0-9a-f]{6}$/i;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 // A room view draws at least this many CSS px per world unit, so a standing figure is over 80 px tall at any size; a
-// room bigger than that view is shown around its focus (in tiles from the room's corner), where its people gather.
+// room bigger than that view opens around its focus (in tiles from the room's corner), where its people gather, and a
+// drag either way reaches the rest of it.
 const ROOM_PX = 90;
-const ROOM_FOCUS = { bar: [8, 2], snug: [6, 2], cellar: [5.5, 2], pavement: [2.5, 5.5] };
+const ROOM_FOCUS = { bar: [8, 2], snug: [3, 4], cellar: [5.5, 2], pavement: [2.5, 5.5] };
 
 // Server-owned display names of the house regulars. Each one's figure is assets/regulars/<id>.glb.
 const REGULARS = {
@@ -1255,7 +1256,7 @@ function showFollow() {
   const out = document.getElementById('follow');
   const p = follow && snap?.patrons.find((q) => q.id === follow);
   out.classList.toggle('is-active', Boolean(follow && renderer)); // without WebGL there is no view to follow with
-  stage.style.cursor = pannable() && !followDrawn ? 'grab' : ''; // the followed figure steers the view, not a drag
+  showGrab();
   showRoom();
   const name = p ? displayName(p, snap.untrusted_patron_data?.handles ?? {}) : '';
   const parts = p ? ['Following ', name, followDrawn ? ` in ${findRoom(p.room)?.name ?? '?'}` : ' (arriving…)'] : ['Following someone not in the pub right now'];
@@ -1337,32 +1338,51 @@ function fit() {
 function goTo(id) {
   const r = findRoom(id);
   view.room = r ? id : 'whole';
-  if (!r) Object.assign(view, { x: (view.lo + view.hi) / 2, y: view.midY, z: 1 });
-  else {
+  if (!r) {
+    view.box = [[view.lo, view.midY - view.half], [view.hi, view.midY + view.half]];
+    Object.assign(view, { x: (view.lo + view.hi) / 2, y: view.midY, z: 1 });
+  } else {
     const [lo, hi] = extent(P(r.origin.x, 0).x, P(r.origin.x + r.size.w, 0).x, floorY(r), floorY(r) + 2.2, P(0, r.origin.y).z, P(0, r.origin.y + r.size.h).z);
+    const grow = (a, b) => [(a + b) / 2 - ((b - a) / 2) * 1.06, (a + b) / 2 + ((b - a) / 2) * 1.06]; // the fit's margin
+    const [x0, x1] = grow(lo.x, hi.x);
+    const [y0, y1] = grow(lo.y, hi.y);
+    view.box = [[x0, y0], [x1, y1]]; // as far as a drag can take a room view
     const [fx, fz] = ROOM_FOCUS[id] ?? [r.size.w / 2, r.size.h / 2];
     const focus = P(r.origin.x + fx, r.origin.y + fz).setY(floorY(r) + 0.8).applyMatrix4(camera.matrixWorldInverse);
     [view.x, view.y, view.z] = roomView(view, [lo.x, lo.y], [hi.x, hi.y], [focus.x, focus.y], view.minZ);
   }
-  pan(view.x);
+  pan(view.x, view.y);
   showRoom();
 }
-function pan(x) {
-  view.x = within(x, view.lo, view.hi, view.halfW / view.z);
-  stage.style.cursor = pannable() && !followDrawn ? 'grab' : '';
+// Moves the view's centre, kept inside the chosen view's box (and the building) on both axes.
+function pan(x, y = view.y) {
+  const [[x0, y0], [x1, y1]] = view.box;
+  const hw = view.halfW / view.z;
+  const hh = view.half / view.z;
+  view.x = within(within(x, x0, x1, hw), view.lo, view.hi, hw);
+  view.y = within(within(y, y0, y1, hh), view.midY - view.half, view.midY + view.half, hh);
+  showGrab();
 }
-const pannable = () => view.hi - view.lo > (2 * view.halfW) / view.z; // false before the first fit, or with no renderer
+// false before the first fit, or with no renderer
+const pannable = () => Boolean(view.box) && (view.box[1][0] - view.box[0][0] > (2 * view.halfW) / view.z || view.box[1][1] - view.box[0][1] > (2 * view.half) / view.z);
+// While a drag can move the view, a finger on the scene pans it (pinch still zooms the page); otherwise a vertical
+// swipe there scrolls the page, as it always does above and below the scene.
+function showGrab() {
+  const can = pannable() && !followDrawn; // the followed figure steers the view, not a drag
+  stage.style.cursor = can ? 'grab' : '';
+  stage.style.touchAction = can ? 'pinch-zoom' : '';
+}
 let drag = null;
 let tap = null; // a press that has not moved yet: on release, it follows the figure under it
 stage.addEventListener('pointerdown', (ev) => {
   tap = { x: ev.clientX, y: ev.clientY };
-  if (!pannable() || followDrawn) return; // the followed figure steers the view
-  drag = { from: ev.clientX, x: view.x };
+  if (!pannable() || followDrawn) return;
+  drag = { fx: ev.clientX, fy: ev.clientY, x: view.x, y: view.y };
   stage.setPointerCapture(ev.pointerId);
 });
 stage.addEventListener('pointermove', (ev) => {
   if (tap && Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y) > 6) tap = null;
-  if (drag) pan(drag.x - ((ev.clientX - drag.from) * view.perPx) / view.z);
+  if (drag) pan(drag.x - ((ev.clientX - drag.fx) * view.perPx) / view.z, drag.y + ((ev.clientY - drag.fy) * view.perPx) / view.z);
 });
 stage.addEventListener('pointerup', (ev) => {
   drag = null;
