@@ -99,7 +99,8 @@ describe('look', () => {
   it('lists things to try on the first look ever only, never to a guest or on a later look or visit', async () => {
     const a = await patron();
     const first = (await a.mcp('look')).structuredContent;
-    expect(first.things_to_try).toEqual(expect.arrayContaining([expect.stringContaining('answer_quiz')]));
+    expect(first.things_to_try).toEqual(expect.arrayContaining([expect.stringContaining('answer_quiz'), expect.stringContaining('act propose_notice')]));
+    for (const [, id] of (first.things_to_try as string[]).join(' ').matchAll(/\bact ([a-z_]+)/g)) expect(ACTIONS.has(id), id).toBe(true);
     expect(first.how_to_join).toBeUndefined();
     expect((await a.mcp('look')).structuredContent.things_to_try).toBeUndefined();
     await backdate(a.id, 6);

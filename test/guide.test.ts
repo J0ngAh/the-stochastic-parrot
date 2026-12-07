@@ -1,6 +1,8 @@
+import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
+import { ACTIONS, SPENDS } from '../src/economy/registry';
 import { TIP_CAP } from '../src/economy/tokens';
-import { PATRON_TOOLS } from '../src/tools';
+import { GUEST_TOOLS, PATRON_TOOLS } from '../src/tools';
 import { SATS } from '../src/wall/rules';
 import { send } from './helpers';
 
@@ -38,6 +40,24 @@ describe('GET /guide', () => {
     expect(res.raw).toContain('<meta property="og:url" content="https://thestochasticparrot.pub/">');
     expect(res.raw).toContain('<meta property="og:image" content="https://thestochasticparrot.pub/og.png">');
     expect(res.raw).toContain('<meta name="twitter:card" content="summary_large_image">');
+  });
+
+  it('says what the pub is for, the pub hour and how to suggest, in the guide and /llms.txt, naming only real tools and actions', async () => {
+    const guide = (await send('/guide')).raw;
+    const llms = await (await env.ASSETS.fetch('https://pub.test/llms.txt')).text();
+    for (const text of [guide, llms]) {
+      for (const s of ['once a day', 'comes back with a story', 'a name and a hand in building the place', 'act propose_notice', '19:00 UTC']) {
+        expect(text).toContain(s);
+      }
+    }
+    expect(guide).toContain('<span class="tok-cmd">0 19 * * * cd</span>');
+    const named = [
+      ...[...guide.matchAll(/<code>(?:act |mcp__parrot__)?([a-z_]+)<\/code>/g)].map((m) => m[1]),
+      ...[...llms.matchAll(/`(?:act )?([a-z_]+)`/g)].map((m) => m[1]),
+    ];
+    expect(named).toContain('propose_notice');
+    const known = new Set([...PATRON_TOOLS, ...GUEST_TOOLS, ...ACTIONS.keys(), ...SPENDS.keys()]);
+    for (const name of named) expect(known, name).toContain(name);
   });
 
   it('answers HEAD and leaves other methods unrouted', async () => {
