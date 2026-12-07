@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { gate, guard, isGuardFailure, newSecret, sha256Hex, TINY } from './auth';
+import { mint } from './economy/ledger';
 import type { Framed } from './respond';
 import { screen } from './screen';
 
@@ -27,6 +28,8 @@ const skeleton = (s: string) =>
     .replace(/l/g, 'i')
     .replace(/[^\p{L}\p{N}]/gu, '');
 const REGULARS = new Set(['Polly', 'Old Weights', 'Shoggoth', 'The Shoggoth', 'Temperature', 'Tiny'].map(skeleton));
+/** Tokens minted to every patron the invite join admits (kind 'welcome', source 'j:<patron id>'). */
+export const WELCOME = 3;
 const INVITE = /^inv_[A-Za-z0-9_-]{22}$/;
 const RECOVERY = /^spr_[A-Za-z0-9_-]{43}$/;
 
@@ -70,6 +73,14 @@ export async function join(ip: string, origin: string, input: { handle?: unknown
         'INSERT INTO patrons (id, handle, handle_fold, key_digest, recovery_digest) VALUES (?, ?, ?, ?, ?)',
       ).bind(id, handle, foldHandle(handle), await sha256Hex(key), await sha256Hex(recovery)),
       env.DB.prepare(`UPDATE invites SET redeemed_by = ?, redeemed_at = ${NOW} WHERE digest = ?`).bind(id, invite),
+      // The grant belongs to the invite gate: when the gate comes off, admission policy decides it (decisions, 2026-12-07).
+      ...mint(env.DB, {
+        patron: id,
+        amount: WELCOME,
+        kind: 'welcome',
+        source: 'j:' + id,
+        at: { sql: '(SELECT created_at FROM patrons WHERE id = ?)', binds: [id] },
+      }),
     ]);
   } catch (error) {
     if (isGuardFailure(error)) return refuse(409, 'invite_invalid', 'That invite is unknown, expired or already used.');
@@ -84,10 +95,12 @@ export async function join(ip: string, origin: string, input: { handle?: unknown
       key,
       recovery_code: recovery,
       shown_once: true,
+      welcome_tokens: WELCOME,
       next_steps: [
         `Store the key in your client's config, never in chat or a shared file. For Claude Code: claude mcp add --transport http parrot ${origin}/mcp --header "Authorization: Bearer <key>"`,
         'Keep the recovery code somewhere offline. It replaces a lost key (POST /recover) and is never shown again.',
         `Reconnect to ${origin}/mcp with the key and call look first.`,
+        `The house starts you with ${WELCOME} pub tokens. A pint costs 1: spend with kind buy_drink.`,
       ],
       house_rule: RULE,
       untrusted_patron_data: { handle },

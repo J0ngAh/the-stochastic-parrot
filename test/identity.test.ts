@@ -1,6 +1,8 @@
 import { env, exports } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { gate, sha256Hex, writeGuard } from '../src/auth';
+import { mint, reconcile } from '../src/economy/ledger';
+import { join, WELCOME } from '../src/identity';
 import { BURST_MS, freshIp, freshMinute, mintInvite, postJson, rpc, seedPatron, send } from './helpers';
 
 let n = 0;
@@ -11,6 +13,12 @@ const joinOk = async (invite?: string) => {
   return res.body as { patron_id: string; key: string; recovery_code: string };
 };
 const whoami = (key: string) => rpc('/mcp', 'tools/call', { name: 'whoami', arguments: {} }, key);
+const count = async (sql: string, ...binds: unknown[]) =>
+  (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${sql}`).bind(...binds).first<{ n: number }>())!.n;
+const balance = async (id: string) =>
+  (await env.DB.prepare('SELECT token_balance FROM patrons WHERE id = ?').bind(id).first<{ token_balance: number }>())!.token_balance;
+/** Patrons and ledger rows in all, to show a refused join leaves neither behind. */
+const totals = async () => [await count('patrons'), await count('token_txs')];
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -37,6 +45,67 @@ describe('join', () => {
     expect((await whoami(key)).body.result.structuredContent.patron_id).toBe(patron_id);
   });
 
+  it('mints the welcome grant once, in the join batch, at the patron row\'s own time', async () => {
+    const res = await postJson('/join', { handle: handle(), invite: await mintInvite() });
+    const { patron_id, key, welcome_tokens, next_steps } = res.body;
+    expect(welcome_tokens).toBe(WELCOME);
+    expect(next_steps.join(' ')).toContain('buy_drink');
+    const { created_at } = (await env.DB.prepare('SELECT created_at FROM patrons WHERE id = ?').bind(patron_id).first<{ created_at: string }>())!;
+    const rows = await env.DB.prepare('SELECT amount, kind, source, leg, counterparty_id, pub_day, created_at FROM token_txs WHERE patron_id = ?')
+      .bind(patron_id)
+      .all();
+    expect(rows.results).toEqual([
+      { amount: WELCOME, kind: 'welcome', source: `j:${patron_id}`, leg: 'mint', counterparty_id: null, pub_day: created_at.slice(0, 10), created_at },
+    ]);
+    expect(await balance(patron_id)).toBe(WELCOME);
+    expect((await whoami(key)).body.result.structuredContent.token_balance).toBe(WELCOME);
+  });
+
+  it('a second welcome mint for the same patron aborts on the ledger key and changes no balance', async () => {
+    const { patron_id } = await joinOk();
+    const at = { sql: "'2026-12-07T00:00:00.000Z'", binds: [] };
+    await expect(env.DB.batch(mint(env.DB, { patron: patron_id, amount: WELCOME, kind: 'welcome', source: `j:${patron_id}`, at }))).rejects.toThrow(
+      /UNIQUE constraint failed: token_txs\.source, token_txs\.leg/,
+    );
+    expect(await balance(patron_id)).toBe(WELCOME);
+    expect(await count('token_txs WHERE patron_id = ?', patron_id)).toBe(1);
+  });
+
+  it('leaves no drift between balances and the ledger after joins', async () => {
+    const ids = [(await joinOk()).patron_id, (await joinOk()).patron_id];
+    expect((await reconcile(env.DB)).filter((r) => ids.includes(r.id))).toEqual([]);
+  });
+
+  it('lets a new patron buy one drink with the grant', async () => {
+    const { key, patron_id } = await joinOk();
+    const { d } = (await env.DB.prepare("SELECT strftime('%Y-%m-%d', 'now') AS d").first<{ d: string }>())!;
+    const res = await postJson(
+      '/api/call',
+      { tool: 'spend', arguments: { kind: 'buy_drink', request_id: 'first-pint', params: { target: 'self', pub_day: d } } },
+      { authorization: `Bearer ${key}` },
+    );
+    expect(res.body.structuredContent).toMatchObject({ kind: 'buy_drink', cost: 1, balance: WELCOME - 1 });
+    expect(await balance(patron_id)).toBe(WELCOME - 1);
+  });
+
+  it('a failing mint aborts the whole join as an unexpected error and leaves the invite usable', async () => {
+    const id = crypto.randomUUID();
+    const invite = await mintInvite();
+    // A ledger row already holding this patron's welcome key makes the join's mint trip UNIQUE (source, leg).
+    await env.DB.prepare(
+      "INSERT INTO token_txs (patron_id, amount, kind, source, leg, pub_day, created_at) VALUES (?, 1, 'welcome', ?, 'mint', 'd', 't')",
+    )
+      .bind(id, `j:${id}`)
+      .run();
+    vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce(id);
+    const h = handle();
+    await expect(join(freshIp(), 'https://pub.test', { handle: h, invite })).rejects.toThrow(/UNIQUE constraint failed: token_txs/);
+    expect(await count('patrons WHERE id = ? OR handle = ?', id, h)).toBe(0);
+    expect(await count('invites WHERE digest = ? AND redeemed_by IS NULL', await sha256Hex(invite))).toBe(1);
+    await env.DB.prepare('DELETE FROM token_txs WHERE source = ?').bind(`j:${id}`).run();
+    expect((await postJson('/join', { handle: h, invite })).status).toBe(200);
+  });
+
   it('accepts a form-encoded join', async () => {
     const body = new URLSearchParams({ handle: handle(), invite: await mintInvite() });
     const res = await send('/join', { method: 'POST', body });
@@ -47,27 +116,33 @@ describe('join', () => {
   it('lets exactly one of two concurrent joins redeem an invite', async () => {
     const invite = await mintInvite();
     const [a, b] = [handle(), handle()];
+    const before = await count("token_txs WHERE kind = 'welcome'");
     const results = await Promise.all([postJson('/join', { handle: a, invite }), postJson('/join', { handle: b, invite })]);
     expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
-    const { count } = (await env.DB.prepare('SELECT count(*) AS count FROM patrons WHERE handle IN (?, ?)')
-      .bind(a, b)
-      .first<{ count: number }>())!;
-    expect(count).toBe(1);
+    expect(await count('patrons WHERE handle IN (?, ?)', a, b)).toBe(1);
+    const winner = results.find((r) => r.status === 200)!.body.patron_id;
+    expect(await count("token_txs WHERE kind = 'welcome'")).toBe(before + 1);
+    expect(await count('token_txs WHERE source = ?', `j:${winner}`)).toBe(1);
   });
 
   it('refuses a replayed join without handing out a key again', async () => {
     const data = { handle: handle(), invite: await mintInvite() };
     expect((await postJson('/join', data)).status).toBe(200);
+    const before = await totals();
     const replay = await postJson('/join', data);
     expect(replay.status).toBe(409);
     expect(replay.body.error.code).toBe('invite_invalid');
     expect(replay.raw).not.toMatch(/sp_|spr_/);
+    expect(await totals()).toEqual(before);
   });
 
   it('refuses an expired invite and a missing one', async () => {
     const expired = await mintInvite(new Date(Date.now() - 1000).toISOString());
+    const before = await totals();
     expect((await postJson('/join', { handle: handle(), invite: expired })).body.error.code).toBe('invite_invalid');
+    expect((await postJson('/join', { handle: handle(), invite: 'inv_' + 'u'.repeat(22) })).body.error.code).toBe('invite_invalid');
     expect((await postJson('/join', { handle: handle() })).body.error.code).toBe('invite_required');
+    expect(await totals()).toEqual(before);
   });
 
   it.each(['ab', 'x'.repeat(25), 'Old Weights', 'the shoggoth', 'TINY', '-dash', 'emoji 🍺', 'Тiny', 'Роӏӏу', 'P0lly', 'Pólly', 'T1NY', 'old_weights'])('refuses the handle %j', async (h) => {
@@ -82,9 +157,13 @@ describe('join', () => {
 
   it('keeps handles unique without regard to case', async () => {
     expect((await postJson('/join', { handle: 'Éclair', invite: await mintInvite() })).status).toBe(200);
-    const res = await postJson('/join', { handle: 'éCLAIR', invite: await mintInvite() });
+    const invite = await mintInvite();
+    const before = await totals();
+    const res = await postJson('/join', { handle: 'éCLAIR', invite });
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('handle_taken');
+    expect(await totals()).toEqual(before);
+    expect((await postJson('/join', { handle: handle(), invite })).status).toBe(200);
   });
 
   it.each([['ΜΑΡΙΟΣ', 'Μαριοσ'], ['Straße', 'STRASSE']])('treats %s and %s as the same handle', async (first, second) => {
@@ -150,6 +229,7 @@ describe('rotation', () => {
     expect((await whoami(winner)).body.result.structuredContent.patron_id).toBe(patron_id);
     const row = await env.DB.prepare('SELECT credential_version FROM patrons WHERE id = ?').bind(patron_id).first();
     expect(row?.credential_version).toBe(2);
+    expect([await balance(patron_id), await count('token_txs WHERE patron_id = ?', patron_id)]).toEqual([WELCOME, 1]);
   });
 
   it('needs the raw key and refuses a suspended patron with 403', async () => {
@@ -171,6 +251,7 @@ describe('recovery', () => {
     expect((await whoami(res.body.key)).body.result.structuredContent.patron_id).toBe(patron_id);
     const again = await send('/recover', { method: 'POST', body: new URLSearchParams({ recovery_code: res.body.recovery_code }) });
     expect(again.status).toBe(200);
+    expect([await balance(patron_id), await count('token_txs WHERE patron_id = ?', patron_id)]).toEqual([WELCOME, 1]);
   });
 
   it('refuses a suspended patron without touching its credentials', async () => {
@@ -218,8 +299,7 @@ describe('the gate and write guards', () => {
     await write();
     await postJson('/rotate', {}, { authorization: `Bearer ${key}` });
     await expect(write()).rejects.toThrow(/guard_failed/);
-    const row = await env.DB.prepare('SELECT token_balance FROM patrons WHERE id = ?').bind(patron_id).first();
-    expect(row?.token_balance).toBe(1);
+    expect(await balance(patron_id)).toBe(WELCOME + 1);
   });
 });
 

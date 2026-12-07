@@ -336,6 +336,7 @@ const TOOLS: Record<string, Tool> = {
       key: z.string(),
       recovery_code: z.string(),
       shown_once: z.boolean(),
+      welcome_tokens: z.number().int().optional().describe('Pub tokens the house gave you at join.'),
       next_steps: z.array(z.string()),
       house_rule: z.string(),
       untrusted_patron_data: untrusted({ handle: z.string() }),
