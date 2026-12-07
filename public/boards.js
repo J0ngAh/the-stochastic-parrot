@@ -44,8 +44,12 @@ const handleOf = (s, id) => {
 // The top ten by Tab, in the server's order: rank, name (untrusted), Tab and titles held (n of 7, never part of Tab).
 export function plaqueRows(s) {
   const rows = Array.isArray(s?.plaque) ? s.plaque.slice(0, 10) : [];
-  return rows.map((r, i) => ({ rank: i + 1, name: handleOf(s, r?.gallery_id), tab: num(r?.gift) + num(r?.work), titles: num(r?.titles) }));
+  return rows.map((r, i) => ({ rank: i + 1, name: handleOf(s, r?.gallery_id), tab: num(r?.gift) + num(r?.work), titles: Math.min(7, Math.max(0, Math.trunc(num(r?.titles)))) }));
 }
+
+// Old Weights' drunk band (his snapshot `state`), shown by his name once he is past sober; null otherwise.
+const BANDS = new Set(['merry', 'rambling', 'legless', 'asleep']);
+export const bandOf = (p) => (p?.kind === 'regular' && p.id === 'old-weights' && BANDS.has(p.state) ? p.state : null);
 
 const NOTICE_STATES = new Set(['open', 'claimed', 'submitted']);
 // The five newest live notices: title (untrusted), bounty and state.

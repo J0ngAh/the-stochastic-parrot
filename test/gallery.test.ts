@@ -2,7 +2,7 @@
 import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
-import { assignSlots, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
+import { assignSlots, bandOf, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
 import { firstShowing, pickPending, textFor, textOf, unclear } from '../public/wallstate.js';
 import { plan } from '../public/roster.js';
@@ -139,6 +139,8 @@ describe('gallery', () => {
       { rank: 2, name: '?', tab: 1, titles: 0 }, // no prototype lookups
       { rank: 3, name: '?', tab: 3, titles: 0 }, // a non-string handle and a bad number read as nothing
     ]);
+    // Titles are a count of the 7, so anything outside that reads as the nearest whole number inside it.
+    expect([9, -1, 2.5, Infinity].map((titles) => plaqueRows({ plaque: [{ gallery_id: 'g', titles }] })[0].titles)).toEqual([7, 0, 2, 0]);
     const cards = noticeCards(s);
     expect(cards).toHaveLength(5);
     expect(cards.slice(0, 2)).toEqual([
@@ -150,6 +152,16 @@ describe('gallery', () => {
     for (const bad of [null, {}, { plaque: 'x', corkboard: {}, quiz: { question: 3 } }]) {
       expect([plaqueRows(bad), noticeCards(bad), quizSlate(bad)]).toEqual([[], [], null]);
     }
+  });
+
+  it("shows Old Weights' band past sober, and nobody else's state as one", () => {
+    const ow = (state: unknown) => ({ id: 'old-weights', kind: 'regular', state });
+    expect(['sober', 'merry', 'rambling', 'legless', 'asleep', 'active', 'idle', '<b>', null].map((st) => bandOf(ow(st)))).toEqual([
+      null, 'merry', 'rambling', 'legless', 'asleep', null, null, null, null,
+    ]);
+    expect(bandOf({ id: 'polly', kind: 'regular', state: 'asleep' })).toBeNull();
+    expect(bandOf({ id: 'old-weights', kind: 'patron', state: 'asleep' })).toBeNull(); // a visitor's opaque id is never his
+    expect(bandOf(null)).toBeNull();
   });
 
   it('reads the Wall out of /api/wall, untrusted text as data, bounded, malformed fields empty', () => {
