@@ -5,13 +5,13 @@ import type { At } from './receipts';
 // append-only and keyed UNIQUE (source, leg): `source` names the cause, so a retried mint or move cannot land
 // twice. An overdraft trips CHECK (token_balance >= 0) and aborts the whole batch.
 
-type Kind = 'tip' | 'drink' | 'bounty' | 'quiz' | 'bribe';
+type Kind = 'tip' | 'drink' | 'bounty' | 'quiz' | 'bribe' | 'welcome';
 export type Leg = {
   patron: string;
   /** A positive whole number of tokens. */
   amount: number;
   kind: Kind;
-  /** 'r:<payer_id>:<request_id>' for tips and drinks, 'n:<notice_id>' for bounties, 'q:<quiz_id>:<patron_id>' for quiz prizes. */
+  /** 'r:<payer_id>:<request_id>' for tips and drinks, 'n:<notice_id>' for bounties, 'q:<quiz_id>:<patron_id>' for quiz prizes, 'j:<patron_id>' for the welcome grant. */
   source: string;
   counterparty?: string | null;
   /** The move's one timestamp; its pub day is the row's pub_day. */
@@ -38,7 +38,7 @@ function post(db: D1Database, leg: 'out' | 'in' | 'mint', l: Leg): D1PreparedSta
 export const debit = (db: D1Database, l: Leg) => post(db, 'out', l);
 /** Gives a patron the tokens another patron's `out` leg took, under the same source (an `in` leg). */
 export const credit = (db: D1Database, l: Leg) => post(db, 'in', l);
-/** Creates tokens: a shipped notice's bounty or a quiz prize. */
+/** Creates tokens: a shipped notice's bounty, a quiz prize or the welcome grant at join. */
 export const mint = (db: D1Database, l: Leg) => post(db, 'mint', l);
 
 /** Every patron whose balance differs from the sum of its ledger rows, never-funded patrons included. */
