@@ -2,7 +2,7 @@
 import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
-import { ambient, assignSlots, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
+import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
 import { firstShowing, pickPending, textFor, textOf, unclear } from '../public/wallstate.js';
 import { plan } from '../public/roster.js';
@@ -172,7 +172,20 @@ describe('gallery', () => {
     expect(bubbleFor({ id: 'polly', kind: 'regular', state: 'active' }, new Map(), bark, 0)).toBeNull();
   });
 
-  it('moves each figure a little, the same for every viewer, within bounds', () => {
+  it('frames the whole pub, or zooms on a followed figure without showing past the building', () => {
+    const wide = { x: 0, midY: 0, lo: -16, hi: 16, halfW: 16, half: 9 }; // a desktop: the whole building fits
+    expect(viewTarget(wide, null, 1.8, 6)).toEqual([0, 0, 1]);
+    expect(viewTarget({ ...wide, x: 3 }, null, 1.8, 6)).toEqual([3, 0, 1]); // a narrow screen keeps its sideways pan
+    expect(viewTarget(wide, [2, 1], 1.8, 6)).toEqual([2, 1, 1.8]); // centred on it
+    // Near a corner the view stops at the building's edge instead of centring on empty space.
+    const [x, y, z] = viewTarget(wide, [-15, 8.5], 1.8, 6);
+    expect([x - wide.halfW / z, y + wide.half / z]).toEqual([-16, 9]);
+    // A phone's narrow view never zooms past leaving a full bubble across it; one already narrower doesn't zoom.
+    expect(viewTarget({ ...wide, halfW: 4 }, [0, 0], 1.8, 6)[2]).toBeCloseTo(8 / 6);
+    expect(viewTarget({ ...wide, halfW: 2 }, [0, 0], 1.8, 6)[2]).toBe(1);
+  });
+
+  it('moves each figure a little, fixed per id and time, within bounds', () => {
     const at = (id: string, band: string | null = null) => Array.from({ length: 600 }, (_, k) => ambient(id, k / 10, band));
     const robo = at('a4f70e90fa95669679');
     expect(at('a4f70e90fa95669679')).toEqual(robo); // fixed per id and time

@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { ambient, assignSlots, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from './boards.js';
+import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from './boards.js';
 import { plan } from './roster.js';
 
 const POLL_MS = 15_000;
@@ -543,6 +543,8 @@ async function person(p) {
   entry.head = rig.getObjectByName('head');
   entry.arm = rig.getObjectByName('upperarmr');
   entry.fore = rig.getObjectByName('lowerarmr');
+  entry.posed = [entry.head, entry.arm, entry.fore].filter(Boolean); // the bones ambient motion turns
+  entry.clipPose = null; // their poses before last frame's turns, put back before the mixer runs
   rig.traverse((o) => {
     if (!o.isMesh) return;
     o.material = o.material.clone(); // per figure, for its palette and idle dimming
@@ -901,14 +903,16 @@ function renderList(s) {
         const item = document.createElement('li');
         const spot = findSpot(r, p.spot);
         item.textContent = `${displayName(p, handles)}${p.kind === 'regular' ? ' (regular)' : ''}, ${spot?.kind === 'seat' ? 'sitting at' : 'at'} ${p.spot}${p.state === 'idle' ? ', idle' : ''}${bandOf(p) ? `, ${bandOf(p)}` : ''} `;
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.textContent = p.id === follow ? 'unfollow' : 'follow';
-        btn.followId = p.id;
-        btn.addEventListener('click', () => setFollow(p.id === follow ? null : p.id));
-        item.append(btn);
+        if (renderer) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = p.id === follow ? 'unfollow' : 'follow';
+          btn.followId = p.id;
+          btn.addEventListener('click', () => setFollow(p.id === follow ? null : p.id));
+          item.append(btn);
+          if (p.id === focused) refocus = btn;
+        }
         ul.append(item);
-        if (p.id === focused) refocus = btn;
       }
       li.append(ul);
     }
@@ -1104,17 +1108,19 @@ function update(now, dt) {
     if (p.id === 'polly') e.root.position.y = PERCH_TOP;
     e.root.rotation.z = amb?.sway ?? 0;
     play(e, where.walking ? 'walk' : sit ? 'sit' : 'idle');
+    // The mixer only writes a bone whose track changes, so last frame's turns are undone here or they would pile up.
+    e.clipPose?.forEach((q, i) => e.posed[i].quaternion.copy(q));
     if (!(p.id === 'polly' && still)) e.mixer?.update(dt); // her idle is all motion; the others' is a breath
-    // On top of the clip the mixer just posed (it re-poses every frame, so nothing accumulates); the body's facing is
-    // left alone, since seat offsets and wall clamps rest on it.
-    if (amb && e.mixer) {
+    // On top of the clip's pose; the body's facing is left alone, since seat offsets and wall clamps rest on it.
+    e.clipPose = amb && e.mixer ? e.posed.map((b, i) => (e.clipPose?.[i] ?? new THREE.Quaternion()).copy(b.quaternion)) : null;
+    if (e.clipPose) {
       e.head?.rotateY(amb.glance);
       e.head?.rotateX(amb.droop);
       if (p.kind === 'patron' && drinking(p.drink_until, serverNow)) {
         // In the plane the figure faces, whatever pose its clip left the bones in: the shoulder lifts, the elbow folds.
         side.set(1, 0, 0).applyAxisAngle(THREE.Object3D.DEFAULT_UP, e.root.rotation.y);
-        bend(e.arm, side, 1.0 * amb.sip);
-        bend(e.fore, side, 1.6 * amb.sip);
+        bend(e.arm, side, -1.0 * amb.sip);
+        bend(e.fore, side, -1.6 * amb.sip);
       }
     }
     if (e.bulb) e.bulb(BULB, bulb(serverNow));
@@ -1205,20 +1211,26 @@ function setFollow(id) {
   const q = new URLSearchParams(location.search);
   if (id) q.set('follow', id);
   else q.delete('follow');
-  window.history.replaceState(null, '', `${location.pathname}${q.size ? `?${q}` : ''}${location.hash}`);
+  const query = q.toString();
+  window.history.replaceState(null, '', `${location.pathname}${query ? `?${query}` : ''}${location.hash}`);
   showFollow();
   if (snap) renderList(snap);
 }
 function showFollow() {
   const out = document.getElementById('follow');
   const p = follow && snap?.patrons.find((q) => q.id === follow);
-  out.hidden = !follow;
+  out.hidden = !follow || !renderer; // without WebGL there is no view to follow with
+  stage.style.cursor = pannable() && !followDrawn ? 'grab' : ''; // the followed figure steers the view, not a drag
+  const text = !follow ? '' : p ? `following ${displayName(p, snap.untrusted_patron_data?.handles ?? {})}${followDrawn ? '' : ' (arriving…)'} · ` : 'following someone not in the pub right now · ';
+  if (out.firstChild?.textContent === text) return; // unchanged: no fresh announcement, and the stop button keeps focus
   if (!follow) return out.replaceChildren();
   const stop = document.createElement('button');
   stop.type = 'button';
   stop.textContent = 'stop';
   stop.addEventListener('click', () => setFollow(null));
-  out.replaceChildren(p ? `following ${displayName(p, snap.untrusted_patron_data?.handles ?? {})}${followDrawn ? '' : ' (arriving…)'} · ` : 'following someone not in the pub right now · ', stop);
+  const had = out.contains(document.activeElement);
+  out.replaceChildren(text, stop);
+  if (had) stop.focus();
 }
 window.addEventListener('keydown', (ev) => ev.key === 'Escape' && follow && setFollow(null));
 
@@ -1230,14 +1242,10 @@ const followAt = new THREE.Vector3();
 function frustum(dt) {
   if (view.half == null) return;
   const e = follow && followDrawn ? people.get(follow) : null;
-  let [tx, ty, tz] = [view.x, view.midY, 1];
-  if (e) {
-    tz = Math.max(1, Math.min(FOLLOW_ZOOM, (2 * view.halfW) / 6)); // a full bubble (about 5 tiles) still fits across
-    followAt.copy(e.root.position).setY(e.root.position.y + 0.8).applyMatrix4(camera.matrixWorldInverse);
-    tx = within(followAt.x, view.lo, view.hi, view.halfW / tz);
-    ty = within(followAt.y, view.midY - view.half, view.midY + view.half, view.half / tz);
-  }
-  const k = reducedMotion.matches || cam.x == null ? 1 : 1 - Math.exp(-dt * 4);
+  if (e) followAt.copy(e.root.position).setY(e.root.position.y + 0.8).applyMatrix4(camera.matrixWorldInverse);
+  const [tx, ty, tz] = viewTarget(view, e && [followAt.x, followAt.y], FOLLOW_ZOOM, 6); // 6: a full bubble, about 5 tiles
+  const ease = !reducedMotion.matches && cam.x != null && !drag; // a drag pans 1:1 under the pointer
+  const k = ease ? 1 - Math.exp(-dt * 4) : 1;
   cam.x = cam.x == null ? tx : cam.x + (tx - cam.x) * k;
   cam.y = cam.y == null ? ty : cam.y + (ty - cam.y) * k;
   cam.z += (tz - cam.z) * k;
@@ -1280,7 +1288,7 @@ function fit() {
 }
 function pan(x) {
   view.x = within(x, view.lo, view.hi, view.halfW);
-  stage.style.cursor = pannable() ? 'grab' : '';
+  stage.style.cursor = pannable() && !followDrawn ? 'grab' : '';
 }
 const pannable = () => view.hi - view.lo > 2 * view.halfW; // false before the first fit, or with no renderer
 let drag = null;

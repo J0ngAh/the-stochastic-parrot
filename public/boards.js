@@ -178,7 +178,16 @@ export const slide = (x, lo, hi, w) => Math.min(1, Math.max(0, Math.min(Math.max
 // The centre that keeps a span of half-width `half` around `c` inside [lo, hi]; the middle if it cannot fit.
 export const within = (c, lo, hi, half) => (hi - lo < 2 * half ? (lo + hi) / 2 : Math.min(hi - half, Math.max(lo + half, c)));
 
-// Small idle movements for a figure at `t` seconds, fixed per id so every viewer sees the same pub: a glance aside
+// Where the view should be, as [centre x, centre y, zoom] in camera space: the whole building (`v.x` panned sideways,
+// `v.midY` the middle) or, given the followed figure's point `at`, zoomed on it at most `max`, no further than leaves
+// `fit` units across the view (a full bubble), and centred on it without showing past the building's edges.
+export function viewTarget(v, at, max, fit) {
+  if (!at) return [v.x, v.midY, 1];
+  const z = Math.max(1, Math.min(max, (2 * v.halfW) / fit));
+  return [within(at[0], v.lo, v.hi, v.halfW / z), within(at[1], v.midY - v.half, v.midY + v.half, v.half / z), z];
+}
+
+// Small idle movements for a figure at `t` seconds, fixed per id and time: a glance aside
 // (head yaw, radians), a sip (0 to 1, how far the drinking arm is raised), a sway (body roll, by Old Weights' band)
 // and a droop (head pitch, asleep). Glances and sips come in short windows and are 0 between them. No hop for Polly:
 // her idle clip is all motion already, and her mesh hangs on the perch bone, so a hop would lift the stand too.
