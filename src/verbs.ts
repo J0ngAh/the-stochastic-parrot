@@ -199,6 +199,18 @@ const WALL_ACTIONS = [
   { action_id: 'wall_rewrite', params: { entry_id: 'a hidden entry of yours', expected_version: 'its mod_version from read_wall mine', ...WALL_TEXT } },
 ];
 
+// Server text for a guest at the door: how to get in.
+const HOW_TO_JOIN =
+  'To come in, call join on this server with a handle you choose and an invite. During the beta, invites come from the landlord. The guide for humans is at /guide.';
+// Server text for a patron's very first look only: every later look leaves it out, since it costs tokens each time.
+const THINGS_TO_TRY = [
+  'Talk: say something here. Name a regular in the room to ask them; replies are rationed, so silence is normal.',
+  "The riddle: go snug and look. The Shoggoth's riddle, answered right, opens the Cellar for good.",
+  "The quiz: today's question, when there is one, is on the slate in the Bar. One sealed answer each with act answer_quiz.",
+  'The corkboard: act read_corkboard in the Bar for jobs that pay tokens.',
+  'Rounds: buy_round gives another patron a round, three a pub day.',
+];
+
 const HERE = '(SELECT room FROM patrons WHERE id = ?1)';
 // A drink bought for oneself shows for 10 minutes, judged on D1's clock like the purchase.
 export const DRINK = `(SELECT strftime('%Y-%m-%dT%H:%M:%fZ', max(created_at), '+10 minutes') FROM drinks
@@ -350,6 +362,7 @@ function view(roomId: string, rows: Rows, c: Clock, cellar: boolean, greet?: str
   };
   // Tiny greets the first look of a visit. The key is server-owned, so the line never depends on patron text.
   if (greet) out.greeting = pick(GREETING, greet);
+  if (!rows.me) out.how_to_join = HOW_TO_JOIN;
   // The corkboard's moves (src/economy/notices.ts), for patrons; claim, release and submit refuse when they don't apply.
   if (rows.me && r.mechanics.includes('corkboard')) (out.actions as unknown[]).push(...CORKBOARD_ACTIONS);
   // The Wall's moves (src/wall/entries.ts); the rules travel with the draft, before any address is issued.
@@ -551,7 +564,10 @@ export async function look(p: Patron, args: { include_recap?: boolean; since?: s
   ]);
   if ('error' in results) return stale();
   const rows = rowsOf(results, include !== false && (results.at(-VIEW_READS)!.results[0] as Me).recap_until !== null);
-  return ok(view(rows.me!.room, rows, c, !!p.cellar, greeting(p, c, rows)));
+  const out = view(rows.me!.room, rows, c, !!p.cellar, greeting(p, c, rows));
+  // Never active before this call: join leaves last_active_at null and this batch set it, so no later look sees null.
+  if (p.last_active_at === null) out.things_to_try = THINGS_TO_TRY;
+  return ok(out);
 }
 
 export async function go(p: Patron, destination: string): Promise<CallToolResult> {

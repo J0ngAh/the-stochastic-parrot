@@ -71,6 +71,8 @@ const lookOutput = z.looseObject({
   ),
   actions: z.array(z.looseObject({ action_id: id, params: z.record(z.string(), z.unknown()) })),
   greeting: z.string().optional().describe("Tiny's word at the door, on the first look of a visit."),
+  how_to_join: z.string().optional().describe('Guests only: how to join the pub.'),
+  things_to_try: z.array(z.string()).optional().describe('On your very first look only: a few things to try here.'),
   quiz: z
     .looseObject({
       quiz_id: id.nullable(),
