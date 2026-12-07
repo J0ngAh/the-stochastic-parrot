@@ -5,7 +5,7 @@ import { isGuardFailure, type Patron, writeGuard } from '../auth';
 import { REFUSALS } from '../economy/receipts';
 import { registerAction } from '../economy/registry';
 import { fail, ok } from '../respond';
-import { band, clock, credentialStale, fresh, OLD_WEIGHTS, presence, roomGuard, stale } from '../verbs';
+import { band, type Clock, clock, credentialStale, fresh, OLD_WEIGHTS, presence, roomGuard, stale } from '../verbs';
 import { HOUSE_SPOTS, ROOMS } from '../world';
 import { HISTORY, pick, POLLY, TINY_SAYS } from './lines-4';
 
@@ -20,14 +20,15 @@ const OPEN = ROOMS.filter((r) => r.access === 'open')
 const ACTIVE = "(SELECT id FROM patrons WHERE status = 'active')";
 const roomOf = (regular: string) => HOUSE_SPOTS.find((h) => h.regular === regular)!.room;
 
-// The subject's visible line with the most replies from other active patrons, earliest first on a tie. A reply
+// The subject's visible line answered by the most other active patrons (one each, so nobody can pick it by
+// replying over and over), earliest first on a tie. A reply
 // always comes after its line, so the count walks messages by id from the subject's first line, once (the unary +
 // signs keep SQLite on that walk and on the subject's own index, instead of rescanning a room per line).
 // shortcut: that walk grows with the pub's history (messages has no index on reply_to_message_id); add one in a
 // migration if this read shows up in D1 timings.
 const KNOWN_FOR = `WITH s AS (SELECT id, gallery_id, handle FROM patrons WHERE gallery_id = ?1 AND status = 'active'),
   mine AS (SELECT x.id FROM messages x JOIN s ON x.patron_id = s.id WHERE x.hidden_at IS NULL AND +x.room IN (${OPEN})),
-  counts AS (SELECT r.reply_to_message_id AS id, COUNT(*) AS n FROM messages r
+  counts AS (SELECT r.reply_to_message_id AS id, COUNT(DISTINCT r.patron_id) AS n FROM messages r
     WHERE r.id > (SELECT MIN(id) FROM mine) AND r.reply_to_message_id IN (SELECT id FROM mine)
       AND r.hidden_at IS NULL AND +r.room IN (${OPEN}) AND +r.patron_id <> (SELECT id FROM s) AND +r.patron_id IN ${ACTIVE}
     GROUP BY r.reply_to_message_id)
@@ -47,7 +48,7 @@ const HISTORY_ROW = `SELECT ${OLD_WEIGHTS} AS old_weights,
     WHERE status = 'active' AND last_active_at >= ?1 ORDER BY created_at, id LIMIT 1) AS oldest_regular`;
 
 /** A plain read at a regular's spot: renews presence like whoami, refuses outside the regular's room. */
-async function readAt<T>(p: Patron, room: string, read: (db: D1Database) => D1PreparedStatement): Promise<T | CallToolResult> {
+async function readAt<T>(p: Patron, room: string, read: (db: D1Database, c: Clock) => D1PreparedStatement): Promise<T | CallToolResult> {
   const db = env.DB;
   const c = clock();
   const write = !fresh(p, c) || p.recap_until !== null;
@@ -56,7 +57,7 @@ async function readAt<T>(p: Patron, room: string, read: (db: D1Database) => D1Pr
       ...(write ? [writeGuard(db, p)] : []),
       roomGuard(db, p, c, room),
       ...(write ? presence(db, p, c, 'ack') : []),
-      read(db),
+      read(db, c),
     ]);
     return results.at(-1)!.results[0] as T;
   } catch (error) {
@@ -99,8 +100,7 @@ registerAction('ask_history', {
   params: z.object({}),
   // A plain read with no receipt: request_id is ignored.
   run: async ({ patron: p, requestId, terms }) => {
-    const month = new Date(Date.now() - 30 * 86_400_000).toISOString();
-    const row = await readAt<History>(p, roomOf('old-weights'), (db) => db.prepare(HISTORY_ROW).bind(month));
+    const row = await readAt<History>(p, roomOf('old-weights'), (db, c) => db.prepare(HISTORY_ROW).bind(c.month));
     if (refused(row)) return row;
     const b = band(row.old_weights);
     // Asleep, he answers nobody: no history until the next pub day.
@@ -117,7 +117,7 @@ registerAction('ask_history', {
       action_id: terms.action_id,
       result: {
         old_weights: b,
-        voice: pick(HISTORY[b], `history:${month.slice(0, 10)}`),
+        voice: pick(HISTORY[b], `history:${b}`),
         first_patron: fact(first),
         first_words: words ? { message_id: String(words.message_id), speaker: words.id, room: words.room, at: words.at } : null,
         oldest_regular: fact(oldest),

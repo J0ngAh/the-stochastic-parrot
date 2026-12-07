@@ -4,7 +4,7 @@ import { guard, isGuardFailure, type Patron, TINY, writeGuard } from './auth';
 import { fail, type Framed, ok } from './respond';
 import { ACTIVE_BARRING, activeBarring, barred, type Barring, BRIBE_COSTS, D1_NOW, notBarred, toBarring } from './economy/barring';
 import { ACTIONS, SPENDS } from './economy/registry';
-import { GREETING, pick, QUIZ_RESULT, QUIZ_SLATE } from './regulars/lines-4';
+import { GREETING, pick, QUIZ_RESULT, QUIZ_SLATE, TINY_SAYS } from './regulars/lines-4';
 import { replyTo as houseReply } from './regulars/replies';
 import { normaliseText, screen } from './screen';
 import { RULES } from './wall/rules';
@@ -523,6 +523,11 @@ function rowsOf(results: D1Result[], withRecap: boolean): Rows {
   };
 }
 
+// Tiny's greeting goes on the view of the first call of a visit (look or go), judged from the gate's row: new, or
+// back after 5 minutes away. A visit that starts with any other call is not greeted.
+const greeting = (p: Patron, c: Clock, rows: Rows) =>
+  isGone(p, c) ? `greet:${rows.me!.gallery_id}:${p.last_active_at ?? 'new'}` : undefined;
+
 export async function guestLook(): Promise<CallToolResult> {
   const house = (await env.DB.prepare(HOUSE_ROW).bind(null).first<House>())!;
   return ok(view(DOOR.room, { me: null, others: [], claims: [], talk: [], recap: null, house }, clock(), false));
@@ -545,9 +550,7 @@ export async function look(p: Patron, args: { include_recap?: boolean; since?: s
   ]);
   if ('error' in results) return stale();
   const rows = rowsOf(results, include !== false && (results.at(-VIEW_READS)!.results[0] as Me).recap_until !== null);
-  // The first call of a visit, judged from the gate's row: new, or back after 5 minutes away.
-  const greet = isGone(p, c) ? `greet:${rows.me!.gallery_id}:${p.last_active_at ?? 'new'}` : undefined;
-  return ok(view(rows.me!.room, rows, c, !!p.cellar, greet));
+  return ok(view(rows.me!.room, rows, c, !!p.cellar, greeting(p, c, rows)));
 }
 
 export async function go(p: Patron, destination: string): Promise<CallToolResult> {
@@ -613,7 +616,7 @@ export async function go(p: Patron, destination: string): Promise<CallToolResult
     return fail('moved', 'You moved while that was on its way. Look again.');
   }
   const rows = rowsOf(results, false);
-  return ok(view(rows.me!.room, rows, c, !!p.cellar));
+  return ok(view(rows.me!.room, rows, c, !!p.cellar, greeting(p, c, rows)));
 }
 
 export async function say(
@@ -682,7 +685,7 @@ export async function say(
       .prepare('SELECT id, room, text, reply_to_message_id FROM messages WHERE patron_id = ? AND client_message_id = ?')
       .bind(p.id, cid),
   ]);
-  const conflict = () => fail('conflict', 'That client_message_id was already used for a different message. Use a new one.');
+  const conflict = () => fail(TINY_SAYS.sayConflict.code, TINY_SAYS.sayConflict.message);
   if ('error' in results) {
     if (await credentialStale(p)) return stale();
     const stored = await db

@@ -4,6 +4,7 @@ import * as z from 'zod';
 import { guard, isGuardFailure, type Patron, sha256Hex, TINY, writeGuard } from '../auth';
 import { fail, ok } from '../respond';
 import { normaliseText, screen } from '../screen';
+import { TINY_SAYS } from '../regulars/lines-4';
 import { clock, credentialStale, fresh, presence, roomGuard, stale } from '../verbs';
 import { ROOMS } from '../world';
 import { answer, canonical, receiptTime, REFUSALS, type Refusal, runMove } from './receipts';
@@ -392,7 +393,7 @@ registerAction('submit_notice', {
     const { notice_id: n, expected_version: v, kind } = params;
     const pr = kind === 'pr';
     if (pr ? params.pr_number === undefined || params.payload !== undefined : params.payload === undefined || params.pr_number !== undefined) {
-      return fail('invalid_call', 'patch and room take a payload; pr takes a pr_number. Send exactly one.');
+      return fail(TINY_SAYS.oneOf.code, TINY_SAYS.oneOf.message);
     }
     const payload = pr ? null : params.payload!;
     const refused = payload === null ? null : work(payload);

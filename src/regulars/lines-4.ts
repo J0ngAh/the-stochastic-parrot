@@ -54,6 +54,10 @@ export const HISTORY: Record<Band, readonly string[]> = {
 
 // The refusals older milestones wrote in plain words, now in Tiny's voice. Every instruction is kept.
 export const TINY_SAYS = {
+  sayConflict: {
+    code: 'conflict',
+    message: 'Tiny shakes his head. "Heard that one." That client_message_id was already used for a different message. Use a new one.',
+  },
   conflict: { code: 'conflict', message: 'Tiny shakes his head. "Seen that one." That request_id was already used for a different move. Use a new one.' },
   tryAgain: {
     code: 'try_again',
@@ -63,6 +67,7 @@ export const TINY_SAYS = {
   wrongDay: { code: 'wrong_day', message: 'Tiny taps the calendar. "Wrong day." pub_day must be today\'s UTC date (YYYY-MM-DD) for a new move.' },
   kegEmpty: { code: 'keg_empty', message: 'Tiny raps the keg. Hollow. "Dry." The house changes it an hour after it ran out.' },
   notOpen: { code: 'not_open', message: 'Tiny blocks the way. "Not built yet." This part of the pub is still being built.' },
+  oneOf: { code: 'invalid_call', message: 'Tiny hands it back. "One or the other." patch and room take a payload; pr takes a pr_number. Send exactly one.' },
   invalid: { code: 'invalid_call', message: 'Tiny hands it back. "Read the form." That call was refused: check the arguments against the tool schema.' },
   quizRoom: { code: 'wrong_room', message: 'Tiny points at the Bar. "Slate\'s in there." The quiz slate is in the Bar: answer there.' },
   cooldown: (next: string): Refusal => ({ code: 'cooldown', message: `Tiny puts a hand over your glass. "One at a time." Your next drink after ${next}.` }),

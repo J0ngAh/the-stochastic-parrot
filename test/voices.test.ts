@@ -82,6 +82,14 @@ describe("Tiny's greeting", () => {
     expect(again.greeting).toBeUndefined();
   });
 
+  it('greets on the view go returns when go is the first call of a visit', async () => {
+    const a = await patron();
+    await a.call('look');
+    await backdate(a.id, 6);
+    expect((await a.mcp('go', { destination_id: 'stool-1' })).structuredContent.greeting).toMatch(/^Tiny/);
+    expect((await a.mcp('go', { destination_id: 'stool-2' })).structuredContent.greeting).toBeUndefined();
+  });
+
   it('is not given when the first call of the visit was not a look', async () => {
     const a = await patron();
     await a.call('look');
@@ -118,6 +126,15 @@ describe("Polly's secret: ask_polly", () => {
       untrusted_patron_data: { handles: { [b.gallery]: 'Bea' }, text: 'BEA-TWO' },
     });
     for (const t of serverText(r)) expect(t).not.toMatch(/BEA-|Bea/);
+  });
+
+  it('counts each replier once, so one patron replying over and over cannot pick the line', async () => {
+    const [a, b, c, d] = [await patron(), await patron(), await patron(), await patron()];
+    const spammed = await line(b.id, 'SPAMMED', { at: ago(2) });
+    const liked = await line(b.id, 'LIKED', { at: ago(1) });
+    await replies(spammed, [c.id], 5);
+    await replies(liked, [c.id, d.id], 2);
+    expect((await a.ask('ask_polly', { patron: b.gallery })).structuredContent.result.line.message_id).toBe(liked);
   });
 
   it('row 73: never surfaces or counts a Cellar line, a hidden line, or replies that are hidden, in the Cellar, suspended, the house or the subject', async () => {
