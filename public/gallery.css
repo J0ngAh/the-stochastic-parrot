@@ -181,6 +181,11 @@ a:focus-visible,
   border-bottom: 1px solid var(--border-rule);
 }
 
+/* without WebGL there is no scene: the lists take the whole width */
+.stage:has(> .scene-column[hidden]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 /* Left: 3D Scene Column */
 .scene-column {
   display: flex;

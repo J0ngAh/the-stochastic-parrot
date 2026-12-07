@@ -23,7 +23,7 @@ const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 // A room view draws at least this many CSS px per world unit, so a standing figure is over 80 px tall at any size; a
 // room bigger than that view is shown around its focus (in tiles from the room's corner), where its people gather.
 const ROOM_PX = 90;
-const ROOM_FOCUS = { bar: [8, 2], snug: [6, 2], cellar: [5.5, 2], pavement: [2, 5.5] };
+const ROOM_FOCUS = { bar: [8, 2], snug: [6, 2], cellar: [5.5, 2], pavement: [2.5, 5.5] };
 
 // Server-owned display names of the house regulars. Each one's figure is assets/regulars/<id>.glb.
 const REGULARS = {
@@ -1239,9 +1239,10 @@ ring.rotation.x = -Math.PI / 2;
 ring.visible = false;
 scene.add(ring);
 function setFollow(id) {
-  if (!id && followDrawn && cam.x != null) pan(cam.x); // let go where the view is, not back where it was
+  const was = followDrawn;
   follow = id;
   followDrawn = false;
+  if (!id && was && view.half != null) goTo(view.room); // back to the view the camera bar shows as pressed
   const q = new URLSearchParams(location.search);
   if (id) q.set('follow', id);
   else q.delete('follow');
@@ -1403,7 +1404,8 @@ function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   const still = reducedMotion.matches;
-  aim(still ? view.az : view.az + Math.sin(now / 9000) * 0.06); // a gentle sway in place of free orbit
+  // A gentle sway in place of free orbit, smaller up close: it turns about the middle of the pub, so far rooms swing.
+  aim(still ? view.az : view.az + (Math.sin(now / 9000) * 0.06) / cam.z);
   frustum(dt);
   if (!still) ooze.value = now / 1000;
   const s = now / 1000;
