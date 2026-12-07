@@ -1,13 +1,15 @@
 /// <reference types="vite/client" />
-import { exports } from 'cloudflare:workers';
+import { env, exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
 import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
 import { firstShowing, pickPending, textFor, textOf, unclear } from '../public/wallstate.js';
 import { plan } from '../public/roster.js';
+import { feedLines } from '../public/feed.js';
+import { readWorld, worldSnapshot } from '../src/snapshot';
 import { HOUSE_SPOTS, REGULARS, ROOMS } from '../src/world';
-import { send } from './helpers';
+import { seedPatron, send } from './helpers';
 
 // Every page source the gallery ships, as text, read at build time (workerd has no file system). Vendored
 // three.js is not ours and is left out.
@@ -39,11 +41,11 @@ describe('gallery', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toBe('public, max-age=5');
     const body = res.body;
-    expect(Object.keys(body).sort()).toEqual(['corkboard', 'generated_at', 'keg', 'patrons', 'plaque', 'quiz', 'rooms', 'untrusted_patron_data']);
+    expect(Object.keys(body).sort()).toEqual(['corkboard', 'feed', 'generated_at', 'keg', 'patrons', 'plaque', 'quiz', 'rooms', 'untrusted_patron_data']);
     expect(new Date(body.generated_at).toISOString()).toBe(body.generated_at);
     expect(body.rooms).toEqual(ROOMS.map((r) => ({ id: r.id, name: r.name, locked: r.id === 'cellar' })));
-    expect(body.untrusted_patron_data).toEqual({ handles: {}, bubbles: [], notice_titles: {} });
-    expect(body).toMatchObject({ keg: 'full', plaque: [], corkboard: [], quiz: null });
+    expect(body.untrusted_patron_data).toEqual({ handles: {}, bubbles: [], notice_titles: {}, feed_lines: {} });
+    expect(body).toMatchObject({ keg: 'full', plaque: [], corkboard: [], quiz: null, feed: [] });
     expect(body.patrons).toHaveLength(REGULARS.length);
     for (const p of body.patrons) {
       expect(Object.keys(p).sort()).toEqual(['colour', 'drink_until', 'id', 'kind', 'moved_at', 'prev_spot', 'room', 'spot', 'state']);
@@ -231,6 +233,39 @@ describe('gallery', () => {
     for (const bad of [null, {}, { entries: 'x' }, { entries: {} }]) expect(wallBricks(bad)).toEqual([]);
   });
 
+  it('reads the feed as plain-text lines, patron text as data, malformed items dropped', () => {
+    const s = {
+      generated_at: '2026-12-07T21:05:00.000Z',
+      rooms: [{ id: 'bar', name: 'The Bar' }],
+      feed: [
+        { kind: 'say', at: '2026-12-07T21:04:09.000Z', id: '7', room: 'bar', patron: 'g1' },
+        { kind: 'say', at: '2026-12-07T21:03:00.000Z', id: '8', room: 'bar', patron: 'polly' },
+        { kind: 'say', at: 'x', id: 'constructor', room: 'bar', patron: '__proto__' }, // no text: dropped
+        { kind: 'drink', at: '2026-12-05T21:02:00.000Z', patron: 'g1', regular: 'old-weights' }, // an earlier day: dated
+        { kind: 'drink', patron: 'g1', regular: 'toString' },
+        { kind: 'kiss', patron: 'gone' },
+        { kind: 'barred', patron: 7 },
+        { kind: 'title', patron: 'g1', title: 'Compute Baron' },
+        { kind: 'quiz', winners: 0 },
+        { kind: 'quiz', winners: '3' },
+        { kind: 'riddle', patron: 'g1' },
+        null,
+      ],
+      untrusted_patron_data: { handles: { g1: '<b onclick=x>ada</b>', gone: 5 }, feed_lines: { 7: '<img src=x onerror=alert(1)>', 8: 'Pieces of eight' } },
+    };
+    expect(feedLines(s)).toEqual([
+      { time: '21:04', text: '<b onclick=x>ada</b>, in The Bar: <img src=x onerror=alert(1)>' },
+      { time: '21:03', text: 'Polly, in The Bar: Pieces of eight' },
+      { time: '12-05 21:02', text: '<b onclick=x>ada</b> bought Old Weights a drink' },
+      { time: '', text: 'Temperature kissed ?, and Tiny barred them' },
+      { time: '', text: 'The landlord barred ?' },
+      { time: '', text: '<b onclick=x>ada</b> found a title in the Cellar: Compute Baron' },
+      { time: '', text: 'The quiz is settled: nobody won' },
+    ]);
+    expect(feedLines({ ...s, feed: Array.from({ length: 30 }, () => s.feed[1]) })).toHaveLength(20);
+    for (const bad of [null, {}, { feed: 'x' }, { feed: {} }]) expect(feedLines(bad)).toEqual([]);
+  });
+
   describe('the /wall page secret rules (states §10)', () => {
     const err = (status: number, code: string) => ({ status, body: { error: { code, message: 'm' } } });
     it('reads the status first after any answer that may hide a commit', () => {
@@ -359,5 +394,129 @@ describe('gallery', () => {
     expect(Object.fromEntries(next)).toEqual({ b: 1, c: 2, '0': 0 });
     // Two newcomers fill the lowest free slots in id order.
     expect(Object.fromEntries(assignSlots(['c', 'z', 'y'], new Map([['c', 0]])))).toEqual({ c: 0, y: 1, z: 2 });
+  });
+
+  // Last in the file: these seed the database that the empty-snapshot test above reads.
+  describe('the feed', () => {
+    const db = env.DB;
+    const HANDLE = '<b onmouseover=alert(1)>hostile</b>';
+    const TEXT = '<img src=x onerror=alert(1)> evening all';
+    const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const galleryId = async (id: string) => (await db.prepare('SELECT gallery_id FROM patrons WHERE id = ?').bind(id).first<{ gallery_id: string }>())!.gallery_id;
+    // Rows read by the feed's statements alone (the batch's reads after the seven older ones), and by the bubbles statement.
+    const feedRows = async () => {
+      let rows = 0;
+      let bubbles = 0;
+      const counting = { prepare: (q: string) => db.prepare(q), batch: async (stmts: D1PreparedStatement[]) => {
+        const out = await db.batch(stmts);
+        rows = out.slice(7).reduce((n, r) => n + r.meta.rows_read, 0);
+        bubbles = out[1].meta.rows_read;
+        return out;
+      } } as unknown as D1Database;
+      return { snap: await readWorld(counting), rows, bubbles };
+    };
+
+    it('tells each event once from its source, patron text only inside untrusted_patron_data, and drops a suspended patron', async () => {
+      await seedPatron('db-feed-a', HANDLE);
+      await seedPatron('db-feed-b', 'gone-quiet');
+      const a = await galleryId('db-feed-a');
+      const b = await galleryId('db-feed-b');
+      await db.batch([
+        db.prepare("INSERT INTO messages (patron_id, room, text, client_message_id, created_at) VALUES ('db-feed-a', 'bar', ?, 'f1', ?)").bind(TEXT, at(9)),
+        db.prepare("INSERT INTO messages (patron_id, room, text, client_message_id, created_at) VALUES ('house:polly', 'bar', 'Pieces of eight', 'f2', ?)").bind(at(8)),
+        db.prepare("INSERT INTO messages (patron_id, room, text, client_message_id, created_at) VALUES ('db-feed-b', 'snug', 'from b', 'f3', ?)").bind(at(7)),
+        db.prepare("INSERT INTO drinks (patron_id, request_id, target, pub_day, generation, created_at, ordinal) VALUES ('db-feed-a', 'd1', 'old-weights', '2000-01-01', 1, ?, 1)").bind(at(6)),
+        db.prepare("INSERT INTO drinks (patron_id, request_id, target, pub_day, generation, created_at, ordinal) VALUES ('db-feed-a', 'd2', 'temperature', '2000-01-01', 1, ?, 10)").bind(at(5)),
+        db.prepare("INSERT INTO drinks (patron_id, request_id, target, pub_day, generation, created_at) VALUES ('db-feed-a', 'd3', 'self', '2000-01-01', 1, ?)").bind(at(5)),
+        db.prepare("INSERT INTO barrings (id, patron_id, started_at, barred_until) VALUES (901, 'db-feed-a', ?, ?), (902, 'db-feed-a', ?, ?), (903, 'db-feed-b', ?, ?)").bind(at(5), at(-60), at(4), at(-60), at(1), at(-60)),
+        db.prepare("INSERT INTO barring_causes (cause, patron_id, hours, barring_id, created_at) VALUES ('kiss:1', 'db-feed-a', 24, 901, ?)").bind(at(5)),
+        db.prepare("INSERT INTO barring_causes (cause, patron_id, hours, reason, barring_id, created_at) VALUES ('landlord:1', 'db-feed-a', 2, 'conduct', 902, ?)").bind(at(4)),
+        db.prepare("INSERT INTO titles (patron_id, title, barrel, found_at) VALUES ('db-feed-a', 3, 11, ?)").bind(at(3)),
+        db.prepare("INSERT INTO quizzes (pub_day, state, bank_id, question, answer_macs, key_version, pot) VALUES ('2000-01-01', 'settled', 1, 'Q', '[\"mac\"]', 1, 2)"),
+        db.prepare('INSERT INTO quiz_settlements (quiz_id, correct_count, prize_each, raffle, created_at) VALUES (last_insert_rowid(), 5, 1, 1, ?)').bind(at(2)),
+        // b's events, all of which leave with b's suspension.
+        db.prepare("INSERT INTO drinks (patron_id, request_id, target, pub_day, generation, created_at, ordinal) VALUES ('db-feed-b', 'd4', 'old-weights', '2000-01-01', 1, ?, 2)").bind(at(1)),
+        db.prepare("INSERT INTO barring_causes (cause, patron_id, hours, barring_id, created_at) VALUES ('landlord:2', 'db-feed-b', 2, 903, ?)").bind(at(1)),
+        db.prepare("INSERT INTO titles (patron_id, title, barrel, found_at) VALUES ('db-feed-b', 5, 2, ?)").bind(at(1)),
+      ]);
+      const before = await readWorld(db);
+      expect(before.feed.some((f) => 'patron' in f && f.patron === b)).toBe(true);
+      expect(before.untrusted_patron_data.handles[b]).toBe('gone-quiet');
+
+      await db.prepare("UPDATE patrons SET status = 'suspended' WHERE id = 'db-feed-b'").run();
+      const s = await readWorld(db);
+      const said = s.feed.find((f) => f.kind === 'say' && f.patron === a)!;
+      const polly = s.feed.find((f) => f.kind === 'say' && f.patron === 'polly')!;
+      const any = expect.any(String);
+      expect(s.feed).toEqual([
+        { kind: 'quiz', at: any, winners: 2 }, // a raffle: the pot's worth of winners, not the 5 correct
+        { kind: 'title', at: any, patron: a, title: 'Gradient Descender' },
+        { kind: 'barred', at: any, patron: a },
+        { kind: 'kiss', at: any, patron: a },
+        { kind: 'drink', at: any, patron: a, regular: 'old-weights' }, // the 10th for Temperature is told as the kiss
+        { kind: 'say', at: any, id: (polly as { id: string }).id, room: 'bar', patron: 'polly' },
+        { kind: 'say', at: any, id: (said as { id: string }).id, room: 'bar', patron: a },
+      ]);
+      expect(s.feed.map((f) => f.at)).toEqual([...s.feed.map((f) => f.at)].sort().reverse()); // newest first
+      expect(s.untrusted_patron_data.feed_lines).toEqual({ [(polly as { id: string }).id]: 'Pieces of eight', [(said as { id: string }).id]: TEXT });
+      expect(s.untrusted_patron_data.handles[a]).toBe(HANDLE);
+      // Patron text, the suspended patron, database ids, the barrel and the landlord's reason are nowhere outside the envelope.
+      const { untrusted_patron_data: data, ...server } = s;
+      const outside = JSON.stringify(server);
+      for (const t of [HANDLE, TEXT, 'hostile', 'evening', b, 'gone-quiet', 'db-feed', 'conduct', '"barrel"']) expect(outside).not.toContain(t);
+      expect(JSON.stringify(data)).not.toContain(b);
+      expect(JSON.stringify(data)).not.toContain('from b');
+
+      // The landlord lifts the barring: it ends now, and its item leaves the feed with it.
+      await db.prepare('UPDATE barrings SET barred_until = ? WHERE id = 902').bind(at(0)).run();
+      expect((await readWorld(db)).feed.map((f) => f.kind)).toEqual(['quiz', 'title', 'kiss', 'drink', 'say', 'say']);
+    });
+
+    it('drops a hidden line on the next read, stays bounded, and reads a bounded number of rows', async () => {
+      const s = await readWorld(db);
+      const said = s.feed.find((f) => f.kind === 'say' && f.patron !== 'polly')!;
+      await db.prepare('UPDATE messages SET hidden_at = ? WHERE id = ?').bind(at(0), Number((said as { id: string }).id)).run();
+      const next = await readWorld(db);
+      expect(next.feed.some((f) => f.kind === 'say' && f.id === (said as { id: string }).id)).toBe(false);
+      expect(next.untrusted_patron_data.feed_lines).not.toHaveProperty((said as { id: string }).id);
+      expect(JSON.stringify(next)).not.toContain(TEXT);
+
+      // A busy pub: 300 lines in every room, the newest 200 in the bar hidden. The feed keeps its caps and its reads stay flat.
+      await db
+        .prepare(
+          `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1199)
+           INSERT INTO messages (patron_id, room, text, client_message_id, hidden_at, created_at)
+           SELECT 'db-feed-a', CASE i % 4 WHEN 0 THEN 'bar' WHEN 1 THEN 'snug' WHEN 2 THEN 'cellar' ELSE 'pavement' END, 'busy ' || i, 'b' || i,
+                  CASE WHEN i % 4 = 0 AND i >= 400 THEN 'x' END, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (1200 - i) || ' seconds') FROM n`,
+        )
+        .run();
+      const { snap, rows, bubbles } = await feedRows();
+      expect(snap.feed.length).toBe(9 + 4); // three rooms' 3 lines and a's four events left (its barring was lifted)
+      for (const r of ROOMS) expect(snap.feed.filter((f) => f.kind === 'say' && f.room === r.id).length).toBeLessThanOrEqual(3);
+      expect(snap.feed.some((f) => f.kind === 'say' && f.room === 'bar')).toBe(false); // its newest lines are all hidden
+      expect(rows).toBeLessThanOrEqual(60); // 44 when written; a scan that grew with history would read hundreds
+      // The bubbles read the last minute's lines (60 of these 1,200), never every line ever said.
+      expect(bubbles).toBeLessThan(400);
+    });
+
+    it('keeps each event window bounded when the newest rows do not qualify', async () => {
+      // 300 newest rows per source that the feed must pass over: pints for oneself, barrings already over, titles of no patron.
+      const n = 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 299)';
+      await db.batch([
+        db.prepare(`${n} INSERT INTO drinks (patron_id, request_id, target, pub_day, generation, created_at) SELECT 'db-feed-a', 'w' || i, 'self', '2000-01-01', 1, ? FROM n`).bind(at(0)),
+        db.prepare(`${n} INSERT INTO barrings (id, patron_id, started_at, barred_until) SELECT 2000 + i, 'db-feed-a', ?1, ?1 FROM n`).bind(at(1)),
+        db.prepare(`${n} INSERT INTO barring_causes (cause, patron_id, hours, barring_id, created_at) SELECT 'landlord:w' || i, 'db-feed-a', 1, 2000 + i, ? FROM n`).bind(at(1)),
+        db.prepare(`${n} INSERT INTO titles (patron_id, title, barrel, found_at) SELECT 'nobody-' || i, 1, 1, ? FROM n`).bind(at(0)),
+      ]);
+      const { snap, rows } = await feedRows();
+      expect(snap.feed.map((f) => f.kind).filter((k) => k !== 'say')).toEqual(['quiz']);
+      expect(rows).toBeLessThanOrEqual(110); // a window without its LIMIT would read 300 and more
+    });
+
+    it('keeps the newest 20 when more rooms have lines', () => {
+      const feed = Array.from({ length: 30 }, (_, i) => ({ kind: 'say' as const, at: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(), id: i, room: 'bar', text: 't', patron: 'polly', handle: null }));
+      const s = worldSnapshot(new Date(), { visitors: [], said: [], keg: { pints: 40, due: 0 }, plaque: [], corkboard: [], quiz: null, oldWeights: 0, feed });
+      expect(s.feed.map((f) => (f as { id: string }).id)).toEqual(Array.from({ length: 20 }, (_, i) => String(29 - i)));
+    });
   });
 });

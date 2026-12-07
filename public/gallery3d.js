@@ -7,6 +7,7 @@ import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
 import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from './boards.js';
 import { plan } from './roster.js';
+import { copyLink, renderFeed } from './feed.js';
 
 const POLL_MS = 15_000;
 // A client-side fixture for checking walks and bubbles without a server: no network, no writes.
@@ -890,7 +891,7 @@ const displayName = (p, handles) =>
 function renderList(s) {
   const handles = s.untrusted_patron_data?.handles ?? {};
   const list = document.getElementById('who-list');
-  const focused = list.contains(document.activeElement) ? document.activeElement.followId : undefined;
+  const was = list.contains(document.activeElement) ? document.activeElement : null;
   let refocus = null; // the rebuilt button to hand keyboard focus back to, once it is on the page
   list.replaceChildren();
   for (const r of rooms) {
@@ -910,7 +911,12 @@ function renderList(s) {
           btn.followId = p.id;
           btn.addEventListener('click', () => setFollow(p.id === follow ? null : p.id));
           item.append(btn);
-          if (p.id === focused) refocus = btn;
+          if (p.id === was?.followId) refocus = btn;
+        }
+        if (p.kind === 'patron') {
+          const copy = copyLink(p.id);
+          item.append(' ', copy);
+          if (p.id === was?.copyId) refocus = copy;
         }
         ul.append(item);
       }
@@ -1007,6 +1013,7 @@ function onSnapshot(s) {
   keg.dataset.level = s.keg;
   renderList(s);
   renderBoards(s);
+  renderFeed(s);
   if (!renderer) return;
   showKeg(s.keg);
   paint(boards.plaque, plaqueRows(s).map((r) => ({ ...r, name: cut(r.name, 24) })), drawPlaque);

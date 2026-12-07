@@ -26,7 +26,7 @@ export type Room = {
 
 export const REGULARS = ['polly', 'old-weights', 'shoggoth', 'temperature', 'tiny'] as const;
 export type RegularId = (typeof REGULARS)[number];
-// Server-owned display names (the gallery keeps the same list in public/gallery3d.js).
+// Server-owned display names (the gallery keeps the same list in public/gallery3d.js and public/feed.js).
 export const REGULAR_NAMES: Record<RegularId, string> = {
   polly: 'Polly',
   'old-weights': 'Old Weights',
