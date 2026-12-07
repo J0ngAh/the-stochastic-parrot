@@ -2,11 +2,12 @@
 import { env, exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
-import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, plaqueRows, quizSlate, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
+import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, pick, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
 import { firstShowing, pickPending, textFor, textOf, unclear } from '../public/wallstate.js';
 import { plan } from '../public/roster.js';
 import { feedLines } from '../public/feed.js';
+import { POT } from '../src/economy/quiz';
 import { readWorld, worldSnapshot } from '../src/snapshot';
 import { HOUSE_SPOTS, REGULARS, ROOMS } from '../src/world';
 import { seedPatron, send } from './helpers';
@@ -23,8 +24,19 @@ describe('gallery', () => {
     const res = await send('/');
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('text/html');
-    expect(res.raw).toContain('<main id="stage"');
+    expect(res.raw).toContain('<div id="stage"');
     expect(res.raw).toContain('src="/gallery3d.js"');
+    // The page and its styles load nothing from another origin (the og: tags' absolute URLs are not loaded).
+    expect(res.raw).not.toMatch(/(src|href)="(https?:)?\/\//);
+    expect(res.raw).toContain('<main>');
+    // The stylesheet is read as served (Vitest hands CSS imports over empty): it imports nothing, and every url() is
+    // a path on this site.
+    const css = await (await env.ASSETS.fetch('https://pub.test/gallery.css')).text();
+    expect(css).toContain('.site-header');
+    expect(css).not.toMatch(/@import/i);
+    expect(css).not.toMatch(/url\(\s*['"]?(?!\/[^/])/i);
+    // The quiz panel states the pot as a fixed fact: it must be the server's.
+    expect(res.raw).toContain(`Pot: <strong>${POT} tokens</strong>`);
     expect(res.raw).not.toContain('opens soon');
   });
 
@@ -187,6 +199,29 @@ describe('gallery', () => {
     expect(viewTarget({ ...wide, halfW: 2 }, [0, 0], 1.8, 6)[2]).toBe(1);
   });
 
+  it('frames a room: fitted when it fits, else zoomed to the floor around its focus, never past its edges', () => {
+    const wide = { midY: 0, lo: -16, hi: 16, halfW: 16, half: 9 };
+    // A small room fits at more than the floor: centred on the room's middle, whatever its focus.
+    const [x, y, z] = roomView(wide, [-2, -1], [2, 1], [1.9, 0.9], 1);
+    expect([x, y]).toEqual([0, 0]);
+    expect(z).toBeCloseTo(8 / 1.06);
+    // A big room at the floor zoom: around its focus, then held inside the room's own box and the building.
+    expect(roomView(wide, [-10, -5], [10, 5], [1, 1], 4)).toEqual([1, 1, 4]);
+    expect(roomView(wide, [-10, -5], [10, 5], [9, -4.5], 4)).toEqual([6, -2.75, 4]);
+    expect(roomView({ ...wide, lo: -8 }, [-12, -5], [10, 5], [-11, 0], 4)[0]).toBe(-4);
+  });
+
+  it('picks the nearest figure under a point, and none on empty floor', () => {
+    const boxes = [
+      { id: 'far', x0: -0.2, x1: 0.2, y0: -0.2, y1: 0.4, depth: 0.6 },
+      { id: 'near', x0: 0, x1: 0.3, y0: -0.3, y1: 0.2, depth: 0.4 },
+    ];
+    expect(pick(boxes, 0.1, 0)).toBe('near');
+    expect(pick(boxes, -0.1, 0.3)).toBe('far');
+    expect(pick(boxes, 0.5, 0.5)).toBe(null);
+    expect(pick([], 0, 0)).toBe(null);
+  });
+
   it('moves each figure a little, fixed per id and time, within bounds', () => {
     const at = (id: string, band: string | null = null) => Array.from({ length: 600 }, (_, k) => ambient(id, k / 10, band));
     const robo = at('a4f70e90fa95669679');
@@ -253,14 +288,15 @@ describe('gallery', () => {
       ],
       untrusted_patron_data: { handles: { g1: '<b onclick=x>ada</b>', gone: 5 }, feed_lines: { 7: '<img src=x onerror=alert(1)>', 8: 'Pieces of eight' } },
     };
+    const event = (time: string, parts: string[]) => ({ time, who: null, room: null, parts });
     expect(feedLines(s)).toEqual([
-      { time: '21:04', text: '<b onclick=x>ada</b>, in The Bar: <img src=x onerror=alert(1)>' },
-      { time: '21:03', text: 'Polly, in The Bar: Pieces of eight' },
-      { time: '12-05 21:02', text: '<b onclick=x>ada</b> bought Old Weights a drink' },
-      { time: '', text: 'Temperature kissed ?, and Tiny barred them' },
-      { time: '', text: 'The landlord barred ?' },
-      { time: '', text: '<b onclick=x>ada</b> found a title in the Cellar: Compute Baron' },
-      { time: '', text: 'The quiz is settled: nobody won' },
+      { time: '21:04', who: '<b onclick=x>ada</b>', room: 'The Bar', parts: ['<img src=x onerror=alert(1)>'] },
+      { time: '21:03', who: 'Polly', room: 'The Bar', parts: ['Pieces of eight'] },
+      event('12-05 21:02', ['', '<b onclick=x>ada</b>', ' bought Old Weights a drink']),
+      event('', ['Temperature kissed ', '?', ', and Tiny barred them']),
+      event('', ['The landlord barred ', '?']),
+      event('', ['', '<b onclick=x>ada</b>', ' found a title in the Cellar: ', 'Compute Baron']),
+      event('', ['The quiz is settled: ', 'nobody won']),
     ]);
     expect(feedLines({ ...s, feed: Array.from({ length: 30 }, () => s.feed[1]) })).toHaveLength(20);
     for (const bad of [null, {}, { feed: 'x' }, { feed: {} }]) expect(feedLines(bad)).toEqual([]);

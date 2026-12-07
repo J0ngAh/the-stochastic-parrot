@@ -187,6 +187,24 @@ export function viewTarget(v, at, max, fit) {
   return [within(at[0], v.lo, v.hi, v.halfW / z), within(at[1], v.midY - v.half, v.midY + v.half, v.half / z), z];
 }
 
+// The view of one room, as [centre x, centre y, zoom] in camera space: the room's box (`lo`, `hi`) fitted to the view
+// `v` of the whole building, but zoomed in to at least `min` so its figures are big enough to read. A room bigger than
+// that view is shown around `focus`, its liveliest corner, as far as the room's own edges; never past the building's.
+export function roomView(v, lo, hi, focus, min) {
+  const z = Math.max(min, Math.min((2 * v.halfW) / (hi[0] - lo[0]), (2 * v.half) / (hi[1] - lo[1])) / 1.06);
+  const hw = v.halfW / z;
+  const hh = v.half / z;
+  return [within(within(focus[0], lo[0], hi[0], hw), v.lo, v.hi, hw), within(within(focus[1], lo[1], hi[1], hh), v.midY - v.half, v.midY + v.half, hh), z];
+}
+
+// The figure under a point, everything in normalised screen coordinates: of `boxes` ({ id, x0, x1, y0, y1, depth }),
+// the nearest to the camera that holds the point, or null.
+export function pick(boxes, x, y) {
+  let best = null;
+  for (const b of boxes) if (x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 && (!best || b.depth < best.depth)) best = b;
+  return best?.id ?? null;
+}
+
 // Small idle movements for a figure at `t` seconds, fixed per id and time: a glance aside
 // (head yaw, radians), a sip (0 to 1, how far the drinking arm is raised), a sway (body roll, by Old Weights' band)
 // and a droop (head pitch, asleep). Glances and sips come in short windows and are 0 between them. No hop for Polly:
