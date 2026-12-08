@@ -249,9 +249,12 @@ export function pick(boxes, x, y) {
   return best?.id ?? null;
 }
 
-// The figure a tap lands on: of `hits` ({ id, distance }, where the tap's ray meets a figure's model), the nearest;
-// with none, the figure picked from `boxes` at the same point.
-export function pickFigure(hits, boxes, x, y) {
+// The figure a tap at (x, y) lands on: the one whose name is there (`names`, boxes as for pick, drawn over everything),
+// else the nearest of `hits` ({ id, distance }, where the tap's ray meets a figure's model), else the one picked from
+// `boxes`.
+export function pickFigure(names, hits, boxes, x, y) {
+  const named = pick(names, x, y);
+  if (named) return named;
   if (!hits.length) return pick(boxes, x, y);
   return hits.reduce((a, b) => (b.distance < a.distance ? b : a)).id;
 }
