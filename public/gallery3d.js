@@ -82,6 +82,17 @@ const FURNITURE = {
   '16,6': { m: 'candle', at: [[0, 0.55, 0]] },
   '21,8': null, '21,9': null, '21,10': { p: 'stairs' }, '21,11': null, // steps in the Cellar up to the Bar's open south edge
 };
+// The Bar's keg (the Cellar uses the same sprite for its rows of barrels): a stack of them behind the counter, three,
+// two, one, reaching into the empty cell east of it.
+const KEG_STACK = (() => {
+  const k = 0.85;
+  const d = 0.46 * k; // the barrel's width
+  const rise = d * 0.866; // a barrel resting in the dip between two below it
+  const cx = 0.17;
+  const at = [];
+  for (const [row, n] of [[0, 3], [1, 2], [2, 1]]) for (let i = 0; i < n; i++) at.push([cx + (i - (n - 1) / 2) * d, row * rise, 0]);
+  return { m: 'barrel', s: k, at, top: 2 * rise + 0.55 * k, cx };
+})();
 
 const stage = document.getElementById('stage');
 let renderer = null;
@@ -100,6 +111,7 @@ const sun = new THREE.DirectionalLight(0xffe2b0, 1.6);
 sun.position.set(-6, 14, 8);
 scene.add(new THREE.HemisphereLight(0xffe7c4, 0x2a1d12, 1.6), sun);
 const hearthLights = [];
+const flames = [];
 const HEARTH = 10; // the fire's light: strong enough to pool on the brick and flags against the even daylight fill
 const statics = new THREE.Group(); // boxes and primitives, merged by material once built
 
@@ -472,9 +484,30 @@ function primitive(kind, pos) {
     g.add(box(2.05, 0.18, 0.64, OAK, 0.5, 1.34, -0.13));
     g.add(box(2.0, 0.8, 0.5, BRICK, 0.5, 1.83, -0.2), box(1.0, 0.45, 0.4, BRICK, 0.5, 2.45, -0.25));
     g.add(box(1.3, 1.25, 0.05, soot, 0.5, 0.625, -0.42), box(2.3, 0.04, 0.55, 0x6d6860, 0.5, 0.02, 0.38));
-    g.add(box(0.7, 0.08, 0.08, OAK, 0.4, 0.07, -0.2), box(0.6, 0.08, 0.08, OAK, 0.6, 0.12, -0.12));
-    g.add(box(0.7, 0.18, 0.28, mat(0xff8a2a, { emissive: 0xff6a10, emissiveIntensity: 1.5 }), 0.5, 0.2, -0.2));
-    g.add(box(0.4, 0.32, 0.16, mat(0xffc45a, { emissive: 0xffa030, emissiveIntensity: 2 }), 0.5, 0.42, -0.22));
+    // Firedogs, a bed of embers, and three logs laid across them.
+    const iron = 0x221d1a;
+    for (const x of [0.12, 0.88]) g.add(box(0.05, 0.2, 0.05, iron, x, 0.1, -0.02), box(0.05, 0.04, 0.4, iron, x, 0.06, -0.2));
+    g.add(box(0.85, 0.04, 0.36, mat(0xc2410c, { emissive: 0xff4a08, emissiveIntensity: 1.4 }), 0.5, 0.03, -0.2));
+    const bark = mat(0x3b2414);
+    for (const [y, z, turn] of [[0.11, -0.3, 0], [0.11, -0.09, 0.08], [0.23, -0.2, -0.22]]) {
+      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.8, 7), bark);
+      log.rotation.set(0, turn, Math.PI / 2);
+      log.position.set(0.5, y, z);
+      g.add(log);
+    }
+    // Flames: tapered cones licking up from the logs, glowing over them, each with its own flicker (see frame()).
+    for (const [x, z, r, h, colour] of [
+      [0.24, -0.24, 0.1, 0.34, 0xff5a14], [0.76, -0.2, 0.1, 0.3, 0xff5a14], [0.5, -0.26, 0.15, 0.52, 0xff7a1c],
+      [0.36, -0.14, 0.09, 0.4, 0xff9a2a], [0.64, -0.14, 0.09, 0.36, 0xff9a2a], [0.5, -0.17, 0.08, 0.34, 0xffd65a],
+      [0.32, -0.28, 0.07, 0.24, 0xffd65a],
+    ]) {
+      const geo = new THREE.ConeGeometry(r, h, 6).translate(0, h / 2, 0);
+      const flame = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: colour, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }));
+      flame.position.copy(pos).add(new THREE.Vector3(x, 0.2, z));
+      flame.userData.phase = flames.length * 1.7;
+      scene.add(flame);
+      flames.push(flame);
+    }
     const light = new THREE.PointLight(0xff9a40, HEARTH, 6, 1.5);
     light.position.copy(pos).add(new THREE.Vector3(0.5, 0.6, 0.8));
     scene.add(light);
@@ -499,7 +532,7 @@ async function buildFurniture() {
   for (const r of rooms) {
     for (const t of r.tiles) {
       const key = t.sprite.join(',');
-      const spec = Object.hasOwn(FURNITURE, key) ? FURNITURE[key] : { p: 'unknown' };
+      const spec = r.id === 'bar' && key === '22,4' ? KEG_STACK : Object.hasOwn(FURNITURE, key) ? FURNITURE[key] : { p: 'unknown' };
       if (!spec) continue;
       const pos = P(r.origin.x + t.x + 0.5, r.origin.y + t.y + 0.5).setY(floorY(r));
       if (spec.p) primitive(spec.p, pos);
@@ -1023,7 +1056,7 @@ function showKeg(level) {
     g.fillRect(66, 11, 76 * fill, h - 22);
     if (!fill) g.fillText(level === 'empty' ? 'empty' : '?', 72, h / 2);
   }, 156, 38);
-  sprite.position.copy(at(bar, cell)).setY(1.15);
+  sprite.position.copy(at(bar, cell)).add(new THREE.Vector3(KEG_STACK.cx, KEG_STACK.top + 0.2, 0));
   scene.add(sprite);
   kegGauge = { level, sprite };
   signs.add(sprite);
@@ -1602,6 +1635,12 @@ function frame(now) {
   if (!still) ooze.value = now / 1000;
   const s = now / 1000;
   for (const l of hearthLights) l.intensity = still ? HEARTH : HEARTH * (1 + Math.sin(s * 7.1) * 0.22 + Math.sin(s * 13.7 + 1) * 0.12);
+  for (const f of flames) {
+    const k = f.userData.phase;
+    const lick = still ? 0 : Math.sin(s * 9.3 + k) * 0.18 + Math.sin(s * 15.1 + k * 2.3) * 0.1;
+    f.scale.set(1 - lick * 0.4, 1 + lick, 1 - lick * 0.4);
+    f.rotation.z = still ? 0 : Math.sin(s * 4.7 + k) * 0.12;
+  }
   update(now, dt);
   const t0 = performance.now();
   renderer.render(scene, camera);
