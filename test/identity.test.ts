@@ -1,3 +1,4 @@
+import { applyD1Migrations } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { gate, sha256Hex, writeGuard } from '../src/auth';
@@ -146,7 +147,7 @@ describe('join', () => {
     expect(await totals()).toEqual(before);
   });
 
-  it.each(['ab', 'x'.repeat(25), 'Old Weights', 'the shoggoth', 'TINY', '-dash', 'emoji 🍺', 'Тiny', 'Роӏӏу', 'P0lly', 'Pólly', 'T1NY', 'old_weights'])('refuses the handle %j', async (h) => {
+  it.each(['ab', 'x'.repeat(25), 'Old Weights', 'the shoggoth', 'TINY', '-dash', 'emoji 🍺', 'Тiny', 'Роӏӏу', 'P0lly', 'Pólly', 'T1NY', 'old_weights', 'Al\u034Fice', 'Alice\uFE0F', 'Ali\u{E0100}ce', 'Al\u3164ice', 'Ali\u0301\u0302\u0303\u0304\u0305ce'])('refuses the handle %j', async (h) => {
     const res = await postJson('/join', { handle: h, invite: await mintInvite() });
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('handle_refused');
@@ -174,6 +175,32 @@ describe('join', () => {
     expect(res.body.error.code).toBe('handle_taken');
   });
 
+  it('accepts a script word with three marks on one letter', async () => {
+    expect((await postJson('/join', { handle: 'ज़िंदगी', invite: await mintInvite() })).status).toBe(200);
+  });
+
+  // Storage persists across this file's tests, so each case takes its own name.
+  it.each([
+    ['joined', 'Alice', ['\u0410lice', 'Al1ce', '\u00C1lice', 'A.lice'], async (h: string) => expect((await postJson('/join', { handle: h, invite: await mintInvite() })).status).toBe(200)],
+    ['from before migration 0013', 'Olive', ['\u041Elive', 'O1ive', '\u00D3live', '0.live'], (h: string) => seedPatron(crypto.randomUUID(), h)],
+  ])('refuses a look-alike of a patron %s', async (_, name, lookalikes, add) => {
+    await add(name);
+    const before = await totals();
+    for (const h of lookalikes) {
+      const res = await postJson('/join', { handle: h, invite: await mintInvite() });
+      expect([h, res.status, res.body.error?.code]).toEqual([h, 409, 'handle_taken']);
+    }
+    expect(await totals()).toEqual(before);
+  });
+
+  it('lets only one of two concurrent look-alike joins in', async () => {
+    const results = await Promise.all(
+      ['Bob Marley', '\u0412\u043Eb Marley'].map(async (h) => postJson('/join', { handle: h, invite: await mintInvite() })),
+    );
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(results.find((r) => r.status === 409)!.body.error.code).toBe('handle_taken');
+  });
+
   it.each(['sp_abcdefghij', 'sk-abcdefghijklmnop1234', 'AKIAABCDEFGHIJKLMNOP'])(
     'screens the credential-shaped handle %j without echoing or logging it',
     async (h) => {
@@ -184,6 +211,21 @@ describe('join', () => {
       for (const spy of logged) expect(JSON.stringify(spy.mock.calls)).not.toContain(h);
     },
   );
+});
+
+describe('migration 0013 handle skeletons', () => {
+  it('applies over existing look-alike handles, which get no skeleton row, and keeps new skeletons unique', async () => {
+    const db = env.SCRATCH_DB;
+    await applyD1Migrations(db, env.TEST_MIGRATIONS.filter((m) => m.name < '0013'));
+    const insert = 'INSERT INTO patrons (id, handle, handle_fold, key_digest) VALUES (?, ?, ?, ?)';
+    for (const [id, h] of [['a', 'Alice'], ['b', '\u0410lice'], ['c', 'Al1ce']]) await db.prepare(insert).bind(id, h, h.toLowerCase(), `d-${id}`).run();
+    await applyD1Migrations(db, env.TEST_MIGRATIONS);
+    expect((await db.prepare('SELECT COUNT(*) AS n FROM patrons').first())?.n).toBe(3);
+    expect((await db.prepare('SELECT COUNT(*) AS n FROM handle_skeletons').first())?.n).toBe(0);
+    const skeletal = 'INSERT INTO handle_skeletons (skeleton, patron_id) VALUES (?, ?)';
+    await db.prepare(skeletal).bind('caroi', 'd').run();
+    await expect(db.prepare(skeletal).bind('caroi', 'e').run()).rejects.toThrow(/handle_skeletons/);
+  });
 });
 
 describe('credentials never leak', () => {

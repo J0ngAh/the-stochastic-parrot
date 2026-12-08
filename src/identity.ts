@@ -30,6 +30,7 @@ const skeleton = (s: string) =>
 const REGULARS = new Set(['Polly', 'Old Weights', 'Shoggoth', 'The Shoggoth', 'Temperature', 'Tiny'].map(skeleton));
 /** Tokens minted to every patron the invite join admits (kind 'welcome', source 'j:<patron id>'). */
 export const WELCOME = 3;
+const TAKEN = 'That handle, or one that looks like it, is taken. Choose another.';
 const INVITE = /^inv_[A-Za-z0-9_-]{22}$/;
 const RECOVERY = /^spr_[A-Za-z0-9_-]{43}$/;
 
@@ -47,6 +48,8 @@ function handleProblem(handle: string): string | null {
   const length = [...handle].length;
   if (length < 3 || length > 24) return 'A handle is 3 to 24 characters.';
   if (!HANDLE_CHARS.test(handle)) return "A handle uses letters, digits, spaces and . _ ' - , starting and ending with a letter or digit.";
+  // Four marks in a row is past any real word (Hindi ज़िं has three) and into stacking.
+  if (/\p{Default_Ignorable_Code_Point}|\p{M}{4}/u.test(handle)) return 'A handle has no invisible characters and at most three marks on a letter.';
   if (REGULARS.has(skeleton(handle))) return 'That name belongs to a house regular.';
   if (screen({ handle })) return 'That handle looks like a credential or a contact detail. Choose another.';
   return null;
@@ -61,6 +64,13 @@ export async function join(ip: string, origin: string, input: { handle?: unknown
   if (typeof input.invite !== 'string' || !INVITE.test(input.invite)) {
     return refuse(400, 'invite_required', 'Joining needs a single-use invite during the beta (inv_...).');
   }
+  const look = skeleton(handle);
+  // Patrons from before migration 0013 have no skeleton row and none joins without one: a fixed set, so no race.
+  // shortcut: scans patrons on every join; fine at the beta's size, backfill old skeleton rows if joins get slow.
+  const { results: older } = await env.DB.prepare(
+    'SELECT handle FROM patrons WHERE id NOT IN (SELECT patron_id FROM handle_skeletons)',
+  ).all<{ handle: string }>();
+  if (older.some((r) => skeleton(r.handle) === look)) return refuse(409, 'handle_taken', TAKEN);
 
   const id = crypto.randomUUID();
   const key = newSecret('sp_');
@@ -72,6 +82,7 @@ export async function join(ip: string, origin: string, input: { handle?: unknown
       env.DB.prepare(
         'INSERT INTO patrons (id, handle, handle_fold, key_digest, recovery_digest) VALUES (?, ?, ?, ?, ?)',
       ).bind(id, handle, foldHandle(handle), await sha256Hex(key), await sha256Hex(recovery)),
+      env.DB.prepare('INSERT INTO handle_skeletons (skeleton, patron_id) VALUES (?, ?)').bind(look, id),
       env.DB.prepare(`UPDATE invites SET redeemed_by = ?, redeemed_at = ${NOW} WHERE digest = ?`).bind(id, invite),
       // The grant belongs to the invite gate: when the gate comes off, admission policy decides it (decisions, 2026-12-07).
       ...mint(env.DB, {
@@ -84,7 +95,7 @@ export async function join(ip: string, origin: string, input: { handle?: unknown
     ]);
   } catch (error) {
     if (isGuardFailure(error)) return refuse(409, 'invite_invalid', 'That invite is unknown, expired or already used.');
-    if (String(error).includes('handle_fold')) return refuse(409, 'handle_taken', 'That handle is taken. Choose another.');
+    if (/handle_fold|handle_skeletons/.test(String(error))) return refuse(409, 'handle_taken', TAKEN);
     throw error;
   }
 
