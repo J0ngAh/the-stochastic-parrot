@@ -195,19 +195,37 @@ export async function complete(
   const attested = new Set((JSON.parse(c.landlord) as Landlord[]).map(key));
   const outputs = new Map<string, Output>();
   for (const o of [...(got.second?.outputs ?? []), ...got.primary.outputs]) if (!attested.has(key(o))) outputs.set(key(o), o);
-  const writes = [...outputs.values()].flatMap((o) => [
-    db
-      .prepare(
-        `INSERT INTO wall_outputs (txid, vout, address, value_sats, status, block_height, block_hash, corroborated_gen, source, first_seen_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'explorer', ?9, ?9)
-         ON CONFLICT (txid, vout) DO UPDATE SET status = excluded.status, block_height = excluded.block_height, block_hash = excluded.block_hash,
-           corroborated_gen = COALESCE(excluded.corroborated_gen, corroborated_gen), updated_at = excluded.updated_at
-         WHERE source = 'explorer' AND address = excluded.address AND value_sats = excluded.value_sats`,
-      )
-      .bind(o.txid, o.vout, c.address, o.value, o.confirmed ? 'confirmed' : 'mempool', o.block_height, o.block_hash, got.matched.has(key(o)) ? c.poll_gen : null, T),
-    // An outpoint already known for another address or value: an anomaly, and the batch aborts.
-    guard(db, 'wall_outputs WHERE txid = ? AND vout = ? AND address = ? AND value_sats = ?', o.txid, o.vout, c.address, o.value),
-  ]);
+  // Multi-row statements, as D1 allows 100 bound parameters each: an upsert binds the address (?1) and the time (?2)
+  // once and 7 a row from ?3, so 14 rows bind 100; a guard binds 1 and 3 a row, so 32 rows bind 97.
+  const rows = [...outputs.values()];
+  const values = (i: number, b = 3 + 7 * i) => `(?${b}, ?${b + 1}, ?1, ?${b + 2}, ?${b + 3}, ?${b + 4}, ?${b + 5}, ?${b + 6}, 'explorer', ?2, ?2)`;
+  const writes = [
+    ...chunks(rows, 14).map((part) =>
+      db
+        .prepare(
+          `INSERT INTO wall_outputs (txid, vout, address, value_sats, status, block_height, block_hash, corroborated_gen, source, first_seen_at, updated_at)
+           VALUES ${part.map((_, i) => values(i)).join(', ')}
+           ON CONFLICT (txid, vout) DO UPDATE SET status = excluded.status, block_height = excluded.block_height, block_hash = excluded.block_hash,
+             corroborated_gen = COALESCE(excluded.corroborated_gen, corroborated_gen), updated_at = excluded.updated_at
+           WHERE source = 'explorer' AND address = excluded.address AND value_sats = excluded.value_sats`,
+        )
+        .bind(
+          c.address,
+          T,
+          ...part.flatMap((o) => [o.txid, o.vout, o.value, o.confirmed ? 'confirmed' : 'mempool', o.block_height, o.block_hash, got.matched.has(key(o)) ? c.poll_gen : null]),
+        ),
+    ),
+    // An outpoint already known for another address or value: an anomaly, and the batch aborts. The outpoints are
+    // distinct and (txid, vout) is the key, so all are stored as given exactly when the count matches.
+    ...chunks(rows, 32).map((part) =>
+      guard(
+        db,
+        `(SELECT COUNT(*) AS n FROM wall_outputs WHERE address = ? AND (txid, vout, value_sats) IN (VALUES ${part.map(() => '(?, ?, ?)').join(', ')})) WHERE n = ${part.length}`,
+        c.address,
+        ...part.flatMap((o) => [o.txid, o.vout, o.value]),
+      ),
+    ),
+  ];
   if (got.seen) {
     writes.push(
       db
@@ -233,6 +251,8 @@ export async function complete(
   console.error(JSON.stringify({ task: 'wall_poll', entry_id: c.id, anomaly: 'output known for another address or value' }));
   return 'pending';
 }
+
+const chunks = <T>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
 
 async function finish(db: D1Database, statements: D1PreparedStatement[]): Promise<boolean> {
   try {

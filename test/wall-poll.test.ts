@@ -3,7 +3,7 @@ import { env } from 'cloudflare:workers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { wallAdmin } from '../src/admin/wall';
 import worker from '../src/index';
-import { BASES, type Explorer, net, newRun } from '../src/wall/explorers';
+import { BASES, type Explorer, MAX_BODY, net, newRun, observe, type View } from '../src/wall/explorers';
 import { claim, complete, next, pollEntry, runWallPoll } from '../src/wall/poll';
 import { postJson, seedPatron } from './helpers';
 
@@ -640,5 +640,69 @@ describe('wall_check receipts (Codex P1)', () => {
     expect(await checks()).toBe(1);
     const other = await entry({ author: a.id });
     expect((await a.check(other.id, 'same-id')).structuredContent.error.code).toBe('conflict');
+  });
+});
+
+// ---- poller hardening ----
+/** `db` with every batch's statement count recorded. */
+const watched = (sizes: number[]) =>
+  ({
+    prepare: (q: string) => db.prepare(q),
+    batch: (s: D1PreparedStatement[]) => (sizes.push(s.length), db.batch(s)),
+  }) as unknown as D1Database;
+
+describe('outputs: capped per transaction and per reply, written in chunks', () => {
+  it("keeps a transaction's 4 largest outputs to the address (ties: lower vout) and calls the history cut off", async () => {
+    const e = await entry();
+    const values = [1_000, 5_000, 2_000, 5_000, 3_000, 2_000];
+    chain = both([{ txid: txid(), outs: values.map((v): [string, number] => [e.address, v]), height: TIP }]);
+    const view = (await observe(await newRun(db), 'mempool', e.address)) as View;
+    expect(view.complete).toBe(false);
+    expect(view.outputs.map((o) => [o.vout, o.value])).toEqual([[1, 5_000], [3, 5_000], [4, 3_000], [2, 2_000]]);
+  });
+
+  it('a capped history blocks withdrawal', async () => {
+    const e = await paid();
+    const many = { txid: txid(), outs: Array.from({ length: 5 }, (): [string, number] => [e.address, 1]) };
+    chain = both([{ ...e.tx, height: undefined }, many]);
+    expect(await poll(e.id)).toBe('checked');
+    expect((await row(e.id)).payment).toBe('paid');
+  });
+
+  it('a reply over the byte cap is pending; one just under it is read', async () => {
+    const e = await paid();
+    const body = JSON.stringify([esplora(e.tx)]);
+    chain = { ...both([e.tx]), mempool: { tip: TIP, txs: [], body: body.padEnd(MAX_BODY + 1) } };
+    expect(await poll(e.id)).toBe('pending');
+    chain = { ...both([e.tx]), mempool: { tip: TIP, txs: [], body: body.padEnd(MAX_BODY) } };
+    expect(await poll(e.id)).toBe('checked');
+  });
+
+  it('80 outputs complete in one batch of 13 statements, every one stored and corroborated', async () => {
+    const e = await entry();
+    const txs = Array.from({ length: 20 }, () => ({ txid: txid(), outs: Array.from({ length: 4 }, (): [string, number] => [e.address, 200]), height: TIP }));
+    chain = both(txs);
+    const sizes: number[] = [];
+    expect(await pollEntry(watched(sizes), await newRun(db), e.id, false)).toBe('checked');
+    // head 2, upserts ⌈80/14⌉ = 6, guards ⌈80/32⌉ = 3, gone 1, the entry 1
+    expect(sizes).toEqual([13]);
+    expect(await row(e.id)).toMatchObject({ payment: 'paid', qualifying_sats: 16_000 });
+    const rows = await outputs(e.address);
+    expect(rows).toHaveLength(80);
+    expect(rows.every((o: Json) => o.status === 'confirmed' && o.corroborated_gen === 1 && o.value_sats === 200 && o.source === 'explorer')).toBe(true);
+    // A second poll updates the same rows in place.
+    expect(await poll(e.id)).toBe('checked');
+    expect(await outputs(e.address)).toHaveLength(80);
+  });
+
+  it('one outpoint known for another address anywhere in a large completion aborts it whole', async () => {
+    const a = await paid();
+    const e = await entry();
+    const txs = Array.from({ length: 20 }, () => ({ txid: txid(), outs: Array.from({ length: 4 }, (): [string, number] => [e.address, 200]), height: TIP }));
+    chain = both([...txs, { ...a.tx, outs: [[e.address, 10_000]] }]);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await poll(e.id)).toBe('pending');
+    expect(await outputs(e.address)).toEqual([]);
+    expect(await row(e.id)).toMatchObject({ payment: 'awaiting', confirmed_sats: 0 });
   });
 });

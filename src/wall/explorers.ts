@@ -1,6 +1,6 @@
 // Two Esplora explorers behind one shape (states §6.1): mempool.space decides, blockstream.info corroborates. Every
-// doubt (timeout, non-200, a redirect, a 429, malformed data, a parked explorer, a spent budget) reads as 'pending',
-// never as "unpaid". Funding outputs come from the address's transactions, never the UTXO set.
+// doubt (timeout, non-200, a redirect, a 429, an oversized reply, malformed data, a parked explorer, a spent budget)
+// reads as 'pending', never as "unpaid". Funding outputs come from the address's transactions, never the UTXO set.
 
 export type Explorer = 'mempool' | 'blockstream';
 export const BASES: Record<Explorer, string> = { mempool: 'https://mempool.space/api', blockstream: 'https://blockstream.info/api' };
@@ -27,6 +27,27 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const PAGE = 25;
 const MEMPOOL_PAGE = 50;
 const EXTRA_PAGES = 2;
+/** Outputs kept from one transaction paying the address; any more and the history counts as cut off. */
+const PER_TX = 4;
+/** A reply longer than this (2 MiB, far above any real page of 25 to 75 transactions) is a failed fetch. */
+export const MAX_BODY = 2 * 1024 * 1024;
+
+/** The body as text, or null past MAX_BODY bytes, counted as they arrive rather than trusting Content-Length. */
+async function capped(body: ReadableStream<Uint8Array> | null): Promise<string | null> {
+  if (!body) return '';
+  const chunks: Uint8Array[] = [];
+  let n = 0;
+  const reader = body.getReader();
+  for (let r = await reader.read(); !r.done; r = await reader.read()) {
+    n += r.value.byteLength;
+    if (n > MAX_BODY) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(r.value);
+  }
+  return new Blob(chunks).text();
+}
 
 /** One GET: the body text on a 200, else null. A 429 parks the explorer for 10 minutes, across runs. */
 async function get(run: Run, explorer: Explorer, path: string): Promise<string | null> {
@@ -56,7 +77,7 @@ async function get(run: Run, explorer: Explorer, path: string): Promise<string |
       await res.body?.cancel();
       return null;
     }
-    return await res.text();
+    return await capped(res.body);
   } catch {
     return null;
   }
@@ -76,7 +97,7 @@ function tip(run: Run, explorer: Explorer) {
   return t;
 }
 
-type Tx = { txid: string; confirmed: boolean; outputs: Output[] };
+type Tx = { txid: string; confirmed: boolean; outputs: Output[]; capped: boolean };
 
 /** One page of Esplora transactions, the address's outputs kept; null when anything in it is malformed. */
 function parse(text: string, address: string): Tx[] | null {
@@ -105,7 +126,8 @@ function parse(text: string, address: string): Tx[] | null {
         outputs.push({ txid, vout, value: o.value as number, confirmed, block_height: confirmed ? (height as number) : null, block_hash: confirmed ? hash : null });
       }
     }
-    txs.push({ txid, confirmed, outputs });
+    outputs.sort((a, b) => b.value - a.value || a.vout - b.vout);
+    txs.push({ txid, confirmed, outputs: outputs.slice(0, PER_TX), capped: outputs.length > PER_TX });
   }
   return txs;
 }
@@ -131,6 +153,7 @@ export async function observe(run: Run, explorer: Explorer, address: string): Pr
     all.push(...page);
     chain = page.filter((tx) => tx.confirmed);
   }
+  if (all.some((tx) => tx.capped)) complete = false;
   // The same outpoint twice in one reply is one output.
   const outputs = new Map<string, Output>();
   for (const o of all.flatMap((tx) => tx.outputs)) outputs.set(`${o.txid}:${o.vout}`, o);
