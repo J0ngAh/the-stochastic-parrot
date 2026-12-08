@@ -1,5 +1,5 @@
 import { handleAdmin } from './admin';
-import { bearerKey, forbidden, gate, sha256Hex, TINY, unauthorized, underDailyCap } from './auth';
+import { bearerKey, forbidden, gate, ipPrefix, placeKey, TINY, unauthorized, underDailyCaps } from './auth';
 import { guidePage } from './guide';
 import { join, type Outcome, recover, rotate } from './identity';
 import { apiJobs, jobsPage } from './jobs';
@@ -16,22 +16,13 @@ import { ROOMS } from './world';
 
 const noStore = { 'Cache-Control': 'no-store' };
 // /authorize comes from the patron's browser; register and token from hosted clients' shared IPs.
-// The daily caps count only the method that writes KV; `ipDaily` keeps one IP to a share of the pub-wide `daily`.
-// Register's per-IP share is the larger, since one hosted client's IP registers for all of its users.
+// The daily caps count only the method that writes KV; `ipDaily` keeps one network (an IPv4 address, an IPv6 /56)
+// to a share of the pub-wide `daily`. Register's share is the larger: one hosted client's IP registers all its users.
 const OAUTH_LIMITS: Record<string, { perIp: 'RL_AUTHORIZE' | 'RL_REGISTER' | 'RL_OAUTH'; method?: string; daily?: number; ipDaily?: number }> = {
   '/authorize': { perIp: 'RL_AUTHORIZE', method: 'GET', daily: 500, ipDaily: 20 },
   '/oauth/register': { perIp: 'RL_REGISTER', method: 'POST', daily: 200, ipDaily: 50 },
   '/oauth/token': { perIp: 'RL_OAUTH' },
 };
-/** The full IPv4 address, or an IPv6 address's /64 (one subscriber's usual allocation), in a canonical form. */
-function ipPrefix(ip: string): string {
-  if (!ip.includes(':')) return ip;
-  const [head, tail] = ip.split('::');
-  const h = head ? head.split(':') : [];
-  const t = tail ? tail.split(':') : [];
-  const groups = [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
-  return groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':');
-}
 const slowDown = () => Response.json({ error: TINY.slowDown }, { status: 429, headers: { 'Retry-After': '60' } });
 
 function reply(outcome: Outcome): Response {
@@ -167,16 +158,16 @@ export default {
     if (isOAuthPath(url.pathname)) {
       const limit = OAUTH_LIMITS[url.pathname];
       if (limit) {
-        if (!(await env[limit.perIp].limit({ key: ip })).success) return slowDown();
-        // Each of these writes to KV, whose daily write quota every connector's refreshes share. The IP's own cap
-        // goes first, so a refused IP spends nothing of the pub's; a full pub cap is read before that, so new IPs
-        // cannot pile per-IP rows into D1 once it is reached. Only a digest of the IP is stored.
+        // Keyed on the network, so a new address in the same /56 is the same client.
+        if (!(await env[limit.perIp].limit({ key: ipPrefix(ip) })).success) return slowDown();
+        // Each of these writes to KV, whose daily write quota every connector's refreshes share. The network's cap and
+        // the pub's count together or not at all, so a refused request spends and stores nothing. Only a keyed MAC of
+        // the network is stored. Without QUIZ_KEY the network's cap is skipped (logged), never the pub's.
         if (limit.daily && limit.ipDaily && request.method === limit.method) {
-          const used = await env.DB.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = ?").bind(url.pathname).first<number>('n');
-          if ((used ?? 0) >= limit.daily) return slowDown();
-          const ipKind = `${url.pathname}:${(await sha256Hex(ipPrefix(ip))).slice(0, 16)}`;
-          if (!(await underDailyCap(env.DB, ipKind, limit.ipDaily))) return slowDown();
-          if (!(await underDailyCap(env.DB, url.pathname, limit.daily))) return slowDown();
+          const caps: [string, number][] = [[url.pathname, limit.daily]];
+          if (env.QUIZ_KEY) caps.push([`${url.pathname}:${await placeKey(env.QUIZ_KEY, ip)}`, limit.ipDaily]);
+          else console.error(JSON.stringify({ task: 'oauth_caps', failed: 'QUIZ_KEY is not set: per-network caps are off' }));
+          if (!(await underDailyCaps(env.DB, caps))) return slowDown();
         }
       }
       // A fresh env per request: the provider caches its helpers on env, and those are tied to one origin.
