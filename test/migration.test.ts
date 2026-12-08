@@ -359,13 +359,14 @@ describe('migrations 0010 and 0011', () => {
     expect((await db.prepare("SELECT name FROM sqlite_master WHERE name LIKE '%\\_new' ESCAPE '\\'").all()).results).toEqual([]);
   });
 
-  it('looks: one row per existing patron, three parts in range or none', async () => {
+  it('looks: one row per existing patron, three whole non-negative parts or none', async () => {
     await seed();
     await applyD1Migrations(db, env.TEST_MIGRATIONS);
     const look = 'INSERT INTO looks (patron_id, shell, visor, hat, updated_at) VALUES (?, ?, ?, ?, ?)';
     await run(look, 'a', 11, 4, 13, 't');
     await expect(run(look, 'a', 0, 0, 0, 't')).rejects.toThrow(/UNIQUE/);
-    for (const [shell, visor, hat] of [[12, 0, 0], [0, 5, 0], [0, 0, 14], [-1, 0, 0], [0, null, 0], [0, 0, 1.5]]) {
+    // No upper bound here: the catalogue (src/economy/looks.ts) checks it, so a new hat needs no table rebuild.
+    for (const [shell, visor, hat] of [[-1, 0, 0], [0, -1, 0], [0, null, 0], [0, 0, 1.5]]) {
       await expect(run(look, 'b', shell, visor, hat, 't')).rejects.toThrow(/CHECK|NOT NULL/);
     }
     await expect(run(look, 'nobody', 0, 0, 0, 't')).rejects.toThrow(/FOREIGN KEY/);

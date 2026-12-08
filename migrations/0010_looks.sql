@@ -1,11 +1,13 @@
 -- A look of your own, and turning up. Schema only: no row is added or changed (0011 backfills visit days).
--- A patron with no looks row wears the default look; a row is a chosen look, all three parts or none. The ranges
--- are the catalogue in src/economy/looks.ts (shells are PATRON_COLOURS in src/snapshot.ts).
+-- A patron with no looks row wears the default look; a row is a chosen look, all three parts or none. Each part
+-- is an index into the catalogue in src/economy/looks.ts (shells are PATRON_COLOURS in src/snapshot.ts). The upper
+-- bound is checked there, at the one write path, and not here: the lists are append-only, and a new hat must not
+-- need this table rebuilt.
 CREATE TABLE looks (
   patron_id TEXT PRIMARY KEY REFERENCES patrons (id),
-  shell INTEGER NOT NULL CHECK (typeof(shell) = 'integer' AND shell BETWEEN 0 AND 11),
-  visor INTEGER NOT NULL CHECK (typeof(visor) = 'integer' AND visor BETWEEN 0 AND 4),
-  hat INTEGER NOT NULL CHECK (typeof(hat) = 'integer' AND hat BETWEEN 0 AND 13),
+  shell INTEGER NOT NULL CHECK (typeof(shell) = 'integer' AND shell >= 0),
+  visor INTEGER NOT NULL CHECK (typeof(visor) = 'integer' AND visor >= 0),
+  hat INTEGER NOT NULL CHECK (typeof(hat) = 'integer' AND hat >= 0),
   updated_at TEXT NOT NULL
 );
 

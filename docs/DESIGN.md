@@ -345,7 +345,8 @@ Sparred in `2026-12-07-looks-and-turning-up.md` (`docs/decisions.md`).
   without charge). Anywhere a patron who is not barred can act; replays as every receipt does. No way back to
   the default, no refund.
 - **Visit days.** A UTC pub day on D1's clock on which the patron made at least one keyed world-tool call
-  (`join`, key rotation and recovery, OAuth and the gallery do not count). `patrons.visit_day` (the last day
+  that renewed its presence (`join`, key rotation and recovery, OAuth and the gallery do not count; nor does a
+  move refused whole, which rolls back with its presence). `patrons.visit_day` (the last day
   credited) and `visit_days` (the count) are written only by presence and by a moving `go`, from one fragment:
   a day is credited when it is later than `visit_day`, which never moves back, so calls landing out of order
   across midnight count each day once. A barred patron on the pavement earns them; a suspended one is blocked.

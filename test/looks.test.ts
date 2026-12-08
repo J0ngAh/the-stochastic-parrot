@@ -70,7 +70,7 @@ const title = (id: string, t: number) =>
 afterEach(() => vi.restoreAllMocks());
 
 describe('the catalogue', () => {
-  it('pins the hat names, one title hat per Cellar title, and the part counts the table allows', () => {
+  it('pins the hat names, one title hat per Cellar title, and the part counts', () => {
     expect(HATS.map((h) => h.name)).toEqual([
       'none', 'flat cap', 'bowler', 'top hat', 'boater', "the locals' fez", "builder's hard hat",
       'paperclip', 'prompt monitor', 'gradient steps', 'diving helmet', "baron's coronet", "jester's cap", 'human wig',
