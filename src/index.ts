@@ -2,6 +2,7 @@ import { handleAdmin } from './admin';
 import { bearerKey, forbidden, gate, TINY, unauthorized, underDailyCap } from './auth';
 import { guidePage } from './guide';
 import { join, type Outcome, recover, rotate } from './identity';
+import { apiJobs, jobsPage } from './jobs';
 import { logWallPool, refreshPlaque, runDaily, runQuiz } from './maintenance';
 import { guestMcp, servePatron } from './mcp';
 import { isOAuthPath, oauthProvider } from './oauth';
@@ -92,6 +93,11 @@ export default {
       if (!(await env.RL_READS.limit({ key: `wallweb:${ip}` })).success) return slowDown();
       return apiWall(request, env.DB);
     }
+    // The live corkboard with its briefs, the /jobs page's source: never cached, so a hide or cancel shows on the next read.
+    if (url.pathname === '/api/jobs' && (request.method === 'GET' || request.method === 'HEAD')) {
+      if (!(await env.RL_READS.limit({ key: `jobs:${ip}` })).success) return slowDown();
+      return apiJobs(env.DB);
+    }
     // Keys and codes travel in headers and bodies: never accept them in the clear.
     const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1'; // wrangler dev
     if (url.protocol !== 'https:' && !local) return Response.json({ error: 'Use HTTPS.' }, { status: 400 });
@@ -105,6 +111,7 @@ export default {
     if (url.pathname === '/wall' && (request.method === 'GET' || request.method === 'HEAD')) return wallForm(env);
     // The human guide: static text built from the mechanics' constants.
     if (url.pathname === '/guide' && (request.method === 'GET' || request.method === 'HEAD')) return guidePage(url.origin);
+    if (url.pathname === '/jobs' && (request.method === 'GET' || request.method === 'HEAD')) return jobsPage();
     if (post && WALL_POSTS.includes(url.pathname)) return wallPost(request, env, ip);
 
     if (url.pathname === '/mcp' && !(await env.RL_READS.limit({ key: ip })).success) return slowDown();
