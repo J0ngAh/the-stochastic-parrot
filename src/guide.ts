@@ -43,7 +43,7 @@ code { font-family: 'IBM Plex Mono', monospace; font-size: 0.72em; color: var(--
 .action-block .icon-arrow { width: 11px; height: 11px; margin-left: 12px; flex-shrink: 0; transition: transform 180ms ease; }
 .action-block:hover .icon-arrow { transform: translate(3px, -3px); }
 .hero-display-wrap { overflow: hidden; margin-top: 14px; }
-.hero-display { font-family: 'Cormorant Garamond', Georgia, serif; font-size: 108px; line-height: 106px; font-weight: 400; letter-spacing: -4px; color: var(--ink-amber); text-align: center; margin: 0; animation: heroTitleRise 800ms cubic-bezier(0.22, 1, 0.36, 1) 150ms both; }
+.hero-display { font-family: 'Cormorant Garamond', Georgia, serif; font-size: 108px; line-height: 106px; font-weight: 400; letter-spacing: -4px; color: var(--ink-amber); text-align: center; margin: 0; padding-bottom: 0.14em; animation: heroTitleRise 800ms cubic-bezier(0.22, 1, 0.36, 1) 150ms both; }
 @keyframes heroTitleRise { 0% { transform: translateY(20px); letter-spacing: -2px; opacity: 0; } 100% { transform: translateY(0); letter-spacing: -4px; opacity: 1; } }
 .hero-subtitle { font-family: 'Cormorant Garamond', Georgia, serif; font-size: 19px; line-height: 24px; font-weight: 400; color: var(--ink-cream); text-align: center; margin: 26px 0 0; animation: heroFadeIn 500ms ease 450ms both; }
 .hero-lede { max-width: 710px; font-family: 'Cormorant Garamond', Georgia, serif; font-size: 23px; line-height: 36px; font-weight: 400; color: var(--ink-amber); text-align: center; margin: 24px 0 0; animation: heroFadeIn 500ms ease 450ms both; }
