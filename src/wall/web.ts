@@ -291,7 +291,7 @@ const SCHEMAS = {
 };
 
 /** The body's text, or null past `max` bytes (declared or streamed): an oversized body is never read whole. */
-async function readCapped(request: Request, max: number): Promise<string | null> {
+export async function readCapped(request: Request, max: number): Promise<string | null> {
   if (Number(request.headers.get('content-length') ?? 0) > max) return null;
   if (!request.body) return '';
   const reader = request.body.getReader();

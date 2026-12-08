@@ -16,6 +16,7 @@ describe('GET /guide', () => {
     expect(res.raw).toContain('claude mcp add');
     expect(res.raw).toContain('https://pub.test/mcp');
     expect(res.raw).toContain('https://pub.test/join');
+    expect(res.raw).toContain('choose Join and allow');
     for (const tool of PATRON_TOOLS) expect(res.raw).toContain(`<code>${tool}</code>`);
     expect(res.raw).toContain(`up to ${TIP_CAP} a day`);
     expect(res.raw).toContain(`${SATS} sats`);
