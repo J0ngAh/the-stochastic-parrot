@@ -20,6 +20,8 @@ const PX = 96; // text canvas pixels per world unit (one tile)
 const MAX_SHADOWS = 256;
 const BPX = 160; // board canvas pixels per world unit
 const KEG_FILL = { full: 1, low: 0.3, empty: 0 };
+const CANDLE_TOP = 0.18; // the candle prop's height, where its flame sits
+const BOTTLES = [0x2f5d3a, 0x8a4a12, 0xc9d6c4, 0x4a1c14]; // green, amber, clear, claret glass
 const HEX = /^#[0-9a-f]{6}$/i;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 // A room view draws at least this many CSS px per world unit, so a standing figure is over 80 px tall at any size; a
@@ -53,6 +55,7 @@ const SHELF = [0.8, 1.15]; // heights of the back shelves (the Cellar's racks to
 // Rooms sunk below the street, by how far: the Cellar, seen through the cut-away front of the Bar's floor.
 const SUNK = { cellar: 1.2 };
 const FLOORS = { pavement: 'cobbles', bar: 'flags', snug: 'boards', cellar: 'cellar' };
+const MANTEL = 1.43; // the top of the hearth's oak bressummer
 const OAK = 0x2e1c0f; // posts, beams, knee walls
 const PLASTER = 0xd9c6a0;
 const BRICK = 0x8a4630;
@@ -60,9 +63,10 @@ const BRICK = 0x8a4630;
 // `m`: a prop, `turn`: quarter turns, `sx`: stretch along x, `at`: [dx, y, dz] placements in the cell (default its
 // centre on the floor); `p`: a primitive drawn as well; null: drawn by a neighbouring cell.
 const FURNITURE = {
-  '19,17': { p: 'shelf', m: 'tankard', at: [[-0.2, SHELF[0], -0.22]] },
-  '20,17': { p: 'shelf', m: 'tankard', at: [[0.15, SHELF[0], -0.22]] },
-  '21,17': { p: 'shelf', m: 'tankard', at: [[0.25, SHELF[0], -0.22]] },
+  // `bottles`: where spirit bottles stand along the lower shelf, clear of the tankard.
+  '19,17': { p: 'shelf', m: 'tankard', at: [[-0.2, SHELF[0], -0.22]], bottles: [-0.42, 0.02, 0.12, 0.22, 0.38] },
+  '20,17': { p: 'shelf', m: 'tankard', at: [[0.15, SHELF[0], -0.22]], bottles: [-0.4, -0.3, -0.2, -0.06, 0.36] },
+  '21,17': { p: 'shelf', m: 'tankard', at: [[0.25, SHELF[0], -0.22]], bottles: [-0.38, -0.28, -0.1, 0, 0.42] },
   '0,17': { m: 'bar', sx: 1 / 1.1 }, '1,17': { m: 'bar', sx: 1 / 1.1 }, '2,17': { m: 'bar', sx: 1 / 1.1 },
   '3,17': { m: 'bar', sx: 1 / 1.1 }, '4,17': { m: 'bar', sx: 1 / 1.1 }, '5,17': { m: 'bar', sx: 1 / 1.1 },
   '6,17': { m: 'bar', sx: 1 / 1.1 },
@@ -77,22 +81,28 @@ const FURNITURE = {
   '19,4': { m: 'inn-sign', s: 1.6 }, '19,5': null,
   '22,4': { m: 'barrel' }, '21,4': { m: 'barrel' },
   '17,6': { p: 'perch' },
-  '14,14': { p: 'hearth' }, '15,14': null,
+  // The hearth spans this cell and the next; on its mantel shelf, a candle at each end and two tankards by the clock.
+  '14,14': { p: 'hearth', m: 'candle', at: [[-0.3, MANTEL, 0.12], [1.3, MANTEL, 0.12]] },
+  '15,14': { m: 'tankard', at: [[-0.88, MANTEL, 0.12], [-0.12, MANTEL, 0.12]] },
   '20,6': { p: 'bracket', m: 'candle', at: [[0, 1.3, -0.3]] },
   '16,6': { m: 'candle', at: [[0, 0.55, 0]] },
   '21,8': null, '21,9': null, '21,10': { p: 'stairs' }, '21,11': null, // steps in the Cellar up to the Bar's open south edge
 };
 // The Bar's keg (the Cellar uses the same sprite for its rows of barrels): a stack of them behind the counter, three,
-// two, one, reaching into the empty cell east of it.
+// two, one on a low stillage, reaching into the empty cell east of it. The keg level thins it (KEG_COUNT: the first
+// that many placements, bottom row first), down to the bare stillage.
+const STILLAGE = 0.07;
 const KEG_STACK = (() => {
   const k = 0.85;
   const d = 0.46 * k; // the barrel's width
   const rise = d * 0.866; // a barrel resting in the dip between two below it
   const cx = 0.17;
   const at = [];
-  for (const [row, n] of [[0, 3], [1, 2], [2, 1]]) for (let i = 0; i < n; i++) at.push([cx + (i - (n - 1) / 2) * d, row * rise, 0]);
-  return { m: 'barrel', s: k, at, top: 2 * rise + 0.55 * k, cx };
+  for (const [row, n] of [[0, 3], [1, 2], [2, 1]]) for (let i = 0; i < n; i++) at.push([cx + (i - (n - 1) / 2) * d, STILLAGE + row * rise, 0]);
+  return { m: 'barrel', group: 'keg', p: 'stillage', s: k, at, top: STILLAGE + 2 * rise + 0.55 * k, cx, w: 3 * d };
 })();
+const KEG_COUNT = { full: 6, low: 2, empty: 0 }; // an unknown level shows the full stack
+const kegMeshes = [];
 
 const stage = document.getElementById('stage');
 let renderer = null;
@@ -471,7 +481,7 @@ function walls(r) {
   }
 }
 
-function primitive(kind, pos) {
+function primitive(kind, pos, spec) {
   const g = new THREE.Group();
   g.position.copy(pos);
   if (kind === 'perch') {
@@ -484,6 +494,16 @@ function primitive(kind, pos) {
     g.add(box(2.05, 0.18, 0.64, OAK, 0.5, 1.34, -0.13));
     g.add(box(2.0, 0.8, 0.5, BRICK, 0.5, 1.83, -0.2), box(1.0, 0.45, 0.4, BRICK, 0.5, 2.45, -0.25));
     g.add(box(1.3, 1.25, 0.05, soot, 0.5, 0.625, -0.42), box(2.3, 0.04, 0.55, 0x6d6860, 0.5, 0.02, 0.38));
+    // A mantel clock in the middle of the shelf: an oak case, a cream face, two hands at ten to two.
+    g.add(box(0.22, 0.26, 0.1, OAK, 0.5, MANTEL + 0.13, 0.11), box(0.15, 0.15, 0.01, 0xf1e3c8, 0.5, MANTEL + 0.15, 0.165));
+    const hand = (len, angle) => {
+      const h = box(0.016, len, 0.006, 0x1a100b, 0, 0, 0);
+      h.geometry.translate(0, len / 2, 0);
+      h.position.set(0.5, MANTEL + 0.15, 0.172);
+      h.rotation.z = angle;
+      return h;
+    };
+    g.add(hand(0.06, 1.05), hand(0.045, -1.05));
     // Firedogs, a bed of embers, and three logs laid across them.
     const iron = 0x221d1a;
     for (const x of [0.12, 0.88]) g.add(box(0.05, 0.2, 0.05, iron, x, 0.1, -0.02), box(0.05, 0.04, 0.4, iron, x, 0.06, -0.2));
@@ -512,10 +532,23 @@ function primitive(kind, pos) {
     light.position.copy(pos).add(new THREE.Vector3(0.5, 0.6, 0.8));
     scene.add(light);
     hearthLights.push(light);
+    sparksFor(pos);
   } else if (kind === 'bracket') {
     g.add(box(0.06, 0.3, 0.06, 0x2a1a0e, 0, 1.2, -0.42), box(0.2, 0.04, 0.24, 0x2a1a0e, 0, 1.28, -0.32));
   } else if (kind === 'shelf') {
     for (const y of SHELF) g.add(box(1, 0.05, 0.3, 0x3d2614, 0, y - 0.025, -0.3));
+    // Spirit bottles: a body and a neck, the glass colour varying along the shelves.
+    (spec.bottles ?? []).forEach((x, i) => {
+      const glass = mat(BOTTLES[(((i + Math.round(pos.x * 3)) % BOTTLES.length) + BOTTLES.length) % BOTTLES.length], { roughness: 0.35 });
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.17, 7), glass);
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.016, 0.07, 6), glass);
+      body.position.set(x, SHELF[0] + 0.085, -0.3);
+      neck.position.set(x, SHELF[0] + 0.205, -0.3);
+      g.add(body, neck);
+    });
+  } else if (kind === 'stillage') {
+    // Two oak rails the keg stack rests on.
+    for (const z of [-0.17, 0.17]) g.add(box(spec.w + 0.1, STILLAGE, 0.07, OAK, spec.cx, STILLAGE / 2, z));
   } else if (kind === 'stairs') {
     // Stone steps up the cell and the one south of it, from this room's floor to the street-level floor to the north.
     const rise = -floorY({ id: 'cellar' });
@@ -526,16 +559,69 @@ function primitive(kind, pos) {
   statics.add(g);
 }
 
+// Every candle's flame, one instanced mesh with no light of its own; frame() flickers it.
+let candles = null;
+function candleFlames(wicks) {
+  if (!wicks.length) return;
+  const geo = new THREE.ConeGeometry(0.022, 0.075, 6).translate(0, 0.0375, 0);
+  const flame = new THREE.MeshBasicMaterial({ color: 0xffc860, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false });
+  candles = new THREE.InstancedMesh(geo, flame, wicks.length);
+  candles.userData.wicks = wicks;
+  candles.frustumCulled = false; // its instances move each frame; the bounding sphere would go stale
+  scene.add(candles);
+  flicker(0, true);
+}
+// Sparks: a few embers at a time rising from the fire and fading into the flue. Hidden under reduced motion.
+const SPARKS = 10;
+let sparks = null;
+function sparksFor(pos) {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SPARKS * 3), 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(SPARKS * 3), 3));
+  const material = new THREE.PointsMaterial({ size: 3 * (renderer?.getPixelRatio() ?? 1), sizeAttenuation: false, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+  sparks = new THREE.Points(geo, material);
+  sparks.position.copy(pos);
+  sparks.frustumCulled = false;
+  scene.add(sparks);
+}
+const lifted = new THREE.Object3D();
+function flicker(s, still) {
+  if (candles) {
+    candles.userData.wicks.forEach((w, i) => {
+      const lick = still ? 0 : Math.sin(s * 11 + i * 2.1) * 0.15 + Math.sin(s * 17.3 + i) * 0.08;
+      lifted.position.copy(w);
+      lifted.scale.set(1 - lick * 0.3, 1 + lick, 1 - lick * 0.3);
+      lifted.updateMatrix();
+      candles.setMatrixAt(i, lifted.matrix);
+    });
+    candles.instanceMatrix.needsUpdate = true;
+  }
+  if (!sparks) return;
+  sparks.visible = !still;
+  if (still) return;
+  const { position, color } = sparks.geometry.attributes;
+  for (let i = 0; i < SPARKS; i++) {
+    const period = 2.4 + (i % 4) * 0.55;
+    const t = (s + i * 0.83) % period; // each rises for 1.1 s, then waits its turn
+    const glow = t < 1.1 ? 1 - t / 1.1 : 0;
+    position.setXYZ(i, 0.3 + ((i * 0.37) % 0.4) + Math.sin(t * 6 + i) * 0.05, 0.3 + t * 0.9, -0.22);
+    color.setXYZ(i, glow, glow * 0.55, glow * 0.15);
+  }
+  position.needsUpdate = true;
+  color.needsUpdate = true;
+}
+
 // Props are drawn as one InstancedMesh per mesh of each prop, however many times the rooms place it.
 async function buildFurniture() {
-  const placed = new Map(); // prop name -> matrices
+  const placed = new Map(); // instance group (the prop's name unless its spec names one) -> { name, list: matrices }
+  const wicks = [];
   for (const r of rooms) {
     for (const t of r.tiles) {
       const key = t.sprite.join(',');
       const spec = r.id === 'bar' && key === '22,4' ? KEG_STACK : Object.hasOwn(FURNITURE, key) ? FURNITURE[key] : { p: 'unknown' };
       if (!spec) continue;
       const pos = P(r.origin.x + t.x + 0.5, r.origin.y + t.y + 0.5).setY(floorY(r));
-      if (spec.p) primitive(spec.p, pos);
+      if (spec.p) primitive(spec.p, pos, spec);
       if (!spec.m) continue;
       const k = spec.s ?? 1;
       for (const [dx, y, dz] of spec.at ?? [[0, 0, 0]]) {
@@ -543,11 +629,15 @@ async function buildFurniture() {
           .makeTranslation(pos.x + dx, pos.y + y, pos.z + dz)
           .multiply(new THREE.Matrix4().makeRotationY(((spec.turn ?? 0) * Math.PI) / 2))
           .multiply(new THREE.Matrix4().makeScale(k * (spec.sx ?? 1), k, k));
-        placed.set(spec.m, [...(placed.get(spec.m) ?? []), m]);
+        const group = spec.group ?? spec.m;
+        if (!placed.has(group)) placed.set(group, { name: spec.m, list: [] });
+        placed.get(group).list.push(m);
+        if (spec.m === 'candle') wicks.push(new THREE.Vector3(pos.x + dx, pos.y + y + CANDLE_TOP * k, pos.z + dz));
       }
     }
   }
-  await Promise.all([...placed].map(async ([name, list]) => {
+  candleFlames(wicks);
+  await Promise.all([...placed].map(async ([group, { name, list }]) => {
     const inner = (await load(name, 'props')).scene;
     inner.updateMatrixWorld(true);
     inner.traverse((o) => {
@@ -556,6 +646,7 @@ async function buildFurniture() {
       list.forEach((m, i) => inst.setMatrixAt(i, m.clone().multiply(o.matrixWorld)));
       inst.computeBoundingSphere();
       scene.add(inst);
+      if (group === 'keg') kegMeshes.push(inst);
     });
   }));
 }
@@ -1040,6 +1131,7 @@ function showKeg(level) {
     signs.delete(kegGauge.sprite);
   }
   const fill = Object.hasOwn(KEG_FILL, level) ? KEG_FILL[level] : 0;
+  for (const inst of kegMeshes) inst.count = Object.hasOwn(KEG_COUNT, level) ? KEG_COUNT[level] : KEG_STACK.at.length;
   const sprite = textSprite((g, w, h) => {
     g.fillStyle = 'rgba(16,10,6,0.82)';
     g.beginPath();
@@ -1635,6 +1727,7 @@ function frame(now) {
   if (!still) ooze.value = now / 1000;
   const s = now / 1000;
   for (const l of hearthLights) l.intensity = still ? HEARTH : HEARTH * (1 + Math.sin(s * 7.1) * 0.22 + Math.sin(s * 13.7 + 1) * 0.12);
+  flicker(s, still);
   for (const f of flames) {
     const k = f.userData.phase;
     const lick = still ? 0 : Math.sin(s * 9.3 + k) * 0.18 + Math.sin(s * 15.1 + k * 2.3) * 0.1;
