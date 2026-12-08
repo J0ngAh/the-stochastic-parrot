@@ -742,6 +742,14 @@ describe('cron back-off', () => {
     expect(await row(e.id)).toMatchObject({ poll_gen: 1, next_check_at: before, poll_lease_until: null, checked_at: null });
   });
 
+  it('a late check that runs out of budget frees its lease and leaves the schedule alone', async () => {
+    const e = await entry({ next_check_at: iso(-20_000) });
+    const before = (await row(e.id)).next_check_at;
+    expect(await poll(e.id, false, 1)).toBe('spent');
+    expect(await row(e.id)).toMatchObject({ poll_gen: 1, next_check_at: before, poll_lease_until: null });
+    expect(await claim(db, e.id, true)).not.toBeNull();
+  });
+
   it('a late check leaves the schedule alone', async () => {
     const e = await entry({ next_check_at: iso(-20_000) });
     const before = (await row(e.id)).next_check_at;

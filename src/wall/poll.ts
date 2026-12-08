@@ -191,16 +191,15 @@ export async function pollEntry(db: D1Database, run: Run, id: number, cron: bool
   return complete(db, c, { primary, ...decided });
 }
 
+/** A poll cut short by the budget frees its lease, so the next check need not wait it out. */
 async function giveBack(db: D1Database, c: Claimed, due?: string): Promise<'spent'> {
-  if (due) {
-    await db
-      .prepare(
-        `UPDATE wall_entries SET next_check_at = ?, poll_lease_until = NULL
-         WHERE id = ? AND poll_gen = ? AND pay_rev = ? AND poll_lease_until > ${NOW}`,
-      )
-      .bind(due, c.id, c.poll_gen, c.pay_rev)
-      .run();
-  }
+  await db
+    .prepare(
+      `UPDATE wall_entries SET next_check_at = COALESCE(?, next_check_at), poll_lease_until = NULL
+       WHERE id = ? AND poll_gen = ? AND pay_rev = ? AND poll_lease_until > ${NOW}`,
+    )
+    .bind(due ?? null, c.id, c.poll_gen, c.pay_rev)
+    .run();
   return 'spent';
 }
 
