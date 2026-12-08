@@ -97,7 +97,7 @@ function locked(hat: number, f: Facts): Refusal {
       : u.by === 'shipped_job'
         ? 'comes with a job you claimed from the corkboard and the landlord shipped'
         : `comes with the Cellar title ${TITLES[(u as { title: number }).title - 1]}`;
-  return { code: 'locked', message: `Not yet: the ${name} ${why}. Nothing was charged.` };
+  return { code: 'locked_part', message: `Not yet: the ${name} ${why}. Nothing was charged.` };
 }
 
 async function facts(db: D1Database, p: Patron): Promise<{ f: Facts; look: FactsRow }> {

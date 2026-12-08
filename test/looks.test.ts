@@ -181,16 +181,16 @@ describe('unlocks', () => {
     await a.call('whoami'); // today credited: 1 visit day
     await fund(a.id, 5);
     const top = await a.choose('c1', look(0, 0, 3));
-    expect(code(top)).toBe('locked');
+    expect(code(top)).toBe('locked_part');
     expect(top.structuredContent.error.message).toContain('3 visit days');
-    expect(code(await a.choose('c2', look(0, 0, 6)))).toBe('locked');
+    expect(code(await a.choose('c2', look(0, 0, 6)))).toBe('locked_part');
     const titled = await a.choose('c3', look(0, 0, 9));
     expect(titled.structuredContent.error.message).toContain(TITLES[2]);
     expect(await worn(a.id)).toBeNull();
     expect(await count('receipts WHERE patron_id = ?', a.id)).toBe(0);
     // The same guard on a paid change: refused before the debit.
     await a.choose('c4', look(0, 0, 1));
-    expect(code(await a.change('x1', look(0, 0, 5)))).toBe('locked');
+    expect(code(await a.change('x1', look(0, 0, 5)))).toBe('locked_part');
     expect(await balance(a.id)).toBe(5);
     expect(await worn(a.id)).toEqual(look(0, 0, 1));
   });
@@ -205,7 +205,7 @@ describe('unlocks', () => {
     expect(await worn(a.id)).toEqual(look(0, 0, 6));
     const b = await patron();
     await db.prepare('UPDATE notice_claims SET patron_id = ? WHERE notice_id = ?').bind(b.id, notice).run();
-    expect(code(await b.choose('c1', look(0, 0, 6)))).toBe('locked');
+    expect(code(await b.choose('c1', look(0, 0, 6)))).toBe('locked_part');
   });
 
   it('a Cellar title unlocks its own hat (hat = 6 + title) and no other; whoami agrees with the guard', async () => {
@@ -215,8 +215,8 @@ describe('unlocks', () => {
     const me = await a.whoami();
     expect(me.unlocked_hats).toEqual([0, 1, 2, 3, 4, 8]);
     expect(unlockedHats({ visitDays: 3, shipped: false, titles: [2] })).toEqual(me.unlocked_hats);
-    expect(code(await a.choose('c1', look(0, 0, 7)))).toBe('locked');
-    expect(code(await a.choose('c2', look(0, 0, 5)))).toBe('locked');
+    expect(code(await a.choose('c1', look(0, 0, 7)))).toBe('locked_part');
+    expect(code(await a.choose('c2', look(0, 0, 5)))).toBe('locked_part');
     expect(code(await a.choose('c3', look(0, 0, 8)))).toBeUndefined();
   });
 
@@ -238,7 +238,7 @@ describe('unlocks', () => {
     // Day 2 already credited today: still 2, still locked.
     const c = await patron();
     await setVisits(c.id, d, 2);
-    expect(code(await c.choose('c1', look(0, 0, 3)))).toBe('locked');
+    expect(code(await c.choose('c1', look(0, 0, 3)))).toBe('locked_part');
   });
 });
 
