@@ -1600,15 +1600,15 @@ function openJobAtPoint(cx, cy) {
 const stats = { frames: 0, renderMs: 0, calls: 0, triangles: 0 };
 window.__gallery = stats; // read by the screenshot and frame-time checks
 Object.defineProperty(stats, 'people', { value: people }); // for the in-place check; not enumerable, so the numbers still serialise alone
-// For the browser check: where a cork card's centre (canvas px) is on the page, in client px.
-Object.defineProperty(stats, 'corkPoint', {
-  value: (px, py) => {
-    const b = boards.cork;
-    const p = b.mesh.localToWorld(new THREE.Vector3((px / b.w - 0.5) * b.mesh.geometry.parameters.width, (0.5 - py / b.h) * b.mesh.geometry.parameters.height, 0)).project(camera);
+// For the tap check: a world point (a Vector3) as client px, and the cork board (its canvas size and mesh).
+Object.defineProperty(stats, 'screenOf', {
+  value: (v) => {
+    const p = v.clone().project(camera);
     const r = renderer.domElement.getBoundingClientRect();
     return [r.left + ((p.x + 1) / 2) * r.width, r.top + ((1 - p.y) / 2) * r.height];
   },
 });
+Object.defineProperty(stats, 'cork', { get: () => boards.cork });
 // ?stats: the same numbers on the page, once a second, for checking a phone without devtools.
 const statsOut = new URLSearchParams(location.search).has('stats') ? document.createElement('span') : null;
 let statsAt = { t: performance.now(), frames: 0 };

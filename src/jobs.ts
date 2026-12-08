@@ -29,7 +29,7 @@ export async function apiJobs(db: D1Database): Promise<Response> {
 // Layout only, in the guide's tokens: no new font, colour or decoration.
 const JOBS_CSS = `
 .job-list { margin-top: 22px; max-width: 720px; border-top: 1px solid var(--border-rule); }
-.job { border-bottom: 1px solid var(--border-rule); }
+.job { border-bottom: 1px solid var(--border-rule); scroll-margin-top: 24px; }
 .job > summary { list-style: none; cursor: pointer; padding: 18px 0; display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
 .job > summary::-webkit-details-marker { display: none; }
 .job > summary:focus-visible { outline: 1px solid var(--ink-amber); outline-offset: 2px; }
