@@ -419,6 +419,8 @@ describe('who answers (no model)', () => {
     expect(pick(src({ room: 'snug', text: 'Shoggoth?' }))).toBe('shoggoth');
     expect(pick(src({ room: 'snug' }))).toBeNull();
     expect(pick(src({ room: 'pavement', text: 'Polly!' }))).toBeNull();
+    expect(pick(src({ room: 'pavement', text: 'Tiny?' }))).toBeNull(); // he stands out there, and never chats
+    expect(pick(src({ room: 'pavement' }))).toBeNull();
     // Never replied first, in REGULARS order; then the oldest last slot.
     expect(pick(src({ last: JSON.stringify({ polly: 'b' }) }))).toBe('old-weights');
     expect(pick(src({ last: JSON.stringify({ polly: 'c', 'old-weights': 'a', temperature: 'b' }) }))).toBe('old-weights');

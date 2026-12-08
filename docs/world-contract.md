@@ -59,9 +59,9 @@ Milestone 1 places: `pavement` (outside the door, where barred patrons stand), `
 ## The five regulars
 
 Fixed ids: `polly`, `old-weights`, `shoggoth`, `temperature`, `tiny`. Their house spots: Polly's brass perch and
-Temperature behind the bar, Old Weights' armchair by the hearth (bar), the Shoggoth's dark corner (snug), Tiny at
-the door (bar). Their display names are server-owned. Barks are a canned list shipped with the gallery
-(`public/barks.json`, keyed by regular id), never stored as chat.
+Temperature behind the bar, Old Weights' armchair by the hearth (bar), the Shoggoth's dark corner (snug), Tiny beside
+the front door, outside (pavement). Their display names are server-owned. Barks are a canned list shipped with the
+gallery (`public/barks.json`, keyed by regular id), never stored as chat.
 
 ## `GET /api/world`
 
