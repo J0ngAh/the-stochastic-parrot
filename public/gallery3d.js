@@ -102,6 +102,7 @@ const KEG_STACK = (() => {
   return { m: 'barrel', group: 'keg', p: 'stillage', s: k, at, top: STILLAGE + 2 * rise + 0.55 * k, cx, w: 3 * d };
 })();
 const KEG_COUNT = { full: 6, low: 2, empty: 0 }; // an unknown level shows the full stack
+const kegCount = (level) => (Object.hasOwn(KEG_COUNT, level) ? KEG_COUNT[level] : KEG_STACK.at.length);
 const kegMeshes = [];
 
 const stage = document.getElementById('stage');
@@ -646,7 +647,10 @@ async function buildFurniture() {
       list.forEach((m, i) => inst.setMatrixAt(i, m.clone().multiply(o.matrixWorld)));
       inst.computeBoundingSphere();
       scene.add(inst);
-      if (group === 'keg') kegMeshes.push(inst);
+      if (group === 'keg') {
+        kegMeshes.push(inst);
+        if (kegGauge) inst.count = kegCount(kegGauge.level); // a snapshot (a tab coming back) can beat the model's load
+      }
     });
   }));
 }
@@ -1131,7 +1135,7 @@ function showKeg(level) {
     signs.delete(kegGauge.sprite);
   }
   const fill = Object.hasOwn(KEG_FILL, level) ? KEG_FILL[level] : 0;
-  for (const inst of kegMeshes) inst.count = Object.hasOwn(KEG_COUNT, level) ? KEG_COUNT[level] : KEG_STACK.at.length;
+  for (const inst of kegMeshes) inst.count = kegCount(level);
   const sprite = textSprite((g, w, h) => {
     g.fillStyle = 'rgba(16,10,6,0.82)';
     g.beginPath();
