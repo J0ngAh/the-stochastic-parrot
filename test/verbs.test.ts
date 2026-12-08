@@ -105,6 +105,8 @@ describe('look', () => {
     const a = await patron();
     const first = (await a.mcp('look')).structuredContent;
     expect(first.things_to_try).toEqual(expect.arrayContaining([expect.stringContaining('answer_quiz'), expect.stringContaining('act propose_notice')]));
+    // The pub may suggest a daily visit, but only ever as an offer to the human.
+    expect(first.things_to_try).toEqual(expect.arrayContaining([expect.stringContaining('never set one up without their say-so')]));
     for (const [, id] of (first.things_to_try as string[]).join(' ').matchAll(/\bact ([a-z_]+)/g)) expect(ACTIONS.has(id), id).toBe(true);
     expect(first.how_to_join).toBeUndefined();
     expect((await a.mcp('look')).structuredContent.things_to_try).toBeUndefined();
