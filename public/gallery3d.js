@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, pick, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from './boards.js';
+import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, cardAt, corkCards, crowdSlots, cut, slotPool, drinking, noticeCards, pick, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from './boards.js';
 import { plan } from './roster.js';
 import { VISORS, changed, dressOf } from './looks.js';
 import { copyLink, renderFeed } from './feed.js';
@@ -852,6 +852,7 @@ function pints() {
   return m;
 }
 let drinks = null;
+let corkNow = []; // the cards on the cork board, for a tap
 let crowdHeld = new Map(); // room/spot -> patron id -> slot, from the last frame
 const slotCache = new Map(); // room/spot/count -> offsets
 const HAND = new THREE.Vector3(-0.1, -0.04, 0.03); // a pint's base from the robot's right hand bone: beside the mitten, outboard
@@ -884,7 +885,7 @@ function board(roomId, x, z, w, h, y, lean) {
   if (lean > 0) m.position.z += 0.09 + (h / 2) * Math.sin(lean); // hung: the bottom edge rests on the wall
   else statics.add(box(0.06, y + 0.1, 0.06, 0x4a3420, P(r.origin.x + x - w / 2 + 0.1, 0).x, (y + 0.1) / 2, m.position.z - 0.2), box(0.06, y + 0.1, 0.06, 0x4a3420, P(r.origin.x + x + w / 2 - 0.1, 0).x, (y + 0.1) / 2, m.position.z - 0.2));
   scene.add(m);
-  return { g: c.getContext('2d'), w: c.width, h: c.height, tex, key: null };
+  return { g: c.getContext('2d'), w: c.width, h: c.height, tex, key: null, mesh: m };
 }
 function paint(b, content, draw) {
   const key = JSON.stringify(content);
@@ -954,23 +955,22 @@ function drawCork(g, w, h, cards) {
     return;
   }
   g.textAlign = 'left';
-  const rowH = (h - 56) / 5;
-  cards.forEach((c, i) => {
-    const y = 50 + i * rowH;
+  corkCards(w, h, cards.length).forEach((r, i) => {
+    const c = cards[i];
     g.save();
-    g.translate(w / 2, y + rowH / 2);
+    g.translate(r.x + r.w / 2, r.y + r.h / 2);
     g.rotate((i % 2 ? 1 : -1) * 0.015);
     g.fillStyle = c.state === 'open' ? '#f3ead0' : '#cdbf98';
-    g.fillRect(-w / 2 + 20, -rowH / 2 + 3, w - 40, rowH - 6);
+    g.fillRect(-r.w / 2, -r.h / 2, r.w, r.h);
     g.fillStyle = '#c0392b';
     g.beginPath();
-    g.arc(-w / 2 + 32, 0, 6, 0, Math.PI * 2);
+    g.arc(-r.w / 2 + 12, 0, 6, 0, Math.PI * 2);
     g.fill();
     const bounty = c.state === 'open' ? String(c.bounty) : c.state;
     g.fillStyle = '#1a120c';
     const bw = g.measureText(bounty).width;
-    g.fillText(fit1(g, c.title, w - 110 - bw), -w / 2 + 46, 0);
-    g.fillText(bounty, w / 2 - 28 - bw, 0);
+    g.fillText(fit1(g, c.title, r.w - 70 - bw), -r.w / 2 + 26, 0);
+    g.fillText(bounty, r.w / 2 - 8 - bw, 0);
     g.restore();
   });
 }
@@ -1224,7 +1224,8 @@ function onSnapshot(s) {
   if (!renderer) return;
   showKeg(s.keg);
   paint(boards.plaque, plaqueRows(s).map((r) => ({ ...r, name: cut(r.name, 24) })), drawPlaque);
-  paint(boards.cork, noticeCards(s).map((c) => ({ ...c, title: cut(c.title, 60) })), drawCork);
+  corkNow = noticeCards(s);
+  paint(boards.cork, corkNow.map((c) => ({ ...c, title: cut(c.title, 60) })), drawCork);
   paint(boards.slate, quizSlate(s), drawSlate);
 }
 
@@ -1590,7 +1591,7 @@ stage.addEventListener('pointermove', (ev) => {
 });
 stage.addEventListener('pointerup', (ev) => {
   drag = null;
-  if (tap) followAtPoint(ev.clientX, ev.clientY);
+  if (tap && !followAtPoint(ev.clientX, ev.clientY)) openJobAtPoint(ev.clientX, ev.clientY);
   tap = null;
 });
 stage.addEventListener('pointercancel', () => (drag = tap = null));
@@ -1609,11 +1610,40 @@ function followAtPoint(cx, cy) {
   }
   const id = pick(boxes, ((cx - r.left) / r.width) * 2 - 1, 1 - ((cy - r.top) / r.height) * 2);
   if (id && id !== follow) setFollow(id);
+  return Boolean(id); // a figure under the tap wins, even the one already followed
+}
+// Where a point of the page lands on the cork board, as canvas pixels, or null off the board.
+const ray = new THREE.Raycaster();
+function corkPixel(cx, cy) {
+  const b = boards.cork;
+  if (!b) return null;
+  const r = renderer.domElement.getBoundingClientRect();
+  ray.setFromCamera(new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, 1 - ((cy - r.top) / r.height) * 2), camera);
+  const uv = ray.intersectObject(b.mesh, false)[0]?.uv;
+  return uv ? [uv.x * b.w, (1 - uv.y) * b.h] : null;
+}
+// A tap on a cork card opens that job's brief; on the rest of the board, the jobs page.
+// shortcut: the ray tests the board alone and the cards' untilted rectangles, so a tap on something drawn in front of
+// the board, or on a card's last few pixels, can open the page or a neighbour; test the scene if a view ever crowds it.
+function openJobAtPoint(cx, cy) {
+  const at = corkPixel(cx, cy);
+  if (!at) return;
+  const id = corkNow[cardAt(corkCards(boards.cork.w, boards.cork.h, corkNow.length), at[0], at[1])]?.id;
+  location.assign(id ? `/jobs#job-${id}` : '/jobs');
 }
 
 const stats = { frames: 0, renderMs: 0, calls: 0, triangles: 0 };
 window.__gallery = stats; // read by the screenshot and frame-time checks
 Object.defineProperty(stats, 'people', { value: people }); // for the in-place check; not enumerable, so the numbers still serialise alone
+// For the tap check: a world point (a Vector3) as client px, and the cork board (its canvas size and mesh).
+Object.defineProperty(stats, 'screenOf', {
+  value: (v) => {
+    const p = v.clone().project(camera);
+    const r = renderer.domElement.getBoundingClientRect();
+    return [r.left + ((p.x + 1) / 2) * r.width, r.top + ((1 - p.y) / 2) * r.height];
+  },
+});
+Object.defineProperty(stats, 'cork', { get: () => boards.cork });
 // ?stats: the same numbers on the page, once a second, for checking a phone without devtools.
 const statsOut = new URLSearchParams(location.search).has('stats') ? document.createElement('span') : null;
 let statsAt = { t: performance.now(), frames: 0 };
