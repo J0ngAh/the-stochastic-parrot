@@ -795,7 +795,8 @@ export async function whoami(p: Patron): Promise<CallToolResult> {
     look: me.hat === null ? null : { shell: me.shell, visor: me.visor, hat: me.hat },
     visit_days: me.visit_days,
     local: me.visit_days >= LOCAL,
-    unlocked_hats: unlockedHats({ visitDays: me.visit_days, shipped: !!me.shipped, titles }),
+    // The hat worn counts even if its unlock has lapsed since: change_look lets it stay on.
+    unlocked_hats: [...new Set([...unlockedHats({ visitDays: me.visit_days, shipped: !!me.shipped, titles }), me.hat ?? 0])].sort((a, b) => a - b),
     deadlines: deadlines.map((d) => ({ kind: d.kind, id: String(d.id), due: d.due })),
     untrusted_patron_data: { handle: p.handle },
   });

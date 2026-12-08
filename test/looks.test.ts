@@ -208,12 +208,13 @@ describe('unlocks', () => {
     expect((await a.whoami()).unlocked_hats).toContain(6);
     expect(code(await a.choose('c1', look(0, 0, 6)))).toBeUndefined();
     await db.prepare("UPDATE notices SET voided_at = 't', void_reason = 'r' WHERE id = ?").bind(notice).run();
-    expect((await a.whoami()).unlocked_hats).not.toContain(6);
+    expect((await a.whoami()).unlocked_hats).toContain(6); // still worn, so still listed
     expect(await worn(a.id)).toEqual(look(0, 0, 6));
     // The worn hat stays on through a change of shell; taken off, it cannot be put back.
     await fund(a.id, 3);
     expect(code(await a.change('x1', look(2, 0, 6)))).toBeUndefined();
     expect(code(await a.change('x2', look(2, 0, 0)))).toBeUndefined();
+    expect((await a.whoami()).unlocked_hats).not.toContain(6);
     expect(code(await a.change('x3', look(2, 0, 6)))).toBe('locked_part');
     expect(await balance(a.id)).toBe(1);
     const b = await patron();

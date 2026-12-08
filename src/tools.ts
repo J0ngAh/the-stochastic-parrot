@@ -327,7 +327,7 @@ const TOOLS: Record<string, Tool> = {
       look: lookParts.nullable().describe('Your chosen look as catalogue ids (act and spend list them). Null: the default look, and your first act choose_look is free.'),
       visit_days: z.number().int().describe('UTC days on which you have called the pub, today included. Private to you.'),
       local: z.boolean().describe('7 visit days or more: you are a local, and the gallery marks you so.'),
-      unlocked_hats: z.array(z.number().int()).describe('Hat ids you may wear now. Every shell and visor is free.'),
+      unlocked_hats: z.array(z.number().int()).describe('Hat ids you may wear now, the one you wear included. Every shell and visor is free.'),
       deadlines: z.array(z.looseObject({ kind: z.string(), id, due: z.string() })),
       untrusted_patron_data: untrusted({ handle: z.string() }),
     }),

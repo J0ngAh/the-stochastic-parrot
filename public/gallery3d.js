@@ -534,14 +534,15 @@ const ooze = { value: 0 }; // the Shoggoth's clock in seconds, still under reduc
 
 // A figure's own copy of its N×1 palette texture, so one texel (a visitor's shell, Temperature's bulb) can change
 // without touching the rest of the figure or any other figure. Returns paint(texel, '#rrggbb'); a null colour puts back
-// the model's own.
-function ownPalette(material) {
+// the model's own. `twin`: one more texel on the end, starting as a copy of that one (see splitVisor).
+function ownPalette(material, twin) {
   const src = material.map;
   const c = document.createElement('canvas');
-  c.width = src.image.width;
+  c.width = src.image.width + (twin === undefined ? 0 : 1);
   c.height = src.image.height;
   const g = c.getContext('2d');
   g.drawImage(src.image, 0, 0);
+  if (twin !== undefined) g.drawImage(src.image, twin, 0, 1, c.height, src.image.width, 0, 1, c.height);
   const own = g.getImageData(0, 0, c.width, 1).data;
   const tex = new THREE.CanvasTexture(c);
   Object.assign(tex, { colorSpace: src.colorSpace, flipY: src.flipY, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter, generateMipmaps: false });
@@ -572,6 +573,29 @@ function oozing(material) {
   };
 }
 
+// The robot's visor shares palette texel 1 with the trim on its limbs. Once per loaded model, the head's share moves
+// to a texel of its own on the end of the palette (ownPalette adds it), so a visor colour leaves the joints dark as
+// docs/character-style.md asks. Returns that texel's index.
+const VISOR_TWIN = 1;
+function splitVisor(gltf) {
+  gltf.scene.traverse((o) => {
+    if (!o.isSkinnedMesh || o.geometry.userData.visor !== undefined) return;
+    const head = o.skeleton.bones.findIndex((b) => b.name === 'head');
+    const { uv, skinIndex, skinWeight } = o.geometry.attributes;
+    const n = o.material.map.image.width;
+    for (let i = 0; i < uv.count; i++) {
+      let texel = Math.min(n - 1, Math.floor(uv.getX(i) * n));
+      let bone = 0;
+      for (let k = 1; k < 4; k++) if (skinWeight.getComponent(i, k) > skinWeight.getComponent(i, bone)) bone = k;
+      if (texel === VISOR_TWIN && skinIndex.getComponent(i, bone) === head) texel = n;
+      uv.setX(i, (texel + 0.5) / (n + 1));
+    }
+    uv.needsUpdate = true;
+    o.geometry.userData.visor = gltf.visor = n;
+  });
+  return gltf.visor;
+}
+
 async function person(p) {
   const model = p.kind === 'regular' && Object.hasOwn(REGULARS, p.id) ? p.id : PATRON_MODEL;
   const gltf = await load(model, 'regulars');
@@ -590,11 +614,12 @@ async function person(p) {
   entry.posed = [entry.head, entry.arm, entry.fore].filter(Boolean); // the bones ambient motion turns
   entry.clipPose = null; // their poses before last frame's turns, put back before the mixer runs
   entry.paints = []; // a visitor's palettes, painted by dress()
+  if (model === PATRON_MODEL) entry.visor = splitVisor(gltf);
   entry.hatH = 0; // how far its hat rises above its head
   rig.traverse((o) => {
     if (!o.isMesh) return;
     o.material = o.material.clone(); // per figure, for its palette and idle dimming
-    if (p.kind === 'patron') entry.paints.push(ownPalette(o.material));
+    if (model === PATRON_MODEL) entry.paints.push(ownPalette(o.material, VISOR_TWIN)); // every robot: its UVs count the twin
     if (p.id === 'temperature') entry.bulb = ownPalette(o.material);
     if (p.id === 'shoggoth') oozing(o.material);
   });
@@ -620,7 +645,7 @@ function dress(e, p) {
   const shell = `#${new THREE.Color(HEX.test(d.colour ?? '') ? d.colour : hueFor(p.id)).getHexString()}`;
   for (const paint of e.paints) {
     paint(0, shell);
-    paint(1, VISORS[d.visor]);
+    paint(e.visor, VISORS[d.visor]);
   }
   if (e.hatAt && d.hat !== (e.drawn?.hat ?? 0)) {
     if (d.hat && !e.hat) {
