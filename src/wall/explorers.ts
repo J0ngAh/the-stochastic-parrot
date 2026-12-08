@@ -29,7 +29,7 @@ const MEMPOOL_PAGE = 50;
 const EXTRA_PAGES = 2;
 /** Outputs kept from one transaction paying the address; any more and the history counts as cut off. */
 const PER_TX = 4;
-/** A reply longer than this (2 MiB, far above any real page of 25 to 75 transactions) is a failed fetch. */
+/** A reply longer than this (2 MiB) is a failed fetch, so one huge reply cannot exhaust the Worker's memory. */
 export const MAX_BODY = 2 * 1024 * 1024;
 
 /** The body as text, or null past MAX_BODY bytes, counted as they arrive rather than trusting Content-Length. */

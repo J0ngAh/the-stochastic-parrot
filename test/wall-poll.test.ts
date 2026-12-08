@@ -510,7 +510,7 @@ describe('landlord moves', () => {
     expect((await landlord({ action: 'restore', entry_id: 999_999, expected_version: 0 })).status).toBe(404);
   });
 
-  it('mark_paid at 1 confirmation publishes but is not final until depth 6 on the primary', async () => {
+  it('mark_paid at 1 confirmation publishes but is not final until depth 6 on both explorers', async () => {
     const e = await entry({ payment: 'expired', next_check_at: null });
     const txid = 'de'.repeat(32);
     const res = await landlord({ action: 'mark_paid', entry_id: e.id, txid, vout: 0, value_sats: 10_000, block_height: TIP });
