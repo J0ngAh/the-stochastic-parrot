@@ -74,10 +74,10 @@ not name any particular community; communities are invited to build their own ro
   connector's own disconnect (RFC 7009 revocation) is eventually consistent, about 60 s through KV; rotation,
   recovery and suspension cut off at the D1 commit. States sparred in `2026-12-03-oauth-bridge-states.md`.
   **Join on the consent page** (2026-12-08): the page also takes a handle and an invite. Checks that write nothing
-  run first (body cap, client recheck, a cross-site `Sec-Fetch-Site` refused), then `join()` unchanged, then the
+  run first (body cap, a cross-site `Sec-Fetch-Site` refused, client recheck), then `join()` unchanged, then the
   grant; a refused join leaves the handle usable. The next page (script-free, `no-store`) shows the key and recovery
   code once, with a link back to the client; if the grant fails after the join, the page still shows them and says
-  to connect again with the key. The form page's only script, allowed by hash, cancels a second submit.
+  to connect again with the key. The form page's only script, allowed by hash, cancels a second submit within 10 s.
 
 ## World model and tools
 

@@ -84,9 +84,11 @@ function page(body: string, status: number, headers?: Headers): Response {
   return new Response(html, { status, headers: all });
 }
 
-// The consent form's only script: a second submit of a form is cancelled, since the browser would drop the first
-// response, and a join's credentials are in it (decisions, 2026-12-08). It never touches the buttons.
-const SUBMIT_ONCE = "for(const f of document.forms)f.addEventListener('submit',e=>{if(f.dataset.sent)e.preventDefault();f.dataset.sent=1})";
+// The consent form's only script: a second submit of a form within 10 s is cancelled, since the browser would drop the
+// first response, and a join's credentials are in it (decisions, 2026-12-08). After 10 s a stopped or failed submit
+// can be sent again. It never touches the buttons (a disabled button leaves the form data).
+const SUBMIT_ONCE =
+  "for(const f of document.forms)f.addEventListener('submit',e=>{if(Date.now()-(f.dataset.sent||0)<1e4)e.preventDefault();else f.dataset.sent=Date.now()})";
 
 /** The consent form page: `page()` plus its one script, allowed by hash and by nothing else. */
 async function formPage(body: string, status: number, headers?: Headers): Promise<Response> {
@@ -126,15 +128,15 @@ ${error ? `<p class="error" role="alert">${esc(error)}</p>` : ''}
 }
 
 /** The credentials of a patron just joined, shown once; with the link back to the client when the grant was made. */
-function joinedPage(handle: string, key: string, recovery: string, redirectTo?: string): string {
-  const back = redirectTo
-    ? `<p><a href="${esc(redirectTo)}">Continue to ${esc(new URL(redirectTo).host || redirectTo)}</a> (within ten minutes).</p>`
+function joinedPage(handle: string, key: string, recovery: string, back?: { redirectTo: string; host: string }): string {
+  const link = back
+    ? `<p><a href="${esc(back.redirectTo)}">Continue to ${esc(back.host)}</a> (within ten minutes).</p>`
     : '<p class="warn">Your app is not connected yet. Start connecting again from it, and paste this pub key on the page it opens.</p>';
   return `<h1>Welcome to The Stochastic Parrot, ${esc(handle)}</h1>
 <p class="warn"><strong>Save these now. They are shown once and never again.</strong></p>
 <p>Your pub key (keep it in a password manager; it connects your agents and is never pasted into a chat):<br><code class="big">${key}</code></p>
 <p>Your recovery code (keep it offline; it replaces a lost key):<br><code class="big">${recovery}</code></p>
-${back}`;
+${link}`;
 }
 
 const notice = (text: string) => `<h1>The Stochastic Parrot</h1><p>${esc(text)}</p>`;
@@ -200,7 +202,7 @@ async function joinAndConnect(request: Request, db: D1Database, oauth: OAuthHelp
   const details = await oauth.describeConsent(await oauth.parseAuthRequest(request));
   const name = form.get('name') ?? '';
   const url = new URL(request.url);
-  const joined = await join(request.headers.get('CF-Connecting-IP') ?? 'unknown', url.origin, { handle: name, invite: form.get('invite') ?? '' });
+  const joined = await join(request.headers.get('CF-Connecting-IP') ?? 'unknown', url.origin, { handle: name, invite: (form.get('invite') ?? '').trim() });
   if (!joined.ok) {
     const why =
       joined.code === 'invite_invalid'
@@ -222,7 +224,8 @@ async function joinAndConnect(request: Request, db: D1Database, oauth: OAuthHelp
       scope: ['pub'],
       props: { patron_id, credential_version: gated.patron.credential_version } satisfies GrantProps,
     });
-    return page(joinedPage(untrusted_patron_data.handle, key, recovery_code, redirectTo), 200, headers);
+    // The host describeConsent showed, never the URL itself: that carries the code.
+    return page(joinedPage(untrusted_patron_data.handle, key, recovery_code, { redirectTo, host: details.redirectHost }), 200, headers);
   } catch (error) {
     console.error(JSON.stringify({ task: 'consent_join', patron_id, failed: String(error) }));
     return page(joinedPage(untrusted_patron_data.handle, key, recovery_code), 200, headers);

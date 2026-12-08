@@ -109,7 +109,7 @@ async function connect(key: string) {
 
 /** The CSP the consent form must send: its one inline script allowed by hash, computed from the script served. */
 async function formCsp(html: string) {
-  const scripts = [...html.matchAll(/<script>([^<]*)<\/script>/g)].map((m) => m[1]);
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   expect(scripts).toHaveLength(1);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(scripts[0])));
   return `default-src 'none'; script-src 'sha256-${btoa(String.fromCharCode(...digest))}'; style-src 'unsafe-inline'; frame-ancestors 'none'`;
@@ -217,7 +217,7 @@ describe('OAuth bridge', () => {
     expect(balance).toBe(3);
     const href = new URL(unescape(res.raw.match(/<a href="([^"]+)"/)![1]));
     expect(`${href.origin}${href.pathname}`).toBe(REDIRECT);
-    expect(res.raw).toContain('Continue to claude.ai');
+    expect(res.raw).toContain('Continue to claude.ai</a>');
     const tokens = await exchange(clientId, consent, href.searchParams.get('code')!);
     expect(tokens.status).toBe(200);
     expect((await whoami(tokens.body.access_token)).body.result.structuredContent.patron_id).toBe(id);
@@ -242,11 +242,20 @@ describe('OAuth bridge', () => {
     expect(ok.raw).toMatch(KEY);
   });
 
-  it('a join with no decision value from its button is still a join, never a Deny', async () => {
+  it('the join form posts a join from its hidden field alone, never a Deny, and trims the pasted invite', async () => {
     const consent = await openConsent(await register());
-    const res = await submit(consent, { decision: 'join', name: '', invite: '' });
-    expect(res.status).toBe(400);
+    const joinForm = consent.page.raw.match(/<form[\s\S]*?<\/form>/g)!.find((f) => f.includes('name="invite"'))!;
+    // What the browser sends: the hidden inputs plus the two fields; the button has no name or value.
+    const hidden = Object.fromEntries([...joinForm.matchAll(/type="hidden" name="(\w+)" value="([^"]*)"/g)].map((m) => [m[1], unescape(m[2])]));
+    const name = `Hidden ${++n}`;
+    const res = await send(consent.path, {
+      method: 'POST',
+      headers: { cookie: consent.cookie },
+      body: new URLSearchParams({ ...hidden, name, invite: ` ${await mintInvite()} ` }),
+    });
     expect(res.headers.get('location')).toBeNull();
+    expect(res.status).toBe(200);
+    expect(res.raw).toMatch(KEY);
   });
 
   it('a join whose grant fails still shows the credentials, with no link back', async () => {
