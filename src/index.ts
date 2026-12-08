@@ -29,18 +29,53 @@ function reply(outcome: Outcome): Response {
   return Response.json(body, { status: outcome.status, headers: noStore });
 }
 
-// JSON or form-encoded string fields; anything else reads as empty.
-async function fields(request: Request): Promise<Record<string, unknown>> {
-  if ((request.headers.get('content-type') ?? '').includes('application/json')) {
-    const body = await request.json().catch(() => null);
+// /join and /recover carry a few short fields; /api/call room for a 64 KB submission, form-encoded and escaped.
+const MAX_FIELDS = 8192;
+const MAX_CALL = 1024 * 1024;
+const tooLarge = (max: number) => reply({ ok: false, status: 413, code: 'too_large', message: `The body must be at most ${max} bytes.` });
+
+// shortcut: a copy of src/wall/web.ts's readCapped, which is not exported; share one when that file is next touched.
+/** The body's text, or null past `max` bytes (declared or streamed): an oversized body is never read whole. */
+async function readCapped(request: Request, max: number): Promise<string | null> {
+  if (Number(request.headers.get('content-length') ?? 0) > max) return null;
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  return new Blob(chunks).text();
+}
+
+// JSON or form-encoded string fields; anything else reads as empty. Null past `max` bytes, before any parsing.
+async function fields(request: Request, max = MAX_FIELDS): Promise<Record<string, unknown> | null> {
+  const raw = await readCapped(request, max);
+  if (raw === null) return null;
+  const type = request.headers.get('content-type') ?? '';
+  if (type.includes('application/json')) {
+    let body: unknown = null;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      /* reads as empty */
+    }
     return body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
   }
-  const form = await request.formData().catch(() => null);
+  const form = await new Response(raw, { headers: { 'content-type': type } }).formData().catch(() => null);
   return form ? Object.fromEntries([...form].filter(([, v]) => typeof v === 'string')) : {};
 }
 
 async function apiCall(request: Request, env: Env, ctx: Omit<ToolCtx, 'patron'>): Promise<Response> {
-  const body = await fields(request);
+  const body = await fields(request, MAX_CALL);
+  if (!body) return tooLarge(MAX_CALL);
   const form = !(request.headers.get('content-type') ?? '').includes('application/json');
   // Form clients that cannot set headers send the key in the (HTTPS) body; arguments arrive as a JSON string.
   const key = bearerKey(request) ?? (form && typeof body.key === 'string' && body.key.startsWith('sp_') ? body.key : null);
@@ -145,15 +180,19 @@ export default {
         if (!post) break;
         if (!(await env.RL_READS.limit({ key: ip })).success) return slowDown();
         return apiCall(request, env, ctx);
-      case '/join':
-        if (post) return reply(await join(ip, url.origin, await fields(request)));
-        break;
+      case '/join': {
+        if (!post) break;
+        const body = await fields(request);
+        return body ? reply(await join(ip, url.origin, body)) : tooLarge(MAX_FIELDS);
+      }
       case '/rotate':
         if (post) return reply(await rotate(ip, bearerKey(request)));
         break;
-      case '/recover':
-        if (post) return reply(await recover(ip, (await fields(request)).recovery_code));
-        break;
+      case '/recover': {
+        if (!post) break;
+        const body = await fields(request);
+        return body ? reply(await recover(ip, body.recovery_code)) : tooLarge(MAX_FIELDS);
+      }
     }
     if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
       if (!(await env.RL_GUEST.limit({ key: ip })).success) return slowDown();
