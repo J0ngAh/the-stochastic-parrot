@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import * as z from 'zod';
 import { registerAction } from '../src/economy/registry';
 import worker from '../src/index';
+import { sha256Hex } from '../src/auth';
 import { useSpeak } from '../src/regulars/replies';
 import { ok } from '../src/respond';
 import { BURST_MS, freshIp, freshMinute, postJson, rpc, seedPatron, send } from './helpers';
@@ -104,6 +105,9 @@ async function connect(key: string) {
   return { clientId, access: tokens.body.access_token as string, refreshToken: tokens.body.refresh_token as string };
 }
 
+const ipKind = async (path: string, ip: string) => `${path}:${(await sha256Hex(ip)).slice(0, 16)}`;
+const capCount = async (kind: string) =>
+  (await env.DB.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = ?").bind(kind).first<number>('n')) ?? 0;
 const whoami = (token: string) => rpc('/mcp', 'tools/call', { name: 'whoami', arguments: {} }, token);
 const rotate = (key: string) => postJson('/rotate', {}, { authorization: `Bearer ${key}` });
 const suspend = (id: string) => env.DB.prepare("UPDATE patrons SET status = 'suspended' WHERE id = ?").bind(id).run();
@@ -230,7 +234,9 @@ describe('OAuth bridge', () => {
     const ip = freshIp();
     const statuses = [];
     await freshMinute();
-    for (let i = 0; i < 31; i++) statuses.push((await send('/authorize', { ip })).status);
+    // Clears this IP's daily count each time, so only the per-minute limiter can refuse.
+    const clearDaily = () => env.DB.prepare("DELETE FROM daily_caps WHERE kind LIKE '/authorize:%'").run();
+    for (let i = 0; i < 31; i++) statuses.push((await clearDaily(), await send('/authorize', { ip })).status);
     expect(statuses.slice(0, 30)).not.toContain(429);
     expect(statuses[30]).toBe(429);
     const regIp = freshIp();
@@ -245,6 +251,35 @@ describe('OAuth bridge', () => {
     await env.DB.prepare("INSERT OR REPLACE INTO daily_caps (day, kind, n) VALUES (date('now'), '/oauth/register', 200)").run();
     expect((await postJson('/oauth/register', {}, {})).status).toBe(429);
     await env.DB.prepare("DELETE FROM daily_caps WHERE kind = '/oauth/register'").run();
+  });
+
+  it('caps each IP a day under the pub-wide caps, so one IP cannot use them up', async () => {
+    for (const [path, request] of [
+      ['/oauth/register', (ip: string) => postJson('/oauth/register', {}, {}, ip)],
+      ['/authorize', (ip: string) => send('/authorize', { ip })],
+    ] as const) {
+      const ip = freshIp();
+      await env.DB.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), ?, 1000)").bind(await ipKind(path, ip)).run();
+      const before = await capCount(path);
+      expect((await request(ip)).status).toBe(429);
+      expect(await capCount(path)).toBe(before); // the refused IP spent nothing of the pub's cap
+      expect((await request(freshIp())).status).not.toBe(429);
+    }
+    await register();
+  });
+
+  it('counts registrations on POST only', async () => {
+    const before = await capCount('/oauth/register');
+    expect((await send('/oauth/register')).status).not.toBe(429);
+    expect(await capCount('/oauth/register')).toBe(before);
+  });
+
+  it('counts an IPv6 client by its /64', async () => {
+    await send('/authorize', { ip: '2001:db8:7:1::5' });
+    await send('/authorize', { ip: '2001:0DB8:0007:0001:ffff:0:0:9' });
+    await send('/authorize', { ip: '2001:db8:7:2::5' });
+    expect(await capCount(await ipKind('/authorize', '2001:db8:7:1'))).toBe(2);
+    expect(await capCount(await ipKind('/authorize', '2001:db8:7:2'))).toBe(1);
   });
 
   it('tells a header-less /mcp caller how to get a key, keeping the OAuth challenge', async () => {
