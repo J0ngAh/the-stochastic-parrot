@@ -42,7 +42,7 @@ const MAX_BODY = 8192;
 const WEB_CHECKS_A_DAY = 100;
 export const WALL_POSTS = ['/wall/draft', '/wall/status', '/wall/check', '/wall/rewrite'];
 
-const HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
+const HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' };
 const reply = (body: Record<string, unknown>, status = 200, headers: Record<string, string> = {}) =>
   Response.json({ untrusted_patron_data: {}, ...body }, { status, headers: { ...HEADERS, ...headers } });
 const refuse = (status: number, code: string, message: string, extra: Record<string, unknown> = {}) => reply({ error: { code, message }, ...extra }, status);
@@ -320,7 +320,8 @@ export async function apiWall(request: Request, db: D1Database): Promise<Respons
 
 // ---- GET /wall ----
 
-const CSP = "frame-ancestors 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com";
+const CSP =
+  "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 // The gallery's palette and type (public/index.html), with shades derived from them; a system serif for the title.
 const STYLE = `

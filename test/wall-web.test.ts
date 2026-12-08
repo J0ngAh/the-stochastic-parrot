@@ -709,8 +709,9 @@ describe('GET /wall', () => {
     expect(r.headers.get('Cache-Control')).toBe('no-store');
     expect(r.headers.get('Referrer-Policy')).toBe('no-referrer');
     expect(r.headers.get('Content-Security-Policy')).toBe(
-      "frame-ancestors 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com",
+      "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
     );
+    expect(r.headers.get('X-Content-Type-Options')).toBe('nosniff');
     expect(r.raw).toContain('<div class="cf-turnstile" data-sitekey="1x00000000000000000000AA" data-action="wall_draft"></div>');
     expect(r.raw).toContain('<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" defer></script>');
     expect(r.raw).toContain('<script type="module" src="/wall.js"></script>');

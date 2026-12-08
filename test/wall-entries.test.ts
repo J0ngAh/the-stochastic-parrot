@@ -326,6 +326,7 @@ describe('GET /wall/pay/<pay_id>', () => {
     expect(h.get('cache-control')).toBe('no-store');
     expect(h.get('referrer-policy')).toBe('no-referrer');
     expect(h.get('x-robots-tag')).toBe('noindex');
+    expect(h.get('x-content-type-options')).toBe('nosniff');
   };
 
   it('shows server facts only, as HTML or JSON, and the remainder after a part-payment', async () => {
@@ -355,6 +356,7 @@ describe('GET /wall/pay/<pay_id>', () => {
     expect(html.status).toBe(200);
     headers(html.headers);
     expect(html.headers.get('content-type')).toContain('text/html');
+    expect(html.headers.get('content-security-policy')).toBe("default-src 'none'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     expect(html.raw).toContain(address);
     expect(html.raw).toContain('3000 sats');
     for (const r of [json.raw, html.raw]) expect(r).not.toContain('Secret');
