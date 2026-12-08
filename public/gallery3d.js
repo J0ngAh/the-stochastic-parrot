@@ -7,11 +7,13 @@ import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
 import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, crowdSlots, cut, slotPool, drinking, noticeCards, pick, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from './boards.js';
 import { plan } from './roster.js';
+import { VISORS, changed, dressOf } from './looks.js';
 import { copyLink, renderFeed } from './feed.js';
 
 const POLL_MS = 15_000;
 // A client-side fixture for checking walks and bubbles without a server: no network, no writes.
 const DEMO = new URLSearchParams(location.search).has('demo');
+const CROWD = Math.min(40, Number(new URLSearchParams(location.search).get('crowd')) || 0); // ?demo&crowd=20: that many visitors in the Bar instead
 const SPEED = DEMO ? 1.2 : 4; // tiles per second
 const FONT = 'ui-monospace, Menlo, Consolas, monospace';
 const PX = 96; // text canvas pixels per world unit (one tile)
@@ -167,23 +169,40 @@ function disposeSprite(s) {
 
 const LABEL_FONT = `28px ${FONT}`;
 const LABEL_MAX = 388; // text width cap, so a label fits its atlas slot
-function labelWidth(text) {
+// A local's mark: a brass pip in a gutter left of the name's plate, where no handle's glyphs are drawn.
+const PIP = 34;
+function labelWidth(text, pip) {
   probe.font = LABEL_FONT;
-  return Math.min(Math.ceil(probe.measureText(text).width), LABEL_MAX) + 16;
+  return Math.min(Math.ceil(probe.measureText(text).width), LABEL_MAX - (pip ? PIP : 0)) + 16 + (pip ? PIP : 0);
 }
-function drawLabel(g, text, colour, w) {
+function drawLabel(g, text, colour, w, pip) {
+  const x = pip ? PIP : 0;
+  if (pip) {
+    g.fillStyle = '#d9a84a';
+    g.strokeStyle = '#3a2610';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.arc(PIP / 2 - 2, 19, 11, 0, Math.PI * 2);
+    g.fill();
+    g.stroke();
+  }
   g.fillStyle = 'rgba(16,10,6,0.78)';
   g.beginPath();
-  g.roundRect(0, 0, w, 38, 8);
+  g.roundRect(x, 0, w - x, 38, 8);
   g.fill();
+  g.save();
+  g.beginPath();
+  g.rect(x, 0, w - x, 38);
+  g.clip();
   g.font = LABEL_FONT;
   g.fillStyle = colour;
   g.textBaseline = 'middle';
-  g.fillText(text, 8, 20, LABEL_MAX);
+  g.fillText(text, x + 8, 20, LABEL_MAX - x);
+  g.restore();
 }
-function labelSprite(text, colour) {
-  const w = labelWidth(text);
-  return textSprite((g) => drawLabel(g, text, colour, w), w, 38);
+function labelSprite(text, colour, pip) {
+  const w = labelWidth(text, pip);
+  return textSprite((g) => drawLabel(g, text, colour, w, pip), w, 38);
 }
 
 // ---- Figure names: every label drawn into one atlas texture and shown as quads of one mesh, one draw call for
@@ -213,11 +232,11 @@ function makeTags() {
 }
 
 // A figure's name tag: a slot in the atlas, or its own sprite when the atlas is full.
-function makeTag(text, colour) {
-  const w = labelWidth(text);
+function makeTag(text, colour, pip) {
+  const w = labelWidth(text, pip);
   const slot = tags.pool.take();
   if (slot === null) {
-    const sprite = labelSprite(text, colour);
+    const sprite = labelSprite(text, colour, pip);
     scene.add(sprite);
     return { sprite };
   }
@@ -229,7 +248,7 @@ function makeTag(text, colour) {
   tags.g.beginPath();
   tags.g.rect(0, -1, SLOT_W, SLOT_H); // a name's glyphs (stacked combining marks) never reach a neighbour's slot
   tags.g.clip();
-  drawLabel(tags.g, text, colour, w);
+  drawLabel(tags.g, text, colour, w, pip);
   tags.g.restore();
   tags.dirty = true;
   return { slot, w, u0: x / ATLAS, u1: (x + w) / ATLAS, v0: 1 - (y + 39) / ATLAS, v1: 1 - (y + 1) / ATLAS };
@@ -514,7 +533,8 @@ const loading = new Set(); // patron ids whose model is still loading
 const ooze = { value: 0 }; // the Shoggoth's clock in seconds, still under reduced motion
 
 // A figure's own copy of its N×1 palette texture, so one texel (a visitor's shell, Temperature's bulb) can change
-// without touching the rest of the figure or any other figure. Returns paint(texel, '#rrggbb').
+// without touching the rest of the figure or any other figure. Returns paint(texel, '#rrggbb'); a null colour puts back
+// the model's own.
 function ownPalette(material) {
   const src = material.map;
   const c = document.createElement('canvas');
@@ -522,11 +542,13 @@ function ownPalette(material) {
   c.height = src.image.height;
   const g = c.getContext('2d');
   g.drawImage(src.image, 0, 0);
+  const own = g.getImageData(0, 0, c.width, 1).data;
   const tex = new THREE.CanvasTexture(c);
   Object.assign(tex, { colorSpace: src.colorSpace, flipY: src.flipY, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter, generateMipmaps: false });
   material.map = tex;
   const shown = [];
   return (texel, colour) => {
+    colour ??= `rgb(${own[texel * 4]}, ${own[texel * 4 + 1]}, ${own[texel * 4 + 2]})`;
     if (shown[texel] === colour) return;
     shown[texel] = colour;
     g.fillStyle = colour;
@@ -567,13 +589,20 @@ async function person(p) {
   entry.fore = rig.getObjectByName('lowerarmr');
   entry.posed = [entry.head, entry.arm, entry.fore].filter(Boolean); // the bones ambient motion turns
   entry.clipPose = null; // their poses before last frame's turns, put back before the mixer runs
+  entry.paints = []; // a visitor's palettes, painted by dress()
+  entry.hatH = 0; // how far its hat rises above its head
   rig.traverse((o) => {
     if (!o.isMesh) return;
     o.material = o.material.clone(); // per figure, for its palette and idle dimming
-    if (p.kind === 'patron') ownPalette(o.material)(0, `#${new THREE.Color(HEX.test(p.colour ?? '') ? p.colour : hueFor(p.id)).getHexString()}`);
+    if (p.kind === 'patron') entry.paints.push(ownPalette(o.material));
     if (p.id === 'temperature') entry.bulb = ownPalette(o.material);
     if (p.id === 'shoggoth') oozing(o.material);
   });
+  if (p.kind === 'patron' && entry.head) {
+    // From the head bone to the crown of the head, in the rest pose: a hat rides the bone through idle, walk and sit.
+    rig.updateMatrixWorld(true);
+    entry.hatAt = entry.head.matrixWorld.clone().invert().multiply(new THREE.Matrix4().makeTranslation(0, entry.top - HAT_SINK, 0));
+  }
   if (gltf.animations.length) {
     entry.mixer = new THREE.AnimationMixer(rig);
     for (const name of ['idle', 'walk', 'sit']) {
@@ -582,6 +611,98 @@ async function person(p) {
     }
   }
   return entry;
+}
+
+// A visitor's shell, visor, hat and local mark (the mark is drawn with its name), from the snapshot in force: run
+// whenever they differ from what the figure wears, so it changes in place, a late-loading one included.
+function dress(e, p) {
+  const d = dressOf(p);
+  const shell = `#${new THREE.Color(HEX.test(d.colour ?? '') ? d.colour : hueFor(p.id)).getHexString()}`;
+  for (const paint of e.paints) {
+    paint(0, shell);
+    paint(1, VISORS[d.visor]);
+  }
+  if (e.hatAt && d.hat !== (e.drawn?.hat ?? 0)) {
+    if (d.hat && !e.hat) {
+      e.hat = new THREE.Mesh(hatGeometry(d.hat), hatMaterial.clone()); // its own material, for idle dimming and removeFigure
+      e.hat.matrixAutoUpdate = false;
+      e.hat.matrix.copy(e.hatAt);
+      e.head.add(e.hat);
+      e.dim = null; // dimmed again if idle, the hat with it
+    }
+    e.hat.visible = d.hat > 0;
+    if (d.hat) e.hat.geometry = hatGeometry(d.hat);
+    e.hatH = d.hat ? Math.max(0, e.hat.geometry.boundingBox.max.y - HAT_SINK) : 0;
+  }
+  e.drawn = d;
+}
+
+// Hats from primitives, each one merged vertex-coloured geometry, built on first use and shared: y 0 at the hat's
+// base, the figure's front to +z.
+const HAT_SINK = 0.1; // how far a hat's base sits below the top of the head, over the dome
+const hatMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, flatShading: true });
+const hatGeos = [];
+function hatGeometry(id) {
+  if (hatGeos[id]) return hatGeos[id];
+  const cyl = (r0, r1, h, y, hex, x = 0, z = 0) => tinted(new THREE.CylinderGeometry(r0, r1, h, 14).translate(x, y + h / 2, z), hex);
+  const dome = (r, y, hex, squash = 1) => tinted(new THREE.SphereGeometry(r, 14, 7, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, squash, 1).translate(0, y, 0), hex);
+  const ball = (r, x, y, z, hex) => tinted(new THREE.SphereGeometry(r, 8, 6).translate(x, y, z), hex);
+  const block = (w, h, d, x, y, z, hex, rz = 0) => tinted(new THREE.BoxGeometry(w, h, d).rotateZ(rz).translate(x, y, z), hex);
+  // Half a ring of wire in the xy plane, its ends down (or up, flipped), for the paperclip.
+  const bend = (r, x, y, hex, flip) => tinted(new THREE.TorusGeometry(r, 0.016, 5, 10, Math.PI).rotateZ(flip ? Math.PI : 0).translate(x, y, 0), hex);
+  const wire = (x, y0, y1, hex) => cyl(0.016, 0.016, y1 - y0, y0, hex, x);
+  const cone = (r, h, hex, rx, rz, x, y, z) => tinted(new THREE.ConeGeometry(r, h, 8).translate(0, h / 2, 0).rotateX(rx).rotateZ(rz).translate(x, y, z), hex);
+  const tip = (h, rx, rz, x, y, z) => new THREE.Vector3(0, h, 0).applyEuler(new THREE.Euler(rx, 0, rz)).add(new THREE.Vector3(x, y, z));
+  const parts = {
+    1: () => [cyl(0.25, 0.26, 0.05, 0, 0x7d7262), dome(0.26, 0.05, 0x7d7262, 0.32), block(0.36, 0.025, 0.2, 0, 0.035, 0.3, 0x5c5246)], // flat cap
+    2: () => [cyl(0.27, 0.27, 0.025, 0, 0x2f5a3c), dome(0.21, 0.02, 0x2f5a3c)], // bowler
+    3: () => [cyl(0.28, 0.28, 0.025, 0, 0x1d1b1a), cyl(0.19, 0.2, 0.36, 0.02, 0x1d1b1a), cyl(0.205, 0.205, 0.06, 0.04, 0xa8323a)], // top hat
+    4: () => [cyl(0.33, 0.33, 0.02, 0, 0xe0c27a), cyl(0.2, 0.2, 0.13, 0.015, 0xe0c27a), cyl(0.205, 0.205, 0.045, 0.03, 0x24356e)], // boater
+    5: () => [cyl(0.15, 0.2, 0.25, 0, 0xa8323a), cyl(0.03, 0.03, 0.02, 0.25, 0x151518), block(0.15, 0.018, 0.018, 0.075, 0.26, 0, 0x151518), cyl(0.025, 0.045, 0.13, 0.12, 0x151518, 0.16)], // the locals' fez
+    6: () => [dome(0.24, 0, 0xf2c230, 0.85), cyl(0.27, 0.27, 0.02, 0, 0xf2c230), block(0.3, 0.02, 0.16, 0, 0.01, 0.3, 0xc99a18), block(0.05, 0.05, 0.3, 0, 0.19, 0, 0xe0b020)], // builder's hard hat
+    7: () => {
+      // a paperclip stood on a skullcap: up the outside, over, down, round the foot, back up inside, ending short
+      const [w, y] = [0xd4d8de, 0.08];
+      return [dome(0.22, 0, 0x42464a, 0.5), wire(0.09, y + 0.12, y + 0.42, w), bend(0.09, 0, y + 0.42, w), wire(-0.09, y, y + 0.42, w), bend(0.07, -0.02, y, w, true), wire(0.05, y, y + 0.34, w), bend(0.05, 0, y + 0.34, w), wire(-0.05, y + 0.12, y + 0.34, w)];
+    },
+    8: () => [
+      // a little CRT with a prompt on its green screen
+      block(0.36, 0.28, 0.3, 0, 0.14, 0, 0xd9cfb4), block(0.24, 0.12, 0.12, 0, 0.12, -0.18, 0xc4b998), block(0.29, 0.21, 0.01, 0, 0.15, 0.152, 0x0f2a14),
+      block(0.07, 0.022, 0.01, -0.08, 0.176, 0.158, 0x58f080, -Math.PI / 4), block(0.07, 0.022, 0.01, -0.08, 0.126, 0.158, 0x58f080, Math.PI / 4), block(0.06, 0.03, 0.01, 0.02, 0.11, 0.158, 0x58f080),
+    ],
+    9: () => [
+      // steps shading from dark at the foot to light at the top, a brass ball on its way down
+      cyl(0.27, 0.27, 0.06, 0, 0x5a2614), cyl(0.21, 0.21, 0.06, 0.06, 0x9a4a22), cyl(0.15, 0.15, 0.06, 0.12, 0xd08a3a), cyl(0.09, 0.09, 0.06, 0.18, 0xf6d48a), ball(0.04, 0.2, 0.16, 0.06, 0xc9a24a),
+    ],
+    10: () => [
+      // a brass diving helmet with a porthole, and a bug's two feelers
+      dome(0.27, -0.03, 0xb8862e, 1.05), cyl(0.29, 0.29, 0.05, -0.04, 0x8a6420), tinted(new THREE.TorusGeometry(0.1, 0.025, 6, 16).translate(0, 0.1, 0.25), 0x8a6420), tinted(new THREE.CircleGeometry(0.09, 16).translate(0, 0.1, 0.255), 0x1e3a44),
+      cone(0.015, 0.22, 0x151518, -0.3, 0.45, -0.06, 0.24, 0), cone(0.015, 0.22, 0x151518, -0.3, -0.45, 0.06, 0.24, 0), ball(0.035, ...tip(0.22, -0.3, 0.45, -0.06, 0.24, 0).toArray(), 0xa8323a), ball(0.035, ...tip(0.22, -0.3, -0.45, 0.06, 0.24, 0).toArray(), 0xa8323a),
+    ],
+    11: () => [
+      // a baron's coronet: velvet cap, gold band with pearls, a chip set in front
+      dome(0.2, 0.02, 0x8a1f2a, 0.8), cyl(0.235, 0.235, 0.09, 0, 0xc9a24a), ...Array.from({ length: 8 }, (_, k) => ball(0.035, 0.235 * Math.sin((k * Math.PI) / 4), 0.12, 0.235 * Math.cos((k * Math.PI) / 4), 0xf6efdc)),
+      block(0.09, 0.06, 0.02, 0, 0.045, 0.24, 0x2f8a4c),
+    ],
+    12: () => [
+      // a jester's cap of three points, dice for bells
+      dome(0.23, 0, 0xa8323a, 0.6), cyl(0.24, 0.24, 0.05, 0, 0xd9a62a),
+      cone(0.08, 0.32, 0x2f5a3c, 0, 1.05, -0.08, 0.08, 0), cone(0.08, 0.32, 0xd9a62a, 0, -1.05, 0.08, 0.08, 0), cone(0.08, 0.3, 0x24356e, -0.85, 0, 0, 0.1, -0.05),
+      ...[[0, 1.05, -0.08, 0.08, 0], [0, -1.05, 0.08, 0.08, 0], [-0.85, 0, 0, 0.1, -0.05]].map(([rx, rz, x, y, z], k) => block(0.07, 0.07, 0.07, ...tip(k < 2 ? 0.32 : 0.3, rx, rz, x, y, z).toArray(), 0xf6efdc)),
+    ],
+    13: () => [
+      // a mop of human curls, for passing as one
+      dome(0.24, -0.02, 0x5a3a22, 0.75),
+      ...Array.from({ length: 14 }, (_, k) => {
+        const a = k * 2.4; // round the head, a golden angle apart
+        const up = 0.25 + 0.6 * ((k * 7) % 14) / 14;
+        return ball(0.085, 0.23 * Math.cos(up) * Math.sin(a), 0.02 + 0.2 * Math.sin(up), 0.23 * Math.cos(up) * Math.cos(a), k % 3 ? 0x5a3a22 : 0x6e4a2c);
+      }),
+    ],
+  };
+  hatGeos[id] = mergeGeometries(parts[id]());
+  hatGeos[id].computeBoundingBox();
+  return hatGeos[id];
 }
 
 function removeFigure(e) {
@@ -656,16 +777,17 @@ function blobShadows() {
 }
 let shadows = null;
 
+function tinted(g, hex) {
+  const c = new THREE.Color(hex);
+  g.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: g.attributes.position.count }, () => [c.r, c.g, c.b]).flat(), 3));
+  return g;
+}
+
 // One pint per figure with a drink in hand, all in one instanced draw.
 function pints() {
   const glass = new THREE.CylinderGeometry(0.055, 0.045, 0.16, 10).translate(0, 0.08, 0);
   const head = new THREE.CylinderGeometry(0.057, 0.057, 0.035, 10).translate(0, 0.175, 0);
-  const paint = (g, hex) => {
-    const c = new THREE.Color(hex);
-    g.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: g.attributes.position.count }, () => [c.r, c.g, c.b]).flat(), 3));
-    return g;
-  };
-  const m = new THREE.InstancedMesh(mergeGeometries([paint(glass, 0xd98a1c), paint(head, 0xf6efdc)]), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.4 }), MAX_SHADOWS);
+  const m = new THREE.InstancedMesh(mergeGeometries([tinted(glass, 0xd98a1c), tinted(head, 0xf6efdc)]), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.4 }), MAX_SHADOWS);
   m.count = 0;
   m.frustumCulled = false;
   scene.add(m);
@@ -936,7 +1058,7 @@ function renderList(s) {
       const row = el('li', `roster-row${p.id === follow ? ' is-following' : ''}`);
       const who = el('div', 'roster-who');
       const where = `${r ? `${r.name}${r.access === 'cellar' ? ' (locked to most)' : ''}` : '?'} · ${spot?.kind === 'seat' ? 'sitting at' : 'at'} ${p.spot}`;
-      who.append(el('span', 'roster-name', displayName(p, handles)), el('span', 'roster-room', `${where}${p.state === 'idle' ? ' · idle' : ''}${bandOf(p) ? ` · ${bandOf(p)}` : ''}`));
+      who.append(el('span', 'roster-name', displayName(p, handles)), el('span', 'roster-room', `${where}${p.state === 'idle' ? ' · idle' : ''}${bandOf(p) ? ` · ${bandOf(p)}` : ''}${p.kind === 'patron' && p.local === true ? ' · a local' : ''}`));
       const actions = el('div', 'roster-actions');
       if (renderer) {
         const btn = el('button', `mini-btn${p.id === follow ? ' is-active' : ''}`, p.id === follow ? 'Following' : 'Follow');
@@ -1160,6 +1282,7 @@ function update(now, dt) {
       }
     }
     if (e.bulb) e.bulb(BULB, bulb(serverNow));
+    if (p.kind === 'patron' && changed(e.drawn, p)) dress(e, p);
     if (p.kind === 'patron' && e.hand && drinking(p.drink_until, serverNow) && drinkCount < MAX_SHADOWS) {
       const hand = HAND.clone().applyAxisAngle(THREE.Object3D.DEFAULT_UP, e.root.rotation.y).add(e.hand.getWorldPosition(handAt));
       drinks.setMatrixAt(drinkCount++, shadowAt.makeTranslation(hand.x, hand.y, hand.z));
@@ -1170,13 +1293,14 @@ function update(now, dt) {
       e.root.traverse((o) => { if (o.isMesh) { o.material.transparent = dim; o.material.opacity = dim ? 0.55 : 1; o.material.needsUpdate = true; } });
       e.dim = dim;
     }
-    const top = e.top + 0.1;
+    const top = e.top + e.hatH + 0.1; // a bubble clears a hat
     const name = displayName(p, handles) + (bandOf(p) ? ` (${bandOf(p)})` : '');
     const colour = p.id === follow ? '#ffe08a' : p.kind === 'regular' ? '#f4b860' : '#bff3ec';
-    if (e.labelText !== `${colour} ${name}` || !e.tag) {
+    const pip = Boolean(e.drawn?.local);
+    if (e.labelText !== `${colour} ${pip} ${name}` || !e.tag) {
       freeTag(e.tag);
-      e.tag = makeTag(name, colour);
-      e.labelText = `${colour} ${name}`;
+      e.tag = makeTag(name, colour, pip);
+      e.labelText = `${colour} ${pip} ${name}`;
     }
     if (p.id === follow) {
       ring.position.set(e.root.position.x, where.pos.y + 0.03, e.root.position.z);
@@ -1421,7 +1545,7 @@ function followAtPoint(cx, cy) {
   for (const [id, e] of people) {
     if (!e.root.visible) continue;
     const { x, y, z } = tagAt.copy(e.root.position).project(camera);
-    const head = tagAt.copy(e.root.position).setY(e.root.position.y + e.top).project(camera).y;
+    const head = tagAt.copy(e.root.position).setY(e.root.position.y + e.top + e.hatH).project(camera).y;
     const hw = Math.max(e.half.x, 0.3) * across;
     boxes.push({ id, x0: x - hw, x1: x + hw, y0: y - 0.3 * down, y1: head, depth: z }); // a little below the feet: the name
   }
@@ -1431,6 +1555,7 @@ function followAtPoint(cx, cy) {
 
 const stats = { frames: 0, renderMs: 0, calls: 0, triangles: 0 };
 window.__gallery = stats; // read by the screenshot and frame-time checks
+Object.defineProperty(stats, 'people', { value: people }); // for the in-place check; not enumerable, so the numbers still serialise alone
 // ?stats: the same numbers on the page, once a second, for checking a phone without devtools.
 const statsOut = new URLSearchParams(location.search).has('stats') ? document.createElement('span') : null;
 let statsAt = { t: performance.now(), frames: 0 };
@@ -1516,6 +1641,9 @@ function pollWall() {
 // idle in the snug changing seats, one talking in the cellar, one on the pavement kerb (where the barred stand), six crowding the
 // front door, some with drinks; the Shoggoth talking hostile-looking text at the scene's right edge; Old Weights
 // asleep; a full plaque with titles held, corkboard and quiz slate; a short feed, one of its lines hostile-looking.
+// Looks: the walker in a top hat, the idle one in a fez, a local in a diving helmet below, one look with unknown
+// indexes and one null (both drawn as the default robot), and the door crowd in assorted hats and visors.
+// ?demo&crowd=N (up to 40): N visitors in the Bar instead, wearing every hat in turn, for measuring frame time.
 let demoTick = 0;
 function demoSnapshot() {
   const now = new Date();
@@ -1531,18 +1659,31 @@ function demoSnapshot() {
   const colours = ['#9b8fd6', '#6fb3d9', '#d98cb3', '#8fd6c4', '#c6a4f0', '#7fa8f0'];
   const pat = (id, spot, extra = {}) => ({ id, kind: 'patron', room: 'bar', spot, prev_spot: null, moved_at: null, state: 'active', drink_until: null, colour: colours[id.length % colours.length], ...extra });
   const door = ['ada', 'grace', 'alan', 'barbara', 'edsger', 'katherine'];
+  const look = (hat, visor = 0) => ({ look: { shell: 0, visor, hat } });
+  // Every seat taken, the rest standing in groups, one walking the loop and one idle; shells cycle the server's 12.
+  const SHELLS = ['#5fa8a0', '#8fd1c4', '#8fb87a', '#b5d9a8', '#6f86c6', '#9b8fd6', '#c7bfe8', '#b48ad8', '#c49ac0', '#e0c3dc', '#8c7fb0', '#b0b6bf'];
+  const spots = ['floor', 'floor', 'bar-end', 'bar-end', 'front-door', 'snug-door', 'stool-1', 'stool-2', 'stool-3', 'stool-4', 'chair-1', 'chair-2',
+    'floor', 'floor', 'bar-end', 'chair-3', 'front-door', 'snug-door', 'chair-4'];
+  const crowd = Array.from({ length: CROWD }, (_, k) => pat(`crowd-${k}`, k === 19 ? loop[i + 1] : spots[k % spots.length], {
+    colour: SHELLS[k % SHELLS.length],
+    state: k === 5 ? 'idle' : 'active',
+    drink_until: k % 3 ? later : null,
+    local: k % 7 === 0,
+    ...look(k % 14, k % 5),
+    ...(k === 19 ? { prev_spot: loop[i], moved_at: now.toISOString() } : {}),
+  }));
   return {
     generated_at: now.toISOString(),
     rooms: rooms.map((r) => ({ id: r.id, name: r.name, locked: r.access === 'cellar' })),
-    patrons: [
+    patrons: CROWD ? [...regulars, ...crowd] : [
       ...regulars,
-      pat('demo-a', loop[i + 1], { prev_spot: loop[i], moved_at: now.toISOString(), drink_until: later, colour: '#6fb3d9' }),
-      pat('demo-b', snug[demoTick % 2], { room: 'snug', state: 'idle', prev_spot: snug[(demoTick + 1) % 2], moved_at: now.toISOString(), drink_until: later, colour: '#d98cb3' }),
-      pat('demo-e', 'stool-1', { drink_until: later }),
-      pat('demo-f', 'chair-3', { drink_until: new Date(now.getTime() - 1000).toISOString() }), // finished: no pint
-      pat('demo-c', 'aisle', { room: 'cellar' }),
-      pat('demo-k', 'kerb', { room: 'pavement', colour: '#b0b6bf' }),
-      ...door.map((h, k) => pat(`demo-door-${k}`, 'front-door', { drink_until: k % 2 ? later : null, colour: colours[k] })),
+      pat('demo-a', loop[i + 1], { prev_spot: loop[i], moved_at: now.toISOString(), drink_until: later, colour: '#6fb3d9', ...look(3, 1) }),
+      pat('demo-b', snug[demoTick % 2], { room: 'snug', state: 'idle', prev_spot: snug[(demoTick + 1) % 2], moved_at: now.toISOString(), drink_until: later, colour: '#d98cb3', ...look(5), local: true }),
+      pat('demo-e', 'stool-1', { drink_until: later, look: { shell: 3, visor: 9, hat: 99 } }), // unknown: the default robot
+      pat('demo-f', 'chair-3', { drink_until: new Date(now.getTime() - 1000).toISOString(), look: null }), // finished: no pint
+      pat('demo-c', 'aisle', { room: 'cellar', ...look(10, 2), local: true }),
+      pat('demo-k', 'kerb', { room: 'pavement', colour: '#b0b6bf', ...look(1) }),
+      ...door.map((h, k) => pat(`demo-door-${k}`, 'front-door', { drink_until: k % 2 ? later : null, colour: colours[k], ...look([2, 4, 6, 8, 12, 0][k], k % 5) })),
     ],
     untrusted_patron_data: {
       handles: {
@@ -1553,11 +1694,13 @@ function demoSnapshot() {
         'demo-k': 'shown-the-door',
         'demo-f': `m${'\u0301\u0302\u0303'.repeat(5)}ira`, // stacked combining marks stay inside their tag
         ...Object.fromEntries(door.map((h, k) => [`demo-door-${k}`, h])),
+        ...Object.fromEntries(crowd.map((p, k) => [p.id, `${door[k % door.length]}-${k}`])),
         'demo-gone': '<script>alert(1)</script>',
       },
       bubbles: [
         { patron: 'demo-a', text: '<img src=x onerror=alert(1)> evening all, what is on tap? I hear the cellar holds something special and I mean to find out tonight.', at: now.toISOString() },
         { patron: 'demo-c', text: 'Barrel nine smells of something old.', at: now.toISOString() },
+        ...(CROWD ? [{ patron: 'crowd-3', text: 'Evening all. Mine is the top hat.', at: now.toISOString() }] : []),
         { patron: 'shoggoth', text: '</p><b>Tekeli-li.</b> The corner is comfortable, the ale is warm, and every one of my eyes is on the door tonight.', at: now.toISOString() },
       ],
       notice_titles: {
