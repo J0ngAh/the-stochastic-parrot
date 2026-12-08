@@ -37,7 +37,7 @@ const JOBS_CSS = `
 .job[open] .job-name, .job > summary:hover .job-name { color: var(--ink-amber); }
 .job-tags { display: flex; gap: 8px; flex-shrink: 0; }
 .job-tags .tag { margin-top: 0; }
-.job-body { padding: 0 0 28px; }
+.job-body { padding: 8px 0 28px; }
 .job-body .tag { margin-top: 24px; }
 .job-body .tag:first-child { margin-top: 0; }
 .job-text { white-space: pre-wrap; overflow-wrap: anywhere; }
