@@ -169,8 +169,11 @@ export default {
       if (limit) {
         if (!(await env[limit.perIp].limit({ key: ip })).success) return slowDown();
         // Each of these writes to KV, whose daily write quota every connector's refreshes share. The IP's own cap
-        // goes first, so a refused IP spends nothing of the pub's. Only a digest of the IP is stored.
+        // goes first, so a refused IP spends nothing of the pub's; a full pub cap is read before that, so new IPs
+        // cannot pile per-IP rows into D1 once it is reached. Only a digest of the IP is stored.
         if (limit.daily && limit.ipDaily && request.method === limit.method) {
+          const used = await env.DB.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = ?").bind(url.pathname).first<number>('n');
+          if ((used ?? 0) >= limit.daily) return slowDown();
           const ipKind = `${url.pathname}:${(await sha256Hex(ipPrefix(ip))).slice(0, 16)}`;
           if (!(await underDailyCap(env.DB, ipKind, limit.ipDaily))) return slowDown();
           if (!(await underDailyCap(env.DB, url.pathname, limit.daily))) return slowDown();

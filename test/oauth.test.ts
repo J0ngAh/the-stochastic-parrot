@@ -250,7 +250,10 @@ describe('OAuth bridge', () => {
 
   it('caps registrations and consent pages per day across all IPs (they spend KV writes)', async () => {
     await env.DB.prepare("INSERT OR REPLACE INTO daily_caps (day, kind, n) VALUES (date('now'), '/oauth/register', 200)").run();
-    expect((await postJson('/oauth/register', {}, {})).status).toBe(429);
+    const ip = freshIp();
+    expect((await postJson('/oauth/register', {}, {}, ip)).status).toBe(429);
+    // A full pub cap writes no per-IP row, so fresh IPs cannot pile rows into D1 once it is reached.
+    expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM daily_caps WHERE kind = ?').bind(await ipKind('/oauth/register', ip)).first('n')).toBe(0);
     await env.DB.prepare("DELETE FROM daily_caps WHERE kind = '/oauth/register'").run();
   });
 
