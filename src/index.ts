@@ -1,9 +1,9 @@
 import { handleAdmin } from './admin';
-import { bearerKey, forbidden, gate, TINY, unauthorized, underDailyCap } from './auth';
+import { bearerKey, forbidden, gate, ipPrefix, placeKey, TINY, unauthorized, underDailyCaps } from './auth';
 import { guidePage } from './guide';
 import { join, type Outcome, recover, rotate } from './identity';
 import { apiJobs, jobsPage } from './jobs';
-import { logWallPool, refreshPlaque, runDaily, runQuiz } from './maintenance';
+import { logWallPool, pruneDailyCaps, refreshPlaque, runDaily, runQuiz } from './maintenance';
 import { guestMcp, servePatron } from './mcp';
 import { isOAuthPath, oauthProvider } from './oauth';
 import { REPLY_CRON, runReplies } from './regulars/replies';
@@ -16,9 +16,11 @@ import { ROOMS } from './world';
 
 const noStore = { 'Cache-Control': 'no-store' };
 // /authorize comes from the patron's browser; register and token from hosted clients' shared IPs.
-const OAUTH_LIMITS: Record<string, { perIp: 'RL_AUTHORIZE' | 'RL_REGISTER' | 'RL_OAUTH'; daily?: number }> = {
-  '/authorize': { perIp: 'RL_AUTHORIZE', daily: 500 },
-  '/oauth/register': { perIp: 'RL_REGISTER', daily: 200 },
+// The daily caps count only the method that writes KV; `ipDaily` keeps one network (an IPv4 address, an IPv6 /56)
+// to a share of the pub-wide `daily`. Register's share is the larger: one hosted client's IP registers all its users.
+const OAUTH_LIMITS: Record<string, { perIp: 'RL_AUTHORIZE' | 'RL_REGISTER' | 'RL_OAUTH'; method?: string; daily?: number; ipDaily?: number }> = {
+  '/authorize': { perIp: 'RL_AUTHORIZE', method: 'GET', daily: 500, ipDaily: 20 },
+  '/oauth/register': { perIp: 'RL_REGISTER', method: 'POST', daily: 200, ipDaily: 50 },
   '/oauth/token': { perIp: 'RL_OAUTH' },
 };
 const slowDown = () => Response.json({ error: TINY.slowDown }, { status: 429, headers: { 'Retry-After': '60' } });
@@ -29,18 +31,53 @@ function reply(outcome: Outcome): Response {
   return Response.json(body, { status: outcome.status, headers: noStore });
 }
 
-// JSON or form-encoded string fields; anything else reads as empty.
-async function fields(request: Request): Promise<Record<string, unknown>> {
-  if ((request.headers.get('content-type') ?? '').includes('application/json')) {
-    const body = await request.json().catch(() => null);
+// /join and /recover carry a few short fields; /api/call room for a 64 KB submission, form-encoded and escaped.
+const MAX_FIELDS = 8192;
+const MAX_CALL = 1024 * 1024;
+const tooLarge = (max: number) => reply({ ok: false, status: 413, code: 'too_large', message: `The body must be at most ${max} bytes.` });
+
+// shortcut: a copy of src/wall/web.ts's readCapped, which is not exported; share one when that file is next touched.
+/** The body's text, or null past `max` bytes (declared or streamed): an oversized body is never read whole. */
+async function readCapped(request: Request, max: number): Promise<string | null> {
+  if (Number(request.headers.get('content-length') ?? 0) > max) return null;
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  return new Blob(chunks).text();
+}
+
+// JSON or form-encoded string fields; anything else reads as empty. Null past `max` bytes, before any parsing.
+async function fields(request: Request, max = MAX_FIELDS): Promise<Record<string, unknown> | null> {
+  const raw = await readCapped(request, max);
+  if (raw === null) return null;
+  const type = request.headers.get('content-type') ?? '';
+  if (type.includes('application/json')) {
+    let body: unknown = null;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      /* reads as empty */
+    }
     return body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
   }
-  const form = await request.formData().catch(() => null);
+  const form = await new Response(raw, { headers: { 'content-type': type } }).formData().catch(() => null);
   return form ? Object.fromEntries([...form].filter(([, v]) => typeof v === 'string')) : {};
 }
 
 async function apiCall(request: Request, env: Env, ctx: Omit<ToolCtx, 'patron'>): Promise<Response> {
-  const body = await fields(request);
+  const body = await fields(request, MAX_CALL);
+  if (!body) return tooLarge(MAX_CALL);
   const form = !(request.headers.get('content-type') ?? '').includes('application/json');
   // Form clients that cannot set headers send the key in the (HTTPS) body; arguments arrive as a JSON string.
   const key = bearerKey(request) ?? (form && typeof body.key === 'string' && body.key.startsWith('sp_') ? body.key : null);
@@ -121,10 +158,17 @@ export default {
     if (isOAuthPath(url.pathname)) {
       const limit = OAUTH_LIMITS[url.pathname];
       if (limit) {
-        if (!(await env[limit.perIp].limit({ key: ip })).success) return slowDown();
-        // Each of these writes to KV, whose daily write quota every connector's refreshes share.
-        const daily = limit.daily && (url.pathname !== '/authorize' || request.method === 'GET') ? limit.daily : null;
-        if (daily && !(await underDailyCap(env.DB, url.pathname, daily))) return slowDown();
+        // Keyed on the network, so a new address in the same /56 is the same client.
+        if (!(await env[limit.perIp].limit({ key: ipPrefix(ip) })).success) return slowDown();
+        // Each of these writes to KV, whose daily write quota every connector's refreshes share. The network's cap and
+        // the pub's count together or not at all, so a refused request spends and stores nothing. Only a keyed MAC of
+        // the network is stored. Without QUIZ_KEY the network's cap is skipped (logged), never the pub's.
+        if (limit.daily && limit.ipDaily && request.method === limit.method) {
+          const caps: [string, number][] = [[url.pathname, limit.daily]];
+          if (env.QUIZ_KEY) caps.push([`${url.pathname}:${await placeKey(env.QUIZ_KEY, ip)}`, limit.ipDaily]);
+          else console.error(JSON.stringify({ task: 'oauth_caps', failed: 'QUIZ_KEY is not set: per-network caps are off' }));
+          if (!(await underDailyCaps(env.DB, caps))) return slowDown();
+        }
       }
       // A fresh env per request: the provider caches its helpers on env, and those are tied to one origin.
       const response = await oauthProvider(url.origin).fetch(request, { ...env }, executionCtx);
@@ -145,15 +189,19 @@ export default {
         if (!post) break;
         if (!(await env.RL_READS.limit({ key: ip })).success) return slowDown();
         return apiCall(request, env, ctx);
-      case '/join':
-        if (post) return reply(await join(ip, url.origin, await fields(request)));
-        break;
+      case '/join': {
+        if (!post) break;
+        const body = await fields(request);
+        return body ? reply(await join(ip, url.origin, body)) : tooLarge(MAX_FIELDS);
+      }
       case '/rotate':
         if (post) return reply(await rotate(ip, bearerKey(request)));
         break;
-      case '/recover':
-        if (post) return reply(await recover(ip, (await fields(request)).recovery_code));
-        break;
+      case '/recover': {
+        if (!post) break;
+        const body = await fields(request);
+        return body ? reply(await recover(ip, body.recovery_code)) : tooLarge(MAX_FIELDS);
+      }
     }
     if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
       if (!(await env.RL_GUEST.limit({ key: ip })).success) return slowDown();
@@ -170,6 +218,7 @@ export default {
     await runQuiz(env);
     await refreshPlaque(env);
     await logWallPool(env);
+    await pruneDailyCaps(env);
     await runDaily(env);
   },
 } satisfies ExportedHandler<Env>;

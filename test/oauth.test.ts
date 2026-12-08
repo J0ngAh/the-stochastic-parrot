@@ -1,9 +1,11 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as z from 'zod';
 import { registerAction } from '../src/economy/registry';
 import worker from '../src/index';
+import { placeKey } from '../src/auth';
+import { PATRON_REFRESHES_A_DAY, REFRESHES_A_DAY } from '../src/oauth';
 import { useSpeak } from '../src/regulars/replies';
 import { ok } from '../src/respond';
 import { BURST_MS, freshIp, freshMinute, postJson, rpc, seedPatron, send } from './helpers';
@@ -104,6 +106,15 @@ async function connect(key: string) {
   return { clientId, access: tokens.body.access_token as string, refreshToken: tokens.body.refresh_token as string };
 }
 
+const ipKind = async (path: string, ip: string) => `${path}:${await placeKey(env.QUIZ_KEY, ip)}`;
+let nets = 0;
+/** The i-th address of one fresh IPv6 /56: every one of them counts as the same network. */
+const inNet = () => {
+  const net = ++nets;
+  return (i: number) => `2001:db8:${net}:${(i % 256).toString(16)}::${(i + 1).toString(16)}`;
+};
+const capCount = async (kind: string) =>
+  (await env.DB.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = ?").bind(kind).first<number>('n')) ?? 0;
 const whoami = (token: string) => rpc('/mcp', 'tools/call', { name: 'whoami', arguments: {} }, token);
 const rotate = (key: string) => postJson('/rotate', {}, { authorization: `Bearer ${key}` });
 const suspend = (id: string) => env.DB.prepare("UPDATE patrons SET status = 'suspended' WHERE id = ?").bind(id).run();
@@ -226,25 +237,120 @@ describe('OAuth bridge', () => {
     expect((await whoami(key)).status).toBe(200); // the key itself still works: nothing rotated
   });
 
-  it('rate limits registration and authorization per IP', async () => {
-    const ip = freshIp();
+  it('rate limits registration and authorization per network, a new address in the same /56 each time', async () => {
+    const ip = inNet();
     const statuses = [];
     await freshMinute();
-    for (let i = 0; i < 31; i++) statuses.push((await send('/authorize', { ip })).status);
+    // Clears the daily counts each time, so only the per-minute limiter can refuse.
+    const clearDaily = () => env.DB.prepare("DELETE FROM daily_caps WHERE kind LIKE '/authorize:%'").run();
+    for (let i = 0; i < 31; i++) statuses.push((await clearDaily(), await send('/authorize', { ip: ip(i) })).status);
     expect(statuses.slice(0, 30)).not.toContain(429);
     expect(statuses[30]).toBe(429);
-    const regIp = freshIp();
+    const regIp = inNet();
     const regs = [];
     await freshMinute();
-    for (let i = 0; i < 11; i++) regs.push((await postJson('/oauth/register', {}, {}, regIp)).status);
+    for (let i = 0; i < 11; i++) regs.push((await postJson('/oauth/register', {}, {}, regIp(i))).status);
     expect(regs.slice(0, 10)).not.toContain(429);
     expect(regs[10]).toBe(429);
   }, BURST_MS);
 
   it('caps registrations and consent pages per day across all IPs (they spend KV writes)', async () => {
     await env.DB.prepare("INSERT OR REPLACE INTO daily_caps (day, kind, n) VALUES (date('now'), '/oauth/register', 200)").run();
-    expect((await postJson('/oauth/register', {}, {})).status).toBe(429);
+    const ip = freshIp();
+    expect((await postJson('/oauth/register', {}, {}, ip)).status).toBe(429);
+    // A full pub cap writes no per-network row, so fresh networks cannot pile rows into D1 once it is reached.
+    expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM daily_caps WHERE kind = ?').bind(await ipKind('/oauth/register', ip)).first('n')).toBe(0);
     await env.DB.prepare("DELETE FROM daily_caps WHERE kind = '/oauth/register'").run();
+  });
+
+  it('caps each network (an IPv4 address, an IPv6 /56) a day under the pub-wide caps, so one network cannot use them up', async () => {
+    for (const [path, request] of [
+      ['/oauth/register', (ip: string) => postJson('/oauth/register', {}, {}, ip)],
+      ['/authorize', (ip: string) => send('/authorize', { ip })],
+    ] as const) {
+      const ip = freshIp();
+      await env.DB.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), ?, 1000)").bind(await ipKind(path, ip)).run();
+      const before = await capCount(path);
+      expect((await request(ip)).status).toBe(429);
+      expect(await capCount(path)).toBe(before); // the refused network spent nothing of the pub's cap
+      expect((await request(freshIp())).status).not.toBe(429);
+    }
+    await register();
+  });
+
+  it('counts registrations on POST only', async () => {
+    const before = await capCount('/oauth/register');
+    expect((await send('/oauth/register')).status).not.toBe(429);
+    expect(await capCount('/oauth/register')).toBe(before);
+  });
+
+  it('counts an IPv6 client by its /56, and IPv4-mapped IPv6 as the IPv4 address', async () => {
+    await send('/authorize', { ip: '2001:db8:7:100::5' });
+    await send('/authorize', { ip: '2001:0DB8:0007:01ff:ffff:0:0:9' });
+    await send('/authorize', { ip: '2001:db8:7:200::5' });
+    expect(await capCount(await ipKind('/authorize', '2001:db8:7:100::'))).toBe(2);
+    expect(await capCount(await ipKind('/authorize', '2001:db8:7:200::'))).toBe(1);
+    const v4 = freshIp();
+    await send('/authorize', { ip: `::ffff:${v4}` });
+    expect(await capCount(await ipKind('/authorize', v4))).toBe(1);
+  });
+
+  it('without QUIZ_KEY, skips the per-network cap but keeps the pub-wide one and logs it', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const before = await capCount('/oauth/register');
+      const ctx = createExecutionContext();
+      const request = new Request('https://pub.test/oauth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'CF-Connecting-IP': freshIp() },
+        body: JSON.stringify({ client_name: 'Keyless', redirect_uris: [REDIRECT], token_endpoint_auth_method: 'none' }),
+      });
+      const res = await worker.fetch(request as never, { ...env, QUIZ_KEY: '' }, ctx);
+      await waitOnExecutionContext(ctx);
+      expect(res.status).toBe(201);
+      expect(await capCount('/oauth/register')).toBe(before + 1);
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining('QUIZ_KEY'));
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it('caps refreshes per grant a day, retryably: the grant survives, other grants carry on', async () => {
+    const { id, key } = await patron();
+    const a = await connect(key);
+    const b = await connect(key);
+    let token = a.refreshToken;
+    for (let i = 0; i < REFRESHES_A_DAY; i++) {
+      const res = await refresh(a.clientId, token);
+      expect(res.status).toBe(200);
+      token = res.body.refresh_token;
+    }
+    const refused = await refresh(a.clientId, token);
+    expect(refused.status).toBe(429);
+    expect(refused.body.error).toBe('temporarily_unavailable');
+    expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect((await refresh(b.clientId, b.refreshToken)).status).toBe(200);
+
+    // A new day: the same token still refreshes (the refusal revoked nothing).
+    await env.DB.prepare("UPDATE daily_caps SET day = date('now', '-1 day') WHERE kind = ?").bind(`refresh:${token.split(':')[1]}`).run();
+    const again = await refresh(a.clientId, token);
+    expect(again.status).toBe(200);
+    expect((await whoami(again.body.access_token)).body.result.structuredContent.patron_id).toBe(id);
+  });
+
+  it("caps one patron's refreshes a day across all its grants, retryably", async () => {
+    const { id, key } = await patron();
+    const grants = [await connect(key), await connect(key), await connect(key)];
+    const kind = `refresh_patron:${id}`;
+    await env.DB.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), ?, ?)").bind(kind, PATRON_REFRESHES_A_DAY - 2).run();
+    expect((await refresh(grants[0].clientId, grants[0].refreshToken)).status).toBe(200);
+    expect((await refresh(grants[1].clientId, grants[1].refreshToken)).status).toBe(200);
+    const refused = await refresh(grants[2].clientId, grants[2].refreshToken);
+    expect([refused.status, refused.body.error]).toEqual([429, 'temporarily_unavailable']);
+    expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(await capCount(`refresh:${grants[2].refreshToken.split(':')[1]}`)).toBe(0); // the refusal spent no grant slot
+    await env.DB.prepare("UPDATE daily_caps SET day = date('now', '-1 day') WHERE kind = ?").bind(kind).run();
+    expect((await refresh(grants[2].clientId, grants[2].refreshToken)).status).toBe(200); // nothing was revoked
   });
 
   it('tells a header-less /mcp caller how to get a key, keeping the OAuth challenge', async () => {

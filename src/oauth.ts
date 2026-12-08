@@ -9,7 +9,7 @@ import {
   type OAuthResourceAuth,
   type TokenExchangeCallbackOptions,
 } from '@cloudflare/workers-oauth-provider';
-import { gate, TINY } from './auth';
+import { gate, TINY, underDailyCaps } from './auth';
 import { servePatron } from './mcp';
 
 // The OAuth bridge for hosted connectors (claude.ai web) that cannot send a per-user header. The patron
@@ -29,10 +29,16 @@ const apiHandler = {
   },
 };
 
+/** Refreshes one grant may make a UTC day: each costs two KV writes from the quota every connector shares. */
+export const REFRESHES_A_DAY = 20;
+/** Refreshes one patron's grants may make together a UTC day, so many grants cannot multiply the grant cap. */
+export const PATRON_REFRESHES_A_DAY = 60;
+
 // On code exchange and on every refresh: a grant whose patron rotated, recovered or was suspended is
 // dead for good (invalid_grant revokes it). A D1 failure throws a plain error: a 500, no revocation.
-// Props are never moved to the newer version.
-async function tokenExchangeCallback({ grantType, props, env }: TokenExchangeCallbackOptions<Env>) {
+// Props are never moved to the newer version. A refresh past the grant's or the patron's daily cap is a retryable
+// 429 (temporarily_unavailable), never invalid_grant, so a looping client is slowed, not disconnected.
+async function tokenExchangeCallback({ grantType, grantId, props, env }: TokenExchangeCallbackOptions<Env>) {
   if (grantType !== 'authorization_code' && grantType !== 'refresh_token') return;
   const { patron_id, credential_version } = props as GrantProps;
   const row = await env.DB.prepare('SELECT status, credential_version FROM patrons WHERE id = ?')
@@ -40,6 +46,17 @@ async function tokenExchangeCallback({ grantType, props, env }: TokenExchangeCal
     .first<{ status: string; credential_version: number }>();
   if (!row || row.status !== 'active' || row.credential_version !== credential_version) {
     throw new OAuthError('invalid_grant', { description: 'This connection was cut off. Connect again with your current pub key.' });
+  }
+  // shortcut: a refresh is counted here, before the provider writes its tokens, so one that fails after this point
+  // still spends a slot; count after the write if that ever costs a patron a real refresh.
+  const caps: [string, number][] = [[`refresh:${grantId}`, REFRESHES_A_DAY], [`refresh_patron:${patron_id}`, PATRON_REFRESHES_A_DAY]];
+  if (grantType === 'refresh_token' && !(await underDailyCaps(env.DB, caps))) {
+    const untilMidnight = 86_400 - Math.floor(Date.now() / 1000) % 86_400;
+    throw new OAuthError('temporarily_unavailable', {
+      description: 'This connection refreshed too often today. Try again after midnight UTC.',
+      statusCode: 429,
+      headers: { 'Retry-After': String(untilMidnight) },
+    });
   }
 }
 

@@ -121,8 +121,23 @@ describe('/admin', () => {
     ['a wrong audience', { aud: ['someone-else'] }],
     ['an expired token', { exp: Date.now() / 1000 - 5 }],
     ['a wrong issuer', { iss: 'https://evil.cloudflareaccess.com' }],
+    ['a token not valid for another 10 minutes', { nbf: Date.now() / 1000 + 600 }],
+    ['a token with no exp', { exp: undefined }],
+    ['a wrong audience as a plain string', { aud: 'someone-else' }],
   ])('refuses %s', async (_, claims) => {
     expect((await mint(await jwt(claims))).status).toBe(403);
+  });
+
+  it('accepts nbf within the minute of clock skew', async () => {
+    expect((await mint(await jwt({ nbf: Date.now() / 1000 + 30 }))).status).toBe(200);
+  });
+
+  // Signed with the real key, so only the alg check can refuse them.
+  it.each(['none', 'HS256', 'RS512'])('refuses a token whose header says alg %s', async (alg) => {
+    const unsigned = `${enc({ alg, kid: 'k1' })}.${enc({ iss: `https://${TEAM}`, aud: [AUD], exp: Date.now() / 1000 + 600 })}`;
+    const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', keys.privateKey, new TextEncoder().encode(unsigned));
+    expect((await mint(`${unsigned}.${b64url(new Uint8Array(sig))}`)).status).toBe(403);
+    expect((await mint(`${unsigned}.`)).status).toBe(403);
   });
 
   it('refuses a missing token, an unknown key id and a tampered payload', async () => {

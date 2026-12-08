@@ -86,6 +86,15 @@ describe('hourly maintenance', () => {
     expect(await plaque()).toEqual([{ patron_id: 'pl', gift: 2, work: 0 }]); // the old plaque stands
   });
 
+  it('prunes daily caps older than a week every hour, keeping the recent ones', async () => {
+    const cap = (ago: number) => db.prepare("INSERT OR REPLACE INTO daily_caps (day, kind, n) VALUES (date('now', ?), 'prune_test', 1)").bind(`-${ago} days`);
+    await db.batch([cap(0), cap(7), cap(8), cap(40)]);
+    await worker.scheduled(createScheduledController({ cron: '0 * * * *' }), env);
+    const left = await db.prepare("SELECT day FROM daily_caps WHERE kind = 'prune_test' ORDER BY day DESC").all<{ day: string }>();
+    const day = async (ago: number) => (await db.prepare("SELECT date('now', ?) AS d").bind(`-${ago} days`).first<{ d: string }>())!.d;
+    expect(left.results.map((r) => r.day)).toEqual([await day(0), await day(7)]);
+  });
+
   it('logs how many balances drifted, never which patron', async () => {
     await db.prepare("INSERT INTO patrons (id, handle, handle_fold, key_digest, token_balance) VALUES ('drift-me', 'Drift', 'drift', 'd', 3)").run();
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
