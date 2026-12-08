@@ -5,6 +5,7 @@ import { refreshPlaque } from '../src/maintenance';
 import { colourOf, PATRON_COLOURS } from '../src/snapshot';
 import { ACTIONS, type Handler } from '../src/economy/registry';
 import { callTool, PATRON_TOOLS } from '../src/tools';
+import { SAYS_A_DAY } from '../src/verbs';
 import { DOOR, REGULAR_NAMES, spot, TITLES } from '../src/world';
 import { BURST_MS, freshMinute, postJson, rpc, seedPatron } from './helpers';
 
@@ -425,6 +426,26 @@ describe('say', () => {
     const res = await b.call('say', { text: 'No.', client_message_id: 'cl', reply_to_message_id: String(cellar!.id) });
     expect(res.structuredContent.error.code).toBe('reply_not_found');
     expect((await env.DB.prepare('SELECT count(*) AS n FROM messages WHERE patron_id = ?').bind(b.id).first())!.n).toBe(0);
+  });
+
+  it(`refuses a patron's line past ${SAYS_A_DAY} a pub day, writing nothing, and still answers a replay`, async () => {
+    const a = await patron();
+    await a.call('look');
+    const now = new Date();
+    const yesterday = new Date(now.getTime() - 86_400_000).toISOString();
+    // Yesterday's lines do not count; today's stop one short of the cap.
+    await env.DB.batch(
+      [...Array.from({ length: 5 }, () => yesterday), ...Array.from({ length: SAYS_A_DAY - 1 }, () => now.toISOString())].map((t, i) =>
+        env.DB.prepare("INSERT INTO messages (patron_id, room, text, client_message_id, created_at) VALUES (?, 'bar', 'x', ?, ?)").bind(a.id, `s${i}`, t),
+      ),
+    );
+    const count = async () => (await env.DB.prepare('SELECT count(*) AS n FROM messages WHERE patron_id = ?').bind(a.id).first<{ n: number }>())!.n;
+    expect((await a.call('say', { text: 'The last one.', client_message_id: 'last' })).structuredContent.replayed).toBe(false);
+    const before = await count();
+    const over = await a.call('say', { text: 'One more.', client_message_id: 'over' });
+    expect(over.structuredContent.error.code).toBe('daily_cap');
+    expect(await count()).toBe(before);
+    expect((await a.call('say', { text: 'The last one.', client_message_id: 'last' })).structuredContent.replayed).toBe(true);
   });
 
   it('keeps joiners and folds tabs', async () => {

@@ -29,6 +29,9 @@ const RECAP_PAGE = 10;
 const MAX_TEXT = 500;
 const PRESENT = 50;
 const RENEW = 30_000;
+/** Lines one patron may say a pub day (UTC), counted on the clock that stamps them. */
+export const SAYS_A_DAY = 500;
+const SAID_TODAY = '(SELECT COUNT(*) FROM messages WHERE patron_id = ? AND created_at >= ?)';
 
 /** Open rooms for everyone; the Cellar only for a patron with access. */
 const enterable = (cellar: boolean, r: Room) => r.access === 'open' || (r.access === 'cellar' && cellar);
@@ -707,6 +710,8 @@ export async function say(
          ON CONFLICT (patron_id, client_message_id) DO NOTHING RETURNING id`,
       )
       .bind(p.id, text, cid, replyTo, c.now),
+    // Counted after the insert, so a replay (which inserts nothing) still answers at the cap.
+    guard(db, `(SELECT 1) WHERE ${SAID_TODAY} <= ${SAYS_A_DAY}`, p.id, c.now.slice(0, 10)),
     // The replied-to patron's inbox item, once per message (a replay conflicts on the unique key).
     db
       .prepare(
@@ -728,11 +733,15 @@ export async function say(
       .prepare('SELECT id, room, text, reply_to_message_id FROM messages WHERE patron_id = ? AND client_message_id = ?')
       .bind(p.id, cid)
       .first<Stored>();
-    if (!stored) return replyNotFound();
+    if (!stored) {
+      const said = await db.prepare(`SELECT ${SAID_TODAY} AS n`).bind(p.id, c.now.slice(0, 10)).first<number>('n');
+      if (said! >= SAYS_A_DAY) return fail('daily_cap', `That is ${SAYS_A_DAY} lines from you today, the most a pub day (UTC) takes. Try again tomorrow.`);
+      return replyNotFound();
+    }
     // A same-words twin committed while this batch ran: that is a replay, not a conflict.
     return stored.text === text && stored.reply_to_message_id === replyTo ? said(stored, false) : conflict();
   }
-  const inserted = results.at(-3)!.results.length > 0;
+  const inserted = results.at(-4)!.results.length > 0;
   const row = results.at(-1)!.results[0] as Stored;
   // Two first sends of one id with different words, at once: the loser lands here.
   if (!inserted && (row.text !== text || row.reply_to_message_id !== replyTo)) return conflict();
