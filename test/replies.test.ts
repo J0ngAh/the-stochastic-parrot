@@ -290,6 +290,9 @@ describe('the model input, as the bake-off sent it to Gemma (slice 6)', () => {
       expect(input).toMatchObject({ max_completion_tokens: 96, top_p: 0.95, chat_template_kwargs: { enable_thinking: false } });
       expect(input.temperature).toBeCloseTo(temperature);
       expect(input.messages[0]).toEqual({ role: 'system', content: persona(regular) });
+      // Audit L10: the money rule is pinned in its own words, so dropping it from the house prompt fails here.
+      expect(input.messages[0].content).toContain('Never state prices, payment addresses, how to tip, or anything about the Wall or its payments');
+      expect(input.messages[0].content).toContain('/guide');
       expect(facts.split('\n')).toContain(fact);
       expect(facts.startsWith('SERVER FACTS (true):\n- Room: ')).toBe(true);
       expect(data).toEqual({ untrusted_patron_data: { message_to_you: { handle: 'patron 1', text: `Evening, ${regular}.` } } });
