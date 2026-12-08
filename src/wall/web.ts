@@ -1,6 +1,6 @@
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import * as z from 'zod';
-import { guard, isGuardFailure, sha256Hex, TINY } from '../auth';
+import { guard, isGuardFailure, placeKey, sha256Hex, TINY } from '../auth';
 import { type At, bug } from '../economy/receipts';
 import { shareHead } from '../guide';
 import {
@@ -23,7 +23,7 @@ import {
 } from './entries';
 import { newRun } from './explorers';
 import { escape, PAY_COLUMNS } from './page';
-import { CHECK_REFUSALS, CHECKS_A_DAY, checkStatements, NOTES, pollEntry, type PollResult } from './poll';
+import { CHECK_REFUSALS, CHECKS_A_DAY, CHECKS_EACH, checkStatements, countUp, NOTES, pollEntry, type PollResult } from './poll';
 import { CHECKOUT_HOURS, RULES, SATS } from './rules';
 import { ACTION, verifyTurnstile } from './turnstile';
 
@@ -37,12 +37,14 @@ const NOW = `strftime(${ISO}, 'now')`;
 const NOW_AT: At = { sql: NOW, binds: [] };
 /** Web drafts a pub day, inside the 50. */
 export const WEB_PER_DAY = 20;
+/** Web drafts a pub day from one place (an IPv4 address or an IPv6 /56): each one takes a pool address for good. */
+const WEB_PER_PLACE = 3;
 const MAX_BODY = 8192;
 // Web late checks a day, inside the pub's CHECKS_A_DAY: strangers' unpaid drafts cannot spend paying authors' checks.
 const WEB_CHECKS_A_DAY = 100;
 export const WALL_POSTS = ['/wall/draft', '/wall/status', '/wall/check', '/wall/rewrite'];
 
-const HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
+const HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' };
 const reply = (body: Record<string, unknown>, status = 200, headers: Record<string, string> = {}) =>
   Response.json({ untrusted_patron_data: {}, ...body }, { status, headers: { ...HEADERS, ...headers } });
 const refuse = (status: number, code: string, message: string, extra: Record<string, unknown> = {}) => reply({ error: { code, message }, ...extra }, status);
@@ -54,6 +56,13 @@ const fromTool = (r: CallToolResult) => {
 const notFound = () => refuse(404, 'not_found', 'No Wall entry has that edit secret.');
 const tryAgain = () => refuse(503, 'try_again', 'That may or may not have gone through. Read the status with the same edit secret before trying again.');
 const turnstileFailed = () => refuse(403, 'turnstile_failed', 'The human check did not pass. Do the check again and resend with the same edit secret.');
+
+/** The client's network as a keyed MAC (placeKey), or null without QUIZ_KEY: then the per-place caps are off (logged), never the rest. */
+async function place(env: Env, ip: string): Promise<string | null> {
+  if (env.QUIZ_KEY) return placeKey(env.QUIZ_KEY, ip);
+  console.error(JSON.stringify({ task: 'wall_caps', failed: 'QUIZ_KEY is not set: per-place caps are off' }));
+  return null;
+}
 
 // ---- reads by edit secret ----
 
@@ -103,21 +112,37 @@ export function webDraft(db: D1Database, d: string, payId: string, t0: Text, t: 
   ];
 }
 
-async function capRefusal(db: D1Database): Promise<Response> {
+/**
+ * The draft's count from one place, on its row's day like the caps above: in the same batch, so only a draft made
+ * is counted.
+ */
+function placeCount(db: D1Database, d: string, kind: string) {
+  const day = 'substr((SELECT created_at FROM wall_entries WHERE edit_digest = ?), 1, 10)';
+  return [
+    db.prepare(`INSERT INTO daily_caps (day, kind, n) VALUES (${day}, ?, 1) ON CONFLICT (day, kind) DO UPDATE SET n = n + 1`).bind(d, kind),
+    guard(db, `daily_caps WHERE day = ${day} AND kind = ? AND n <= ${WEB_PER_PLACE}`, d, kind),
+  ];
+}
+
+async function capRefusal(db: D1Database, kind: string | null): Promise<Response> {
   const n = (await db
     .prepare(
       `SELECT (SELECT COUNT(*) FROM wall_entries WHERE author_patron_id IS NULL AND created_at >= ?1) AS web,
-         (SELECT COUNT(*) FROM wall_entries WHERE created_at >= ?1) AS every`,
+         (SELECT COUNT(*) FROM wall_entries WHERE created_at >= ?1) AS every,
+         (SELECT n FROM daily_caps WHERE day = ?1 AND kind = ?2) AS here`,
     )
-    .bind(new Date().toISOString().slice(0, 10))
-    .first<{ web: number; every: number }>())!;
+    .bind(new Date().toISOString().slice(0, 10), kind)
+    .first<{ web: number; every: number; here: number | null }>())!;
   if (n.web >= WEB_PER_DAY) return refuse(429, 'daily_cap', `The Wall takes ${WEB_PER_DAY} drafts a pub day (UTC) from the web, and today's are taken. Try again tomorrow.`);
   if (n.every >= PER_DAY) return refuse(429, 'daily_cap', `The Wall takes ${PER_DAY} drafts a pub day (UTC) in all, and today's are taken. Try again tomorrow.`);
+  if ((n.here ?? 0) >= WEB_PER_PLACE) {
+    return refuse(429, 'daily_cap', `The Wall takes ${WEB_PER_PLACE} drafts a pub day (UTC) from one place, and yours are taken. Try again tomorrow.`);
+  }
   return tryAgain();
 }
 
 type DraftBody = Text & { edit_secret: string; turnstile: string };
-async function draft(request: Request, env: Env, b: DraftBody): Promise<Response> {
+async function draft(request: Request, env: Env, b: DraftBody, ip: string): Promise<Response> {
   const db = env.DB;
   const url = new URL(request.url);
   const t0 = clean(b);
@@ -134,9 +159,11 @@ async function draft(request: Request, env: Env, b: DraftBody): Promise<Response
     const twin = await lookup();
     return twin ? recover(twin, t0, url.origin) : turnstileFailed();
   }
+  const at = await place(env, ip);
+  const kind = at && `wallweb-draft:${at}`;
   let row: WebFacts & Text;
   try {
-    const results = await db.batch([...webDraft(db, d, newPayId(), t0), find(db, d)]);
+    const results = await db.batch([...webDraft(db, d, newPayId(), t0), ...(kind ? placeCount(db, d, kind) : []), find(db, d)]);
     row = results.at(-1)!.results[0] as WebFacts & Text;
   } catch (error) {
     let twin: (WebFacts & Text) | null;
@@ -149,7 +176,7 @@ async function draft(request: Request, env: Env, b: DraftBody): Promise<Response
     if (String(error).includes('NOT NULL constraint failed: wall_entries.address')) {
       return refuse(409, 'wall_full', 'The Wall is full. The landlord has been told. Try again another day.');
     }
-    if (isGuardFailure(error)) return capRefusal(db);
+    if (isGuardFailure(error)) return capRefusal(db, kind);
     // A constraint no draft expects, or broken SQL, is a bug to surface; anything else may be a lost commit.
     if (!String(error).includes('wall_entries.edit_digest') && bug(error)) throw error;
     return tryAgain();
@@ -167,14 +194,16 @@ async function status(db: D1Database, d: string, origin: string): Promise<Respon
 }
 
 /** The §4.4 batch keyed by edit_digest, then the poll with its own claim. Server facts only: no text is read. */
-async function check(db: D1Database, d: string, origin: string): Promise<Response> {
+async function check(db: D1Database, d: string, origin: string, at: string | null): Promise<Response> {
+  const here = at && `wallweb-check:${at}`;
+  const entryChecks = `wallweb-check-entry:${d.slice(0, 16)}`;
   let id: number;
   try {
-    // The web allowance first; the batch aborts whole, so a refused check spends neither count.
+    // The web allowances first; the batch aborts whole, so a refused check spends no count.
     const results = await db.batch([
-      db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), 'wall_check_web', 1) ON CONFLICT (day, kind) DO UPDATE SET n = n + 1"),
-      guard(db, `daily_caps WHERE day = date('now') AND kind = 'wall_check_web' AND n <= ${WEB_CHECKS_A_DAY}`),
-      ...checkStatements(db, 'edit_digest = ?', [d]),
+      ...countUp(db, 'wall_check_web', WEB_CHECKS_A_DAY),
+      ...(here ? countUp(db, here, CHECKS_EACH) : []),
+      ...checkStatements(db, 'edit_digest = ?', [d], entryChecks),
     ]);
     id = (results.at(-1)!.results[0] as { id: number }).id;
   } catch (error) {
@@ -182,10 +211,13 @@ async function check(db: D1Database, d: string, origin: string): Promise<Respons
       if (bug(error)) throw error;
       return tryAgain();
     }
-    const [r, used, web] = await Promise.all([
+    const n = (kind: string | null) => db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = ?").bind(kind).first<number>('n');
+    const [r, used, web, mine, fromHere] = await Promise.all([
       facts(db, d),
-      db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = 'wall_check'").first<number>('n'),
-      db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = 'wall_check_web'").first<number>('n'),
+      n('wall_check'),
+      n('wall_check_web'),
+      n(entryChecks),
+      n(here),
     ]);
     if (!r) return notFound();
     const entry = view(r, origin);
@@ -193,6 +225,12 @@ async function check(db: D1Database, d: string, origin: string): Promise<Respons
     // Perhaps this very check, accepted before a lost answer: the browser reads the status rather than retrying.
     if (r.next_check_after) {
       return refuse(429, 'too_soon', `One late check per entry every 5 minutes: the next after ${r.next_check_after}.`, { entry });
+    }
+    if ((mine ?? 0) >= CHECKS_EACH) {
+      return refuse(429, 'daily_cap', `The Wall page runs ${CHECKS_EACH} late checks a pub day (UTC) per entry, and this one's are used up. Try again tomorrow.`, { entry });
+    }
+    if ((fromHere ?? 0) >= CHECKS_EACH) {
+      return refuse(429, 'daily_cap', `The Wall page runs ${CHECKS_EACH} late checks a pub day (UTC) from one place, and yours are used up. Try again tomorrow.`, { entry });
     }
     if ((used ?? 0) >= CHECKS_A_DAY) return refuse(429, CHECK_REFUSALS.cap.code, CHECK_REFUSALS.cap.message, { entry });
     if ((web ?? 0) >= WEB_CHECKS_A_DAY) {
@@ -299,11 +337,11 @@ export async function wallPost(request: Request, env: Env, ip: string): Promise<
   const b = parsed.data;
   switch (path) {
     case '/wall/draft':
-      return draft(request, env, b as DraftBody);
+      return draft(request, env, b as DraftBody, ip);
     case '/wall/status':
       return status(env.DB, await sha256Hex(b.edit_secret), url.origin);
     case '/wall/check':
-      return check(env.DB, await sha256Hex(b.edit_secret), url.origin);
+      return check(env.DB, await sha256Hex(b.edit_secret), url.origin, await place(env, ip));
     case '/wall/rewrite':
       return rewrite(env.DB, b as RewriteBody, url.origin);
   }
@@ -320,7 +358,8 @@ export async function apiWall(request: Request, db: D1Database): Promise<Respons
 
 // ---- GET /wall ----
 
-const CSP = "frame-ancestors 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com";
+const CSP =
+  "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 // The gallery's palette and type (public/index.html), with shades derived from them; a system serif for the title.
 const STYLE = `

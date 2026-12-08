@@ -57,7 +57,9 @@ export function payFacts(r: PayRow, origin: string) {
   };
 }
 
-const HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' };
+const HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex', 'X-Content-Type-Options': 'nosniff' };
+// The page loads nothing (img-src for the browser's own favicon request) and runs no script.
+const CSP = "default-src 'none'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 export const escape = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 export async function wallPage(request: Request, db: D1Database, payId: string): Promise<Response> {
@@ -83,5 +85,5 @@ ${prompt}
 <li>Unconfirmed: ${e(facts.mempool_sats)} sats</li></ul>
 <p>${e(facts.rules)}</p></body></html>
 `;
-  return new Response(html, { headers: { ...HEADERS, 'Content-Type': 'text/html; charset=utf-8' } });
+  return new Response(html, { headers: { ...HEADERS, 'Content-Security-Policy': CSP, 'Content-Type': 'text/html; charset=utf-8' } });
 }

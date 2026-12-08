@@ -1,8 +1,8 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { wallAdmin } from '../src/admin/wall';
-import { sha256Hex } from '../src/auth';
+import { placeKey, sha256Hex } from '../src/auth';
 import worker from '../src/index';
 import { net } from '../src/wall/explorers';
 import { RULES } from '../src/wall/rules';
@@ -38,14 +38,14 @@ async function web(path: string, body: unknown, headers: Record<string, string> 
 const draft = (secret: string, extra: Record<string, unknown> = {}, ip?: string) =>
   web('/wall/draft', { ...TEXT, accept_rules: true, turnstile: 'token', edit_secret: secret, ...extra }, {}, ip);
 const status = (secret: string) => web('/wall/status', { edit_secret: secret });
-const check = (secret: string) => web('/wall/check', { edit_secret: secret });
+const check = (secret: string, ip?: string) => web('/wall/check', { edit_secret: secret }, {}, ip);
 const rewrite = (secret: string, expected_version: number, extra: Record<string, unknown> = {}) =>
   web('/wall/rewrite', { edit_secret: secret, expected_version, name: 'Ada again', message: 'A kinder word.', ...extra });
 
 /** The handler with a changed env (secrets unset), as production would run it. */
-async function direct(path: string, init: RequestInit, over: Record<string, unknown>) {
+async function direct(path: string, init: RequestInit, over: Record<string, unknown>, origin = ORIGIN) {
   const ctx = createExecutionContext();
-  const res = await worker.fetch(new Request(`${ORIGIN}${path}`, init) as never, { ...env, ...over } as never, ctx);
+  const res = await worker.fetch(new Request(`${origin}${path}`, init) as never, { ...env, ...over } as never, ctx);
   await waitOnExecutionContext(ctx);
   const raw = await res.text();
   raws.push(raw);
@@ -72,7 +72,17 @@ async function pool(n: number) {
 const free = () => count('wall_addresses WHERE entry_id IS NULL');
 let patronN = 0;
 let writer: string;
-type Seed = { secret?: string; author?: string; payment?: string; moderation?: string; version?: number; seq?: number; created?: string; text?: { name: string; message: string } };
+type Seed = {
+  secret?: string;
+  author?: string;
+  payment?: string;
+  moderation?: string;
+  version?: number;
+  seq?: number;
+  created?: string;
+  expires?: string;
+  text?: { name: string; message: string };
+};
 /** An entry straight into D1 with its own address. Web unless `author` is given. */
 async function seedEntry(s: Seed = {}) {
   const [address] = await pool(1);
@@ -92,7 +102,7 @@ async function seedEntry(s: Seed = {}) {
       (s.text ?? TEXT).message,
       address,
       s.created ?? now,
-      new Date(Date.now() + 86_400_000).toISOString(),
+      s.expires ?? new Date(Date.now() + 86_400_000).toISOString(),
       s.payment ?? 'awaiting',
       s.moderation ?? 'visible',
       s.version ?? 0,
@@ -122,7 +132,7 @@ const landlord = async (body: Record<string, unknown>) =>
 
 beforeEach(async () => {
   await db.batch(['wall_outputs', 'wall_entries', 'wall_addresses', 'wall_explorer_backoff'].map((x) => db.prepare(`DELETE FROM ${x}`)));
-  await db.prepare("DELETE FROM daily_caps WHERE kind IN ('wall_check', 'wall_check_web')").run();
+  await db.prepare("DELETE FROM daily_caps WHERE kind LIKE 'wall%'").run();
   writer = `p${++patronN}-${hex(3)}`;
   secrets = [];
   raws = [];
@@ -335,20 +345,27 @@ describe('POST /wall/draft', () => {
     expect(await count('wall_entries')).toBe(0);
   });
 
-  it('accepts any token under the always-pass test secret, whose answer has no action and another host', async () => {
+  it('accepts any token under the always-pass test secret on a loopback host only, whose answer has no action and another host', async () => {
     await pool(1);
     verdict = { success: true, hostname: 'example.com' };
-    const r = await direct(
-      '/wall/draft',
-      {
-        method: 'POST',
-        headers: { origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': freshIp() },
-        body: JSON.stringify({ ...TEXT, accept_rules: true, turnstile: 'XXXX.DUMMY.TOKEN.XXXX', edit_secret: editSecret() }),
-      },
-      { TURNSTILE_SECRET: TEST_SECRET },
-    );
+    const post = (origin: string) =>
+      direct(
+        '/wall/draft',
+        {
+          method: 'POST',
+          headers: { origin, 'content-type': 'application/json', 'CF-Connecting-IP': freshIp() },
+          body: JSON.stringify({ ...TEXT, accept_rules: true, turnstile: 'XXXX.DUMMY.TOKEN.XXXX', edit_secret: editSecret() }),
+        },
+        { TURNSTILE_SECRET: TEST_SECRET },
+        origin,
+      );
+    const prod = await post(ORIGIN);
+    expect(prod.status).toBe(403);
+    expect(JSON.parse(prod.raw).error.code).toBe('turnstile_failed');
+    expect(await count('wall_entries')).toBe(0);
+    const r = await post('http://localhost:8787');
     expect(r.status).toBe(200);
-    expect(verifies[0].secret).toBe(TEST_SECRET);
+    expect(verifies.map((v) => v.secret)).toEqual([TEST_SECRET, TEST_SECRET]);
   });
 
   it('Turnstile passes but the pool is empty: wall_full, nothing written', async () => {
@@ -368,6 +385,56 @@ describe('POST /wall/draft', () => {
     const p = await patronDraft('after-web-cap');
     expect(p.isError).toBeFalsy();
     expect(p.structuredContent.result.payment).toBe('awaiting');
+  });
+
+  it('takes 3 web drafts a pub day per IP (IPv6 by its /56), counting only drafts made, keyed by a MAC', async () => {
+    await pool(1);
+    const ip = freshIp();
+    expect((await draft(editSecret(), {}, ip)).status).toBe(200);
+    expect((await draft(editSecret(), {}, ip)).body.error.code).toBe('wall_full'); // made nothing, so counts nothing
+    await pool(4);
+    for (let i = 0; i < 2; i++) expect((await draft(editSecret(), {}, ip)).status).toBe(200);
+    const fourth = await draft(editSecret(), {}, ip);
+    expect(fourth.status).toBe(429);
+    expect(fourth.body.error).toMatchObject({ code: 'daily_cap' });
+    expect(fourth.body.error.message).toContain('3 drafts a pub day (UTC) from one place');
+    expect(await free()).toBe(2);
+    expect((await draft(editSecret())).status).toBe(200); // another IP
+    expect(await count('wall_entries')).toBe(4);
+
+    await pool(4);
+    for (const a of ['2001:db8:a:b::1', '2001:db8:a:cd:ffff::2', '2001:0db8:a:ff:1:2:3:4']) expect((await draft(editSecret(), {}, a)).status, a).toBe(200);
+    expect((await draft(editSecret(), {}, '2001:db8:a:1::9')).status).toBe(429);
+    expect((await draft(editSecret(), {}, '2001:db8:a:100::1')).status).toBe(200); // the next /56
+    const kinds = (await db.prepare("SELECT kind, n FROM daily_caps WHERE kind LIKE 'wallweb-draft:%'").all<{ kind: string; n: number }>()).results;
+    expect(kinds.map((k) => k.n).sort()).toEqual([1, 1, 3, 3]);
+    for (const { kind } of kinds) expect(kind).toMatch(/^wallweb-draft:[0-9a-f]{16}$/);
+    expect(kinds.map((k) => k.kind)).toContain(`wallweb-draft:${await placeKey(env.QUIZ_KEY, ip)}`);
+    expect(kinds.map((k) => k.kind)).toContain(`wallweb-draft:${await placeKey(env.QUIZ_KEY, '2001:db8:a:b::1')}`);
+    expect(kinds.map((k) => k.kind)).not.toContain(`wallweb-draft:${(await sha256Hex(ip)).slice(0, 16)}`);
+  });
+
+  it('without QUIZ_KEY, skips the per-place caps (logged) but keeps the rest, on drafts and late checks', async () => {
+    await pool(1);
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const ip = freshIp();
+      await db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), ?, 3)").bind(`wallweb-draft:${await placeKey(env.QUIZ_KEY, ip)}`).run();
+      const secret = editSecret();
+      const call = (path: string, body: Record<string, unknown>) =>
+        direct(
+          path,
+          { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': ip }, body: JSON.stringify(body) },
+          { QUIZ_KEY: '' },
+        );
+      expect((await call('/wall/draft', { ...TEXT, accept_rules: true, turnstile: 'token', edit_secret: secret })).status).toBe(200);
+      expect((await call('/wall/check', { edit_secret: secret })).status).toBe(200);
+      expect(await count("daily_caps WHERE kind LIKE 'wallweb-draft:%' OR kind LIKE 'wallweb-check:%'")).toBe(1); // only the seeded row
+      expect(await count("daily_caps WHERE kind = 'wall_check_web' AND n = 1")).toBe(1);
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining('QUIZ_KEY'));
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it('counts web drafts toward the 50', async () => {
@@ -574,6 +641,44 @@ describe('POST /wall/check', () => {
     expect(await db.prepare('SELECT manual_check_at FROM wall_entries WHERE id = ?').bind(e).first('manual_check_at')).toBeNull();
   });
 
+  it('takes 24 late checks a pub day per entry and per IP, using nothing once either is spent', async () => {
+    const s = editSecret();
+    const e = await seedEntry({ secret: s });
+    const entryKind = `wallweb-check-entry:${(await sha256Hex(s)).slice(0, 16)}`;
+    await db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), ?, 24)").bind(entryKind).run();
+    const cap = await check(s);
+    expect(cap.status).toBe(429);
+    expect(cap.body).toMatchObject({ error: { code: 'daily_cap' }, entry: { entry_id: String(e) } });
+    expect(cap.body.error.message).toContain('24 late checks a pub day (UTC) per entry');
+    expect(await used()).toBe(0);
+    expect(await db.prepare('SELECT manual_check_at FROM wall_entries WHERE id = ?').bind(e).first('manual_check_at')).toBeNull();
+
+    const ip = freshIp();
+    await db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), ?, 24)").bind(`wallweb-check:${await placeKey(env.QUIZ_KEY, ip)}`).run();
+    const other = editSecret();
+    await seedEntry({ secret: other });
+    const fromIp = await check(other, ip);
+    expect(fromIp.status).toBe(429);
+    expect(fromIp.body.error.message).toContain('24 late checks a pub day (UTC) from one place');
+    expect(await used()).toBe(0);
+    expect((await check(other)).status).toBe(200); // another IP
+    expect(await used()).toBe(1);
+    const otherKind = `wallweb-check-entry:${(await sha256Hex(other)).slice(0, 16)}`;
+    expect(await db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = ?").bind(otherKind).first('n')).toBe(1);
+  });
+
+  it('still checks a checkout closed long ago, stored expired or past its deadline', async () => {
+    const long = new Date(Date.now() - 30 * 86_400_000).toISOString();
+    for (const payment of ['expired', 'awaiting']) {
+      const s = editSecret();
+      const e = await seedEntry({ secret: s, payment, expires: long });
+      const r = await check(s);
+      expect(r.status, payment).toBe(200);
+      expect(r.body).toMatchObject({ check: 'pending', entry: { entry_id: String(e), payment: 'expired' } });
+    }
+    expect(await used()).toBe(2);
+  });
+
   it('a retry after a lost answer is too_soon, with in_progress and the facts', async () => {
     const secret = editSecret();
     await seedEntry({ secret });
@@ -702,8 +807,9 @@ describe('GET /wall', () => {
     expect(r.headers.get('Cache-Control')).toBe('no-store');
     expect(r.headers.get('Referrer-Policy')).toBe('no-referrer');
     expect(r.headers.get('Content-Security-Policy')).toBe(
-      "frame-ancestors 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com",
+      "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
     );
+    expect(r.headers.get('X-Content-Type-Options')).toBe('nosniff');
     expect(r.raw).toContain('<div class="cf-turnstile" data-sitekey="1x00000000000000000000AA" data-action="wall_draft"></div>');
     expect(r.raw).toContain('<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" defer></script>');
     expect(r.raw).toContain('<script type="module" src="/wall.js"></script>');
@@ -756,6 +862,10 @@ describe('verifyTurnstile', () => {
     expect(await verifyTurnstile('s', 't', '1.2.3.4', 'pub.test')).toBe(false);
     verdict = { success: false, hostname: 'example.com' };
     expect(await verifyTurnstile(TEST_SECRET, 't', null, 'pub.test')).toBe(false);
+    // The always-pass secret passes only on a loopback host, so a production misconfiguration fails closed.
+    verdict = { success: true, hostname: 'example.com' };
+    for (const host of ['thestochasticparrot.pub', 'parrot.workers.dev', 'pub.test']) expect(await verifyTurnstile(TEST_SECRET, 't', null, host), host).toBe(false);
+    for (const host of ['localhost', '127.0.0.1', '[::1]']) expect(await verifyTurnstile(TEST_SECRET, 't', null, host), host).toBe(true);
     turnstileNet.fetch = async () => new Response('not json');
     expect(await verifyTurnstile('s', 't', null, 'pub.test')).toBe(false);
     turnstileNet.fetch = async () => new Response(null, { status: 302, headers: { location: 'https://elsewhere.test/' } });
