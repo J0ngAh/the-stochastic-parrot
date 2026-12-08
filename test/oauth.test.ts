@@ -8,7 +8,8 @@ import { placeKey } from '../src/auth';
 import { PATRON_REFRESHES_A_DAY, REFRESHES_A_DAY } from '../src/oauth';
 import { useSpeak } from '../src/regulars/replies';
 import { ok } from '../src/respond';
-import { BURST_MS, freshIp, freshMinute, postJson, rpc, seedPatron, send } from './helpers';
+import { BURST_MS, freshIp, freshMinute, mintInvite, postJson, rpc, seedPatron, send } from './helpers';
+import { sha256Hex } from '../src/auth';
 
 const REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
 const RESOURCE = 'https://pub.test/mcp';
@@ -106,6 +107,21 @@ async function connect(key: string) {
   return { clientId, access: tokens.body.access_token as string, refreshToken: tokens.body.refresh_token as string };
 }
 
+/** The CSP the consent form must send: its one inline script allowed by hash, computed from the script served. */
+async function formCsp(html: string) {
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  expect(scripts).toHaveLength(1);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(scripts[0])));
+  return `default-src 'none'; script-src 'sha256-${btoa(String.fromCharCode(...digest))}'; style-src 'unsafe-inline'; frame-ancestors 'none'`;
+}
+
+const inviteLive = async (invite: string) =>
+  !!(await env.DB.prepare('SELECT 1 FROM invites WHERE digest = ? AND redeemed_by IS NULL').bind(await sha256Hex(invite)).first());
+const patronNamed = (name: string) => env.DB.prepare('SELECT id FROM patrons WHERE handle = ?').bind(name).first<string>('id');
+const KEY = /sp_[A-Za-z0-9_-]{43}/;
+const RECOVERY = /spr_[A-Za-z0-9_-]{43}/;
+const unescape = (s: string) => s.replace(/&#(\d+);/g, (_, c) => String.fromCharCode(Number(c)));
+
 const ipKind = async (path: string, ip: string) => `${path}:${await placeKey(env.QUIZ_KEY, ip)}`;
 let nets = 0;
 /** The i-th address of one fresh IPv6 /56: every one of them counts as the same network. */
@@ -145,11 +161,11 @@ describe('OAuth bridge', () => {
   it('sends the hardened headers and escapes client metadata on the consent page', async () => {
     const consent = await openConsent(await register(freshIp(), '<script>alert(1)</script> "Claude"'));
     const h = consent.page.headers;
-    expect(h.get('content-security-policy')).toBe("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
+    expect(h.get('content-security-policy')).toBe(await formCsp(consent.page.raw));
     expect(h.get('x-frame-options')).toBe('DENY');
     expect(h.get('referrer-policy')).toBe('no-referrer');
     expect(h.get('cache-control')).toBe('no-store');
-    expect(consent.page.raw).not.toContain('<script>');
+    expect(consent.page.raw).not.toContain('<script>alert');
     expect(consent.page.raw).toContain('&#60;script&#62;');
     expect(consent.page.raw).toContain('<strong class="big">claude.ai</strong>');
     expect(consent.page.raw).toContain('type="password"');
@@ -171,6 +187,131 @@ describe('OAuth bridge', () => {
     const code = new URL(ok.headers.get('location')!).searchParams.get('code')!;
     const tokens = await exchange(clientId, consent, code);
     expect((await whoami(tokens.body.access_token)).body.result.structuredContent.patron_id).toBe(id);
+  });
+
+  it('offers joining with an invite on the consent page, in a form of its own', async () => {
+    const consent = await openConsent(await register());
+    const forms = consent.page.raw.match(/<form[\s\S]*?<\/form>/g)!;
+    expect(forms).toHaveLength(2);
+    const joinForm = forms.find((f) => f.includes('name="invite"'))!;
+    expect(joinForm).toContain('<input type="hidden" name="decision" value="join">');
+    expect(joinForm).toContain(`name="handle" value="${consent.handle}"`);
+    expect(joinForm).toContain('name="name"');
+    expect(joinForm).not.toContain('name="key"');
+  });
+
+  it('joins and connects in one step: credentials shown once, Continue carries a code that works', async () => {
+    const clientId = await register();
+    const consent = await openConsent(clientId);
+    const name = `O'Joiner ${++n}`;
+    const res = await submit(consent, { decision: 'join', name, invite: await mintInvite() });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-security-policy')).toBe("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.raw).not.toContain('<script');
+    expect(res.raw).toContain('O&#39;Joiner');
+    const key = res.raw.match(KEY)![0];
+    expect(res.raw).toMatch(RECOVERY);
+    const id = await patronNamed(name);
+    const balance = await env.DB.prepare("SELECT SUM(amount) AS n FROM token_txs WHERE patron_id = ? AND kind = 'welcome'").bind(id).first<number>('n');
+    expect(balance).toBe(3);
+    const href = new URL(unescape(res.raw.match(/<a href="([^"]+)"/)![1]));
+    expect(`${href.origin}${href.pathname}`).toBe(REDIRECT);
+    expect(res.raw).toContain('Continue to claude.ai</a>');
+    const tokens = await exchange(clientId, consent, href.searchParams.get('code')!);
+    expect(tokens.status).toBe(200);
+    expect((await whoami(tokens.body.access_token)).body.result.structuredContent.patron_id).toBe(id);
+    expect((await rpc('/mcp', 'tools/call', { name: 'whoami', arguments: {} }, key)).body.result.structuredContent.patron_id).toBe(id);
+  });
+
+  it('a refused join writes nothing, does not echo the invite, and keeps the handle usable', async () => {
+    const taken = await patron();
+    const clientId = await register();
+    const consent = await openConsent(clientId);
+    const invite = await mintInvite();
+    const refused = await submit(consent, { decision: 'join', name: `OAuth Patron ${taken.id.split('-')[1]}`, invite });
+    expect(refused.status).toBe(409);
+    expect(refused.raw).toContain('taken');
+    expect(refused.raw).not.toContain(invite);
+    expect(refused.raw).toContain(`value="${consent.handle}"`);
+    expect(refused.headers.get('content-security-policy')).toBe(await formCsp(refused.raw));
+    expect(await inviteLive(invite)).toBe(true);
+    const name = `Second Try ${++n}`;
+    const ok = await submit(consent, { decision: 'join', name, invite });
+    expect(ok.status).toBe(200);
+    expect(ok.raw).toMatch(KEY);
+  });
+
+  it('the join form posts a join from its hidden field alone, never a Deny, and trims the pasted invite', async () => {
+    const consent = await openConsent(await register());
+    const joinForm = consent.page.raw.match(/<form[\s\S]*?<\/form>/g)!.find((f) => f.includes('name="invite"'))!;
+    // What the browser sends: the hidden inputs plus the two fields; the button has no name or value.
+    const hidden = Object.fromEntries([...joinForm.matchAll(/type="hidden" name="(\w+)" value="([^"]*)"/g)].map((m) => [m[1], unescape(m[2])]));
+    const name = `Hidden ${++n}`;
+    const res = await send(consent.path, {
+      method: 'POST',
+      headers: { cookie: consent.cookie },
+      body: new URLSearchParams({ ...hidden, name, invite: ` ${await mintInvite()} ` }),
+    });
+    expect(res.headers.get('location')).toBeNull();
+    expect(res.status).toBe(200);
+    expect(res.raw).toMatch(KEY);
+  });
+
+  it('a join whose grant fails still shows the credentials, with no link back', async () => {
+    const consent = await openConsent(await register());
+    const name = `Unbound ${++n}`;
+    // No binding cookie: approveConsent refuses after join() has committed.
+    const res = await send(consent.path, {
+      method: 'POST',
+      body: new URLSearchParams({ handle: consent.handle, decision: 'join', name, invite: await mintInvite() }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.raw).toMatch(KEY);
+    expect(res.raw).toMatch(RECOVERY);
+    expect(res.raw).toContain('not connected');
+    expect(res.raw).not.toContain('<a href');
+    expect(await patronNamed(name)).not.toBeNull();
+  });
+
+  it('a resubmitted join shows no credentials the second time', async () => {
+    const consent = await openConsent(await register());
+    const fields = { decision: 'join', name: `Twice ${++n}`, invite: await mintInvite() };
+    expect((await submit(consent, fields)).status).toBe(200);
+    const again = await submit(consent, fields);
+    expect(again.status).toBe(409);
+    expect(again.raw).not.toMatch(KEY);
+    expect(again.raw).toContain('landlord');
+  });
+
+  it('refuses a cross-site join before the invite is spent', async () => {
+    const consent = await openConsent(await register());
+    const invite = await mintInvite();
+    const res = await send(consent.path, {
+      method: 'POST',
+      headers: { cookie: consent.cookie, 'sec-fetch-site': 'cross-site' },
+      body: new URLSearchParams({ handle: consent.handle, decision: 'join', name: `Cross ${++n}`, invite }),
+    });
+    expect(res.status).toBe(403);
+    expect(await inviteLive(invite)).toBe(true);
+  });
+
+  it('a join whose client registration went away spends nothing', async () => {
+    const clientId = await register();
+    const consent = await openConsent(clientId);
+    await env.OAUTH_KV.delete(`client:${clientId}`);
+    const invite = await mintInvite();
+    const res = await submit(consent, { decision: 'join', name: `Orphan ${++n}`, invite });
+    expect(res.status).toBe(400);
+    expect(await inviteLive(invite)).toBe(true);
+  });
+
+  it('refuses an oversized consent POST with 413 and the handle still works', async () => {
+    const { key } = await patron();
+    const consent = await openConsent(await register());
+    const big = await submit(consent, { decision: 'join', name: 'x'.repeat(9000), invite: 'inv_x' });
+    expect(big.status).toBe(413);
+    expect((await submit(consent, { decision: 'approve', key })).status).toBe(302);
   });
 
   it('sends Deny back to the client as access_denied', async () => {

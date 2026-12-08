@@ -11,7 +11,7 @@ import { readWorld } from './snapshot';
 import { callTool, PATRON_TOOLS, type ToolCtx } from './tools';
 import { wallPage } from './wall/page';
 import { runWallPoll, WALL_CRON } from './wall/poll';
-import { apiWall, WALL_POSTS, wallForm, wallPost } from './wall/web';
+import { apiWall, readCapped, WALL_POSTS, wallForm, wallPost } from './wall/web';
 import { ROOMS } from './world';
 
 const noStore = { 'Cache-Control': 'no-store' };
@@ -35,27 +35,6 @@ function reply(outcome: Outcome): Response {
 const MAX_FIELDS = 8192;
 const MAX_CALL = 1024 * 1024;
 const tooLarge = (max: number) => reply({ ok: false, status: 413, code: 'too_large', message: `The body must be at most ${max} bytes.` });
-
-// shortcut: a copy of src/wall/web.ts's readCapped, which is not exported; share one when that file is next touched.
-/** The body's text, or null past `max` bytes (declared or streamed): an oversized body is never read whole. */
-async function readCapped(request: Request, max: number): Promise<string | null> {
-  if (Number(request.headers.get('content-length') ?? 0) > max) return null;
-  if (!request.body) return '';
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let n = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    n += value.byteLength;
-    if (n > max) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  return new Blob(chunks).text();
-}
 
 // JSON or form-encoded string fields; anything else reads as empty. Null past `max` bytes, before any parsing.
 async function fields(request: Request, max = MAX_FIELDS): Promise<Record<string, unknown> | null> {

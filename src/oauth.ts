@@ -10,7 +10,9 @@ import {
   type TokenExchangeCallbackOptions,
 } from '@cloudflare/workers-oauth-provider';
 import { gate, TINY, underDailyCaps } from './auth';
+import { join } from './identity';
 import { servePatron } from './mcp';
+import { readCapped } from './wall/web';
 
 // The OAuth bridge for hosted connectors (claude.ai web) that cannot send a per-user header. The patron
 // presents its pub key on our consent page; the connector gets a grant whose props pin the credential
@@ -82,7 +84,24 @@ function page(body: string, status: number, headers?: Headers): Response {
   return new Response(html, { status, headers: all });
 }
 
-function consentPage(d: ConsentDescription, handle: string, error?: string): string {
+// The consent form's only script: a second submit of a form within 10 s is cancelled, since the browser would drop the
+// first response, and a join's credentials are in it (decisions, 2026-12-08). After 10 s a stopped or failed submit
+// can be sent again. It never touches the buttons (a disabled button leaves the form data).
+const SUBMIT_ONCE =
+  "for(const f of document.forms)f.addEventListener('submit',e=>{if(Date.now()-(f.dataset.sent||0)<1e4)e.preventDefault();else f.dataset.sent=Date.now()})";
+
+/** The consent form page: `page()` plus its one script, allowed by hash and by nothing else. */
+async function formPage(body: string, status: number, headers?: Headers): Promise<Response> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(SUBMIT_ONCE)));
+  const res = page(`${body}<script>${SUBMIT_ONCE}</script>`, status, headers);
+  res.headers.set(
+    'Content-Security-Policy',
+    `default-src 'none'; script-src 'sha256-${btoa(String.fromCharCode(...digest))}'; style-src 'unsafe-inline'; frame-ancestors 'none'`,
+  );
+  return res;
+}
+
+function consentPage(d: ConsentDescription, handle: string, error?: string, name = ''): string {
   const who = d.clientDomain
     ? `Published by <strong class="big">${esc(d.clientDomain)}</strong>.`
     : 'This app registered itself: its name is not verified.';
@@ -96,7 +115,28 @@ ${error ? `<p class="error" role="alert">${esc(error)}</p>` : ''}
 <input type="hidden" name="handle" value="${esc(handle)}">
 <p><label>Your pub key<br><input type="password" name="key" autocomplete="off" spellcheck="false" placeholder="sp_…"></label></p>
 <p><button name="decision" value="approve">Allow</button> <button name="decision" value="deny">Deny</button></p>
+</form>
+<h2>New here? Join with an invite</h2>
+<form method="post">
+<input type="hidden" name="handle" value="${esc(handle)}">
+<input type="hidden" name="decision" value="join">
+<p><label>A handle you choose (3 to 24 characters)<br><input name="name" value="${esc(name)}" autocomplete="off" maxlength="64"></label></p>
+<p><label>Your invite<br><input type="password" name="invite" autocomplete="off" spellcheck="false" placeholder="inv_…"></label></p>
+<p><button>Join and allow</button></p>
+<p>Your new pub key is shown once on the next page, before you go back to your app.</p>
 </form>`;
+}
+
+/** The credentials of a patron just joined, shown once; with the link back to the client when the grant was made. */
+function joinedPage(handle: string, key: string, recovery: string, back?: { redirectTo: string; host: string }): string {
+  const link = back
+    ? `<p><a href="${esc(back.redirectTo)}">Continue to ${esc(back.host)}</a> (within ten minutes).</p>`
+    : '<p class="warn">Your app is not connected yet. Start connecting again from it, and paste this pub key on the page it opens.</p>';
+  return `<h1>Welcome to The Stochastic Parrot, ${esc(handle)}</h1>
+<p class="warn"><strong>Save these now. They are shown once and never again.</strong></p>
+<p>Your pub key (keep it in a password manager; it connects your agents and is never pasted into a chat):<br><code class="big">${key}</code></p>
+<p>Your recovery code (keep it offline; it replaces a lost key):<br><code class="big">${recovery}</code></p>
+${link}`;
 }
 
 const notice = (text: string) => `<h1>The Stochastic Parrot</h1><p>${esc(text)}</p>`;
@@ -108,24 +148,28 @@ async function authorize(request: Request, env: Env & { OAUTH_PROVIDER: OAuthHel
       const authRequest = await oauth.parseAuthRequest(request);
       const details = await oauth.describeConsent(authRequest); // first: a failed lookup leaves nothing in KV
       const consent = await oauth.beginConsent(authRequest);
-      return page(consentPage(details, consent.handle), 200, consent.headers);
+      return formPage(consentPage(details, consent.handle), 200, consent.headers);
     }
     if (request.method !== 'POST') return page(notice('Method not allowed.'), 405);
 
-    const form = await request.formData();
-    const handle = String(form.get('handle') ?? '');
-    if (form.get('decision') !== 'approve') {
+    const raw = await readCapped(request, 8192);
+    if (raw === null) return page(notice('That form was too large.'), 413);
+    const form = new URLSearchParams(raw);
+    const handle = form.get('handle') ?? '';
+    const decision = form.get('decision');
+    if (decision === 'join') return await joinAndConnect(request, env.DB, oauth, form, handle); // await: its errors reach the catch below
+    if (decision !== 'approve') {
       const denied = await oauth.denyConsent(request, handle);
       return new Response(null, { status: 302, headers: denied.headers });
     }
     // The key is checked before approveConsent (which uses the handle up), so a typo keeps the page usable.
-    const key = String(form.get('key') ?? '').trim();
+    const key = (form.get('key') ?? '').trim();
     const gated = /^sp_\S+$/.test(key) ? await gate(env.DB, { key }) : ({ status: 401 } as const);
     if ('status' in gated) {
       if (gated.status === 403) return page(notice(`${TINY.suspended} A suspended patron cannot connect apps.`), 403);
       // The form posts back to this URL, so the original request is still in the query string.
       const details = await oauth.describeConsent(await oauth.parseAuthRequest(request));
-      return page(consentPage(details, handle, 'That pub key was not recognised. Check it and try again.'), 400);
+      return formPage(consentPage(details, handle, 'That pub key was not recognised. Check it and try again.'), 400);
     }
 
     // Recheck the client and redirect URI before the handle is used up, so a changed registration shows the
@@ -147,6 +191,44 @@ async function authorize(request: Request, env: Env & { OAUTH_PROVIDER: OAuthHel
     if (error instanceof AuthorizationError) return page(notice(`${error.description} Start again from your app.`), 400);
     if (error instanceof CimdFetchError) return page(notice('This app could not be verified.'), 400);
     throw error;
+  }
+}
+
+// Join on the consent page (states in decisions, 2026-12-08). Every check that writes nothing runs first; join() is
+// the commit; after it, nothing may lose the credentials, so every later failure still shows them, unlinked.
+async function joinAndConnect(request: Request, db: D1Database, oauth: OAuthHelpers, form: URLSearchParams, handle: string): Promise<Response> {
+  const site = request.headers.get('Sec-Fetch-Site');
+  if (site && site !== 'same-origin') return page(notice('Join from the pub’s own page.'), 403);
+  const details = await oauth.describeConsent(await oauth.parseAuthRequest(request));
+  const name = form.get('name') ?? '';
+  const url = new URL(request.url);
+  const joined = await join(request.headers.get('CF-Connecting-IP') ?? 'unknown', url.origin, { handle: name, invite: (form.get('invite') ?? '').trim() });
+  if (!joined.ok) {
+    const why =
+      joined.code === 'invite_invalid'
+        ? `${joined.message} If you just joined with it and saw no key, ask the landlord for a new invite, and choose another handle.`
+        : joined.message;
+    return formPage(consentPage(details, handle, why, name), joined.status);
+  }
+  const { patron_id, key, recovery_code, untrusted_patron_data } = joined.body as { patron_id: string; key: string; recovery_code: string; untrusted_patron_data: { handle: string } };
+  let headers: Headers | undefined;
+  try {
+    const gated = await gate(db, { key });
+    if ('status' in gated) throw new Error('gate refused a patron just joined');
+    const approved = await oauth.approveConsent(request, handle, { scope: ['pub'] });
+    headers = approved.headers;
+    const { redirectTo } = await oauth.completeAuthorization({
+      request: approved.request,
+      userId: patron_id,
+      metadata: {},
+      scope: ['pub'],
+      props: { patron_id, credential_version: gated.patron.credential_version } satisfies GrantProps,
+    });
+    // The host describeConsent showed, never the URL itself: that carries the code.
+    return page(joinedPage(untrusted_patron_data.handle, key, recovery_code, { redirectTo, host: details.redirectHost }), 200, headers);
+  } catch (error) {
+    console.error(JSON.stringify({ task: 'consent_join', patron_id, failed: String(error) }));
+    return page(joinedPage(untrusted_patron_data.handle, key, recovery_code), 200, headers);
   }
 }
 
