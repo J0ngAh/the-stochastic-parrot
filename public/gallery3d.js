@@ -622,9 +622,9 @@ function dress(e, p) {
     paint(0, shell);
     paint(1, VISORS[d.visor]);
   }
-  if (e.hatAt && d.hat !== e.drawn?.hat) {
-    if (!e.hat) {
-      e.hat = new THREE.Mesh(undefined, hatMaterial.clone()); // its own material, for idle dimming and removeFigure
+  if (e.hatAt && d.hat !== (e.drawn?.hat ?? 0)) {
+    if (d.hat && !e.hat) {
+      e.hat = new THREE.Mesh(hatGeometry(d.hat), hatMaterial.clone()); // its own material, for idle dimming and removeFigure
       e.hat.matrixAutoUpdate = false;
       e.hat.matrix.copy(e.hatAt);
       e.head.add(e.hat);
