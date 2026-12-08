@@ -749,3 +749,30 @@ describe('cron back-off', () => {
     expect((await row(e.id)).next_check_at).toBe(before);
   });
 });
+
+describe('finality needs both explorers at depth 6', () => {
+  it('not final when the second puts the payment at another height', async () => {
+    const e = await paid();
+    chain = { mempool: { tip: TIP + 5, txs: [e.tx] }, blockstream: { tip: TIP + 5, txs: [{ ...e.tx, height: TIP + 1, hash: hashOf(TIP) }] } };
+    expect(await poll(e.id)).toBe('checked');
+    expect(await row(e.id)).toMatchObject({ payment: 'paid', qualifying_sats: 10_000 });
+  });
+
+  it("depth counts from the lower tip: final only once the second's tip reaches depth 6", async () => {
+    const e = await paid();
+    chain = { mempool: { tip: TIP + 5, txs: [e.tx] }, blockstream: { tip: TIP + 4, txs: [e.tx] } };
+    expect(await poll(e.id)).toBe('checked');
+    expect((await row(e.id)).payment).toBe('paid');
+    chain = both([e.tx], TIP + 5);
+    expect(await poll(e.id)).toBe('checked');
+    expect((await row(e.id)).payment).toBe('final');
+  });
+
+  it("a landlord's outpoint counts from the lower tip too", async () => {
+    const e = await entry({ payment: 'expired', next_check_at: null });
+    expect((await landlord({ action: 'mark_paid', entry_id: e.id, txid: 'df'.repeat(32), vout: 0, value_sats: 10_000, block_height: TIP })).status).toBe(200);
+    chain = { mempool: { tip: TIP + 5, txs: [] }, blockstream: { tip: TIP + 4, txs: [] } };
+    expect(await poll(e.id)).toBe('checked');
+    expect((await row(e.id)).payment).toBe('paid');
+  });
+});

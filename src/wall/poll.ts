@@ -127,14 +127,17 @@ export const claim = (db: D1Database, id: number, cron: boolean) =>
 const key = (o: { txid: string; vout: number }) => `${o.txid}:${o.vout}`;
 const total = (xs: { value: number }[]) => xs.reduce((n, x) => n + x.value, 0);
 
-/** Confirmed and deep sats in `view`'s confirmed outputs that pass `counted`, with the landlord's outpoints, each once. */
-function cover(view: View, landlord: Landlord[], tip: number, counted: (o: Output) => boolean = () => true) {
+/**
+ * Confirmed sats in `view`'s confirmed outputs that pass `counted`, and deep sats (DEPTH from `tip`) in those that
+ * pass `settled`, with the landlord's outpoints, each once.
+ */
+function cover(view: View, landlord: Landlord[], tip: number, counted: (o: Output) => boolean = () => true, settled = counted) {
   const attested = new Set(landlord.map(key));
-  const outs = view.outputs.filter((o) => o.confirmed && !attested.has(key(o)) && counted(o));
+  const outs = view.outputs.filter((o) => o.confirmed && !attested.has(key(o)));
   const deep = (h: number) => tip - h + 1 >= DEPTH;
   return {
-    confirmed: total(outs) + total(landlord),
-    deep: total(outs.filter((o) => deep(o.block_height!))) + total(landlord.filter((l) => deep(l.block_height))),
+    confirmed: total(outs.filter(counted)) + total(landlord),
+    deep: total(outs.filter((o) => settled(o) && deep(o.block_height!))) + total(landlord.filter((l) => deep(l.block_height))),
     mempool: total(view.outputs.filter((o) => !o.confirmed && !attested.has(key(o)))),
   };
 }
@@ -152,13 +155,14 @@ async function decide(run: Run, c: Claimed, primary: View, landlord: Landlord[])
   if (run.spent) return 'spent';
   if (second === 'pending') return none;
   const theirs = new Map(second.outputs.map((o) => [key(o), o]));
-  const matched = new Set<string>();
-  const q = cover(primary, landlord, primary.tip_height, (o) => {
+  const match = (o: Output) => {
     const s = theirs.get(key(o));
-    const match = !!s && s.confirmed && s.value === o.value && s.block_hash === o.block_hash;
-    if (match) matched.add(key(o));
-    return match;
-  });
+    return !!s && s.confirmed && s.value === o.value && s.block_hash === o.block_hash;
+  };
+  const matched = new Set(primary.outputs.filter(match).map(key));
+  // Final only where the second agrees on the height too, counted from the lower of the two tips.
+  const tip = Math.min(primary.tip_height, second.tip_height);
+  const q = cover(primary, landlord, tip, match, (o) => match(o) && theirs.get(key(o))!.block_height === o.block_height);
   const withdrawn = primary.complete && second.complete && p.confirmed < MIN_SATS && cover(second, landlord, second.tip_height).confirmed < MIN_SATS;
   // Outpoints either complete view still shows; anything else of the address's has gone (only when both are complete).
   const seen = primary.complete && second.complete ? new Set([...primary.outputs, ...second.outputs].map(key)) : null;
