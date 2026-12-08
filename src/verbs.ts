@@ -51,6 +51,8 @@ const misplaced = (p: Patron) => {
   const r = p.room ? roomById(p.room) : undefined;
   return !!p.room && (!r || !enterable(!!p.cellar, r) || !r.spots.some((s) => s.id === p.spot));
 };
+// shortcut: "today" here is the Worker's day while the credit uses D1's, so a call in a clock skew across midnight
+// can skip the write and leave D1's new day to the next call; compare with D1's day if a day is ever lost that way.
 /** Renewed under 30 s ago, on this UTC day, with today credited as a visit, and standing somewhere real: presence needs no write. */
 export const fresh = (p: Patron, c: Clock) =>
   !!p.last_active_at &&

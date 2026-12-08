@@ -63,23 +63,35 @@ export const unlocks = (u: Unlock, f: Facts) =>
 export const unlockedHats = (f: Facts) => HATS.flatMap((h, i) => (unlocks(h.unlock, f) ? [i] : []));
 
 // A claim episode the landlord shipped, whose notice is not voided (a void later leaves a hat already worn alone).
-const SHIPPED = `notice_claims c JOIN notices n ON n.id = c.notice_id WHERE c.patron_id = ?1 AND c.end_reason = 'shipped' AND n.voided_at IS NULL`;
+const shipped = (patron: string) =>
+  `notice_claims c JOIN notices n ON n.id = c.notice_id WHERE c.patron_id = ${patron} AND c.end_reason = 'shipped' AND n.voided_at IS NULL`;
 /**
  * For whoami and the explanations: ?1's visit days as presence leaves them today on D1's clock (the unlock guard's
  * projection), whether it has a shipped job, and its look (null parts: the default).
  */
-export const LOOK_FACTS = `SELECT ${projectedVisitDays("strftime('%Y-%m-%d', 'now')", 'p')} AS visit_days, EXISTS (SELECT 1 FROM ${SHIPPED}) AS shipped,
+export const LOOK_FACTS = `SELECT ${projectedVisitDays("strftime('%Y-%m-%d', 'now')", 'p')} AS visit_days, EXISTS (SELECT 1 FROM ${shipped('?1')}) AS shipped,
     l.shell, l.visor, l.hat FROM patrons p LEFT JOIN looks l ON l.patron_id = p.id WHERE p.id = ?1`;
 type FactsRow = { visit_days: number; shipped: number; shell: number | null; visor: number | null; hat: number | null };
 
-/** Aborts the batch unless `hat` is unlocked for `p` at the move's time `t`. */
-function unlockGuard(db: D1Database, p: Patron, hat: number, t: At): D1PreparedStatement[] {
+/**
+ * Aborts the batch unless `hat` is unlocked for `p` at the move's time `t`, or (`worn`) is the hat `p` wears
+ * already: a hat whose job was voided since stays on through a change of shell or visor.
+ */
+function unlockGuard(db: D1Database, p: Patron, hat: number, t: At, worn = false): D1PreparedStatement[] {
   const u = HATS[hat].unlock;
   const day = dayOf(t);
-  if (u.by === 'visit_days') return [guard(db, `patrons WHERE id = ? AND ${projectedVisitDays(day.sql)} >= ?`, p.id, ...day.binds, u.days)];
-  if (u.by === 'shipped_job') return [guard(db, SHIPPED, p.id)];
-  if (u.by === 'title') return [guard(db, 'titles WHERE patron_id = ? AND title = ?', p.id, u.title)];
-  return [];
+  const [from, binds]: [string, unknown[]] =
+    u.by === 'visit_days'
+      ? [`patrons WHERE id = ? AND ${projectedVisitDays(day.sql)} >= ?`, [p.id, ...day.binds, u.days]]
+      : u.by === 'shipped_job'
+        ? [shipped('?'), [p.id]]
+        : u.by === 'title'
+          ? ['titles WHERE patron_id = ? AND title = ?', [p.id, u.title]]
+          : ['', []];
+  if (!from) return [];
+  return worn
+    ? [guard(db, `looks WHERE patron_id = ? AND hat = ? UNION ALL SELECT 1 FROM ${from}`, p.id, hat, ...binds)]
+    : [guard(db, from, ...binds)];
 }
 
 const ALREADY_CHOSEN: Refusal = {
@@ -151,7 +163,7 @@ registerSpend('change_look', {
       statements: [
         // A chosen look that differs, or the batch aborts: the UPDATE below then matches exactly one row.
         guard(db, 'looks WHERE patron_id = ? AND NOT (shell = ? AND visor = ? AND hat = ?)', p.id, shell, visor, hat),
-        ...unlockGuard(db, p, hat, t),
+        ...unlockGuard(db, p, hat, t, true),
         db.prepare(`UPDATE looks SET shell = ?, visor = ?, hat = ?, updated_at = ${t.sql} WHERE patron_id = ?`).bind(shell, visor, hat, ...t.binds, p.id),
         ...debit(db, { patron: p.id, amount: 1, kind: 'look', source: `r:${p.id}:${requestId}`, at: t }),
       ],
@@ -165,7 +177,7 @@ registerSpend('change_look', {
         const { f, look } = await facts(db, p);
         if (look.hat === null) return NOT_CHOSEN;
         if (look.shell === shell && look.visor === visor && look.hat === hat) return SAME_LOOK;
-        return unlocks(HATS[hat].unlock, f) ? REFUSALS.tryAgain : locked(hat, f);
+        return look.hat === hat || unlocks(HATS[hat].unlock, f) ? REFUSALS.tryAgain : locked(hat, f);
       },
     });
     return answer(requestId, result, (o) => o);
