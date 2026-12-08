@@ -1,6 +1,6 @@
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import * as z from 'zod';
-import { guard, isGuardFailure, sha256Hex, TINY } from '../auth';
+import { guard, isGuardFailure, placeKey, sha256Hex, TINY } from '../auth';
 import { type At, bug } from '../economy/receipts';
 import { shareHead } from '../guide';
 import {
@@ -37,7 +37,7 @@ const NOW = `strftime(${ISO}, 'now')`;
 const NOW_AT: At = { sql: NOW, binds: [] };
 /** Web drafts a pub day, inside the 50. */
 export const WEB_PER_DAY = 20;
-/** Web drafts a pub day from one place (an IPv4 address or an IPv6 /64): each one takes a pool address for good. */
+/** Web drafts a pub day from one place (an IPv4 address or an IPv6 /56): each one takes a pool address for good. */
 const WEB_PER_PLACE = 3;
 const MAX_BODY = 8192;
 // Web late checks a day, inside the pub's CHECKS_A_DAY: strangers' unpaid drafts cannot spend paying authors' checks.
@@ -57,17 +57,11 @@ const notFound = () => refuse(404, 'not_found', 'No Wall entry has that edit sec
 const tryAgain = () => refuse(503, 'try_again', 'That may or may not have gone through. Read the status with the same edit secret before trying again.');
 const turnstileFailed = () => refuse(403, 'turnstile_failed', 'The human check did not pass. Do the check again and resend with the same edit secret.');
 
-/** Where a request comes from, as 16 hex of a digest (never the address): the IPv4 address, or the IPv6 /64. */
-async function place(ip: string): Promise<string> {
-  let key = ip;
-  if (ip.includes(':') && !ip.includes('.')) {
-    const [head, tail] = ip.split('::');
-    const h = head ? head.split(':') : [];
-    const t = tail ? tail.split(':') : [];
-    const groups = tail === undefined ? h : [...h, ...Array<string>(8 - h.length - t.length).fill('0'), ...t];
-    key = groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':');
-  }
-  return (await sha256Hex(key)).slice(0, 16);
+/** The client's network as a keyed MAC (placeKey), or null without QUIZ_KEY: then the per-place caps are off (logged), never the rest. */
+async function place(env: Env, ip: string): Promise<string | null> {
+  if (env.QUIZ_KEY) return placeKey(env.QUIZ_KEY, ip);
+  console.error(JSON.stringify({ task: 'wall_caps', failed: 'QUIZ_KEY is not set: per-place caps are off' }));
+  return null;
 }
 
 // ---- reads by edit secret ----
@@ -130,7 +124,7 @@ function placeCount(db: D1Database, d: string, kind: string) {
   ];
 }
 
-async function capRefusal(db: D1Database, kind: string): Promise<Response> {
+async function capRefusal(db: D1Database, kind: string | null): Promise<Response> {
   const n = (await db
     .prepare(
       `SELECT (SELECT COUNT(*) FROM wall_entries WHERE author_patron_id IS NULL AND created_at >= ?1) AS web,
@@ -165,10 +159,11 @@ async function draft(request: Request, env: Env, b: DraftBody, ip: string): Prom
     const twin = await lookup();
     return twin ? recover(twin, t0, url.origin) : turnstileFailed();
   }
-  const kind = `wallweb-draft:${await place(ip)}`;
+  const at = await place(env, ip);
+  const kind = at && `wallweb-draft:${at}`;
   let row: WebFacts & Text;
   try {
-    const results = await db.batch([...webDraft(db, d, newPayId(), t0), ...placeCount(db, d, kind), find(db, d)]);
+    const results = await db.batch([...webDraft(db, d, newPayId(), t0), ...(kind ? placeCount(db, d, kind) : []), find(db, d)]);
     row = results.at(-1)!.results[0] as WebFacts & Text;
   } catch (error) {
     let twin: (WebFacts & Text) | null;
@@ -199,15 +194,15 @@ async function status(db: D1Database, d: string, origin: string): Promise<Respon
 }
 
 /** The §4.4 batch keyed by edit_digest, then the poll with its own claim. Server facts only: no text is read. */
-async function check(db: D1Database, d: string, origin: string, ip: string): Promise<Response> {
-  const here = `wallweb-check:${await place(ip)}`;
+async function check(db: D1Database, d: string, origin: string, at: string | null): Promise<Response> {
+  const here = at && `wallweb-check:${at}`;
   const entryChecks = `wallweb-check-entry:${d.slice(0, 16)}`;
   let id: number;
   try {
     // The web allowances first; the batch aborts whole, so a refused check spends no count.
     const results = await db.batch([
       ...countUp(db, 'wall_check_web', WEB_CHECKS_A_DAY),
-      ...countUp(db, here, CHECKS_EACH),
+      ...(here ? countUp(db, here, CHECKS_EACH) : []),
       ...checkStatements(db, 'edit_digest = ?', [d], entryChecks),
     ]);
     id = (results.at(-1)!.results[0] as { id: number }).id;
@@ -216,7 +211,7 @@ async function check(db: D1Database, d: string, origin: string, ip: string): Pro
       if (bug(error)) throw error;
       return tryAgain();
     }
-    const n = (kind: string) => db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = ?").bind(kind).first<number>('n');
+    const n = (kind: string | null) => db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = ?").bind(kind).first<number>('n');
     const [r, used, web, mine, fromHere] = await Promise.all([
       facts(db, d),
       n('wall_check'),
@@ -346,7 +341,7 @@ export async function wallPost(request: Request, env: Env, ip: string): Promise<
     case '/wall/status':
       return status(env.DB, await sha256Hex(b.edit_secret), url.origin);
     case '/wall/check':
-      return check(env.DB, await sha256Hex(b.edit_secret), url.origin, ip);
+      return check(env.DB, await sha256Hex(b.edit_secret), url.origin, await place(env, ip));
     case '/wall/rewrite':
       return rewrite(env.DB, b as RewriteBody, url.origin);
   }

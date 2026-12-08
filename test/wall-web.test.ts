@@ -1,8 +1,8 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { wallAdmin } from '../src/admin/wall';
-import { sha256Hex } from '../src/auth';
+import { placeKey, sha256Hex } from '../src/auth';
 import worker from '../src/index';
 import { net } from '../src/wall/explorers';
 import { RULES } from '../src/wall/rules';
@@ -387,7 +387,7 @@ describe('POST /wall/draft', () => {
     expect(p.structuredContent.result.payment).toBe('awaiting');
   });
 
-  it('takes 3 web drafts a pub day per IP (IPv6 by its /64), counting only drafts made, keyed by a digest', async () => {
+  it('takes 3 web drafts a pub day per IP (IPv6 by its /56), counting only drafts made, keyed by a MAC', async () => {
     await pool(1);
     const ip = freshIp();
     expect((await draft(editSecret(), {}, ip)).status).toBe(200);
@@ -403,14 +403,38 @@ describe('POST /wall/draft', () => {
     expect(await count('wall_entries')).toBe(4);
 
     await pool(4);
-    for (const a of ['2001:db8:a:b::1', '2001:db8:a:b:ffff::2', '2001:0db8:a:b:1:2:3:4']) expect((await draft(editSecret(), {}, a)).status, a).toBe(200);
-    expect((await draft(editSecret(), {}, '2001:db8:a:b::9')).status).toBe(429);
-    expect((await draft(editSecret(), {}, '2001:db8:a:c::1')).status).toBe(200); // the next /64
+    for (const a of ['2001:db8:a:b::1', '2001:db8:a:cd:ffff::2', '2001:0db8:a:ff:1:2:3:4']) expect((await draft(editSecret(), {}, a)).status, a).toBe(200);
+    expect((await draft(editSecret(), {}, '2001:db8:a:1::9')).status).toBe(429);
+    expect((await draft(editSecret(), {}, '2001:db8:a:100::1')).status).toBe(200); // the next /56
     const kinds = (await db.prepare("SELECT kind, n FROM daily_caps WHERE kind LIKE 'wallweb-draft:%'").all<{ kind: string; n: number }>()).results;
     expect(kinds.map((k) => k.n).sort()).toEqual([1, 1, 3, 3]);
     for (const { kind } of kinds) expect(kind).toMatch(/^wallweb-draft:[0-9a-f]{16}$/);
-    expect(kinds.map((k) => k.kind)).toContain(`wallweb-draft:${(await sha256Hex(ip)).slice(0, 16)}`);
-    expect(kinds.map((k) => k.kind)).toContain(`wallweb-draft:${(await sha256Hex('2001:db8:a:b')).slice(0, 16)}`);
+    expect(kinds.map((k) => k.kind)).toContain(`wallweb-draft:${await placeKey(env.QUIZ_KEY, ip)}`);
+    expect(kinds.map((k) => k.kind)).toContain(`wallweb-draft:${await placeKey(env.QUIZ_KEY, '2001:db8:a:b::1')}`);
+    expect(kinds.map((k) => k.kind)).not.toContain(`wallweb-draft:${(await sha256Hex(ip)).slice(0, 16)}`);
+  });
+
+  it('without QUIZ_KEY, skips the per-place caps (logged) but keeps the rest, on drafts and late checks', async () => {
+    await pool(1);
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const ip = freshIp();
+      await db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), ?, 3)").bind(`wallweb-draft:${await placeKey(env.QUIZ_KEY, ip)}`).run();
+      const secret = editSecret();
+      const call = (path: string, body: Record<string, unknown>) =>
+        direct(
+          path,
+          { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': ip }, body: JSON.stringify(body) },
+          { QUIZ_KEY: '' },
+        );
+      expect((await call('/wall/draft', { ...TEXT, accept_rules: true, turnstile: 'token', edit_secret: secret })).status).toBe(200);
+      expect((await call('/wall/check', { edit_secret: secret })).status).toBe(200);
+      expect(await count("daily_caps WHERE kind LIKE 'wallweb-draft:%' OR kind LIKE 'wallweb-check:%'")).toBe(1); // only the seeded row
+      expect(await count("daily_caps WHERE kind = 'wall_check_web' AND n = 1")).toBe(1);
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining('QUIZ_KEY'));
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it('counts web drafts toward the 50', async () => {
@@ -630,7 +654,7 @@ describe('POST /wall/check', () => {
     expect(await db.prepare('SELECT manual_check_at FROM wall_entries WHERE id = ?').bind(e).first('manual_check_at')).toBeNull();
 
     const ip = freshIp();
-    await db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), ?, 24)").bind(`wallweb-check:${(await sha256Hex(ip)).slice(0, 16)}`).run();
+    await db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), ?, 24)").bind(`wallweb-check:${await placeKey(env.QUIZ_KEY, ip)}`).run();
     const other = editSecret();
     await seedEntry({ secret: other });
     const fromIp = await check(other, ip);
