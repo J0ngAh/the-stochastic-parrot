@@ -30,3 +30,18 @@ the reference images, raw meshes, KayKit source and renders stay local (`.gitign
    three.js. `contact.py` makes the contact sheets.
 
 `blender` is your Blender 5.1 install. A Windows build called from WSL needs its paths converted with `wslpath -w`.
+
+## Hero still (`public/og.png`)
+
+A render of the gallery's own `?demo` scene, so it shows the pub as the code draws it today. With `npm run dev`
+running (any port), export the whole-pub view, then render a preset from `hero/presets.json` (A: the gallery's
+angle; B: street level; C: raised three-quarter, the one shipped). Paths are from `art/`:
+
+```
+PLAYWRIGHT_CORE=<dir of playwright-core> GLTF_EXPORTER=<three 0.187.0's examples/jsm/exporters/GLTFExporter.js> \
+  node hero/export.mjs http://127.0.0.1:8787 <out>
+blender -b --factory-startup -P hero/render.py -- <out> hero/presets.json C <out>/hero.png 512
+```
+
+Cycles uses the GPU when Blender finds one (about 10 s on an RTX 3060 Ti). The shipped file is that render reduced
+to a 192-colour palette with libimagequant (`uv run --with pillow --with imagequant`) to stay under 300 KB.
