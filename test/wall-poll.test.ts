@@ -644,11 +644,13 @@ describe('wall_check receipts (Codex P1)', () => {
 });
 
 // ---- poller hardening ----
-/** `db` with every batch's statement count recorded. */
-const watched = (sizes: number[]) =>
+const MIN = 60_000;
+const lapse = (id: number) => db.prepare('UPDATE wall_entries SET poll_lease_until = ? WHERE id = ?').bind(iso(-1000), id).run();
+/** `db` with every batch's statement count recorded, or every batch failing with `fail`. */
+const watched = (sizes: number[], fail?: Error) =>
   ({
     prepare: (q: string) => db.prepare(q),
-    batch: (s: D1PreparedStatement[]) => (sizes.push(s.length), db.batch(s)),
+    batch: (s: D1PreparedStatement[]) => (fail ? Promise.reject(fail) : (sizes.push(s.length), db.batch(s))),
   }) as unknown as D1Database;
 
 describe('outputs: capped per transaction and per reply, written in chunks', () => {
@@ -704,5 +706,46 @@ describe('outputs: capped per transaction and per reply, written in chunks', () 
     expect(await poll(e.id)).toBe('pending');
     expect(await outputs(e.address)).toEqual([]);
     expect(await row(e.id)).toMatchObject({ payment: 'awaiting', confirmed_sats: 0 });
+  });
+});
+
+describe('cron back-off', () => {
+  it('a completion that fails with a non-guard error leaves the entry 15 minutes back, not first in the next run', async () => {
+    const e = await entry({ next_check_at: iso(-60_000) });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await runWallPoll(watched([], new Error('D1_ERROR: overloaded')));
+    const r = await row(e.id);
+    expect(r).toMatchObject({ poll_gen: 1, checked_at: null });
+    expect(Date.parse(r.next_check_at) - Date.now()).toBeGreaterThan(14 * MIN);
+    await lapse(e.id);
+    calls = [];
+    await runWallPoll(db);
+    expect((await row(e.id)).poll_gen).toBe(1);
+    expect(calls).toEqual([]);
+  });
+
+  it('a claim whose run dies leaves the entry 15 minutes back', async () => {
+    const e = await entry();
+    expect(await claim(db, e.id, true)).not.toBeNull();
+    await lapse(e.id);
+    await runWallPoll(db);
+    const r = await row(e.id);
+    expect(r.poll_gen).toBe(1);
+    expect(Date.parse(r.next_check_at) - Date.now()).toBeGreaterThan(14 * MIN);
+    expect(calls).toEqual([]);
+  });
+
+  it('a budget spent on the primary gives the claim back: the entry keeps its place and its lease is freed', async () => {
+    const e = await entry({ next_check_at: iso(-20_000) });
+    const before = (await row(e.id)).next_check_at;
+    await runWallPoll(db, 1);
+    expect(await row(e.id)).toMatchObject({ poll_gen: 1, next_check_at: before, poll_lease_until: null, checked_at: null });
+  });
+
+  it('a late check leaves the schedule alone', async () => {
+    const e = await entry({ next_check_at: iso(-20_000) });
+    const before = (await row(e.id)).next_check_at;
+    expect(await claim(db, e.id, false)).not.toBeNull();
+    expect((await row(e.id)).next_check_at).toBe(before);
   });
 });

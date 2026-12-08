@@ -109,11 +109,15 @@ export const LANDLORD = `(SELECT json_group_array(json_object('txid', txid, 'vou
 
 export type Claimed = Prev & { id: number; poll_gen: number; pay_rev: number; created_at: string; address: string; now: string; landlord: string };
 
-/** Step 1: the claim, before any fetch. Null: someone else holds the lease, the entry is final, or (cron) not due. */
+/**
+ * Step 1: the claim, before any fetch. Null: someone else holds the lease, the entry is final, or (cron) not due. The
+ * cron's claim also pushes the entry 15 minutes back, so a poll that dies or throws does not keep it at the head.
+ */
 export const claim = (db: D1Database, id: number, cron: boolean) =>
   db
     .prepare(
-      `UPDATE wall_entries SET poll_gen = poll_gen + 1, poll_lease_until = strftime(${ISO}, 'now', '+60 seconds')
+      `UPDATE wall_entries SET poll_gen = poll_gen + 1, poll_lease_until = strftime(${ISO}, 'now', '+60 seconds'),
+         next_check_at = CASE WHEN ?2 = 1 THEN strftime(${ISO}, 'now', '+15 minutes') ELSE next_check_at END
        WHERE id = ?1 AND payment <> 'final' AND (poll_lease_until IS NULL OR poll_lease_until <= ${NOW}) AND (?2 = 0 OR next_check_at <= ${NOW})
        RETURNING id, poll_gen, pay_rev, payment, expires_at, reversed_at, created_at, address, ${NOW} AS now, ${LANDLORD} AS landlord`,
     )
@@ -163,17 +167,33 @@ async function decide(run: Run, c: Claimed, primary: View, landlord: Landlord[])
 
 export type PollResult = 'busy' | 'spent' | 'lost' | 'pending' | 'checked';
 
-/** One poll of one entry (§6.3). 'busy': not claimed; 'spent': the fetch budget ran out, left due; 'lost': superseded. */
-export async function pollEntry(db: D1Database, run: Run, id: number, cron: boolean): Promise<PollResult> {
+/**
+ * One poll of one entry (§6.3). 'busy': not claimed; 'spent': the fetch budget ran out; 'lost': superseded. `due` is
+ * the cron's: the entry's next_check_at before the claim, given back when the budget runs out, so it stays due.
+ */
+export async function pollEntry(db: D1Database, run: Run, id: number, cron: boolean, due?: string): Promise<PollResult> {
   const c = await claim(db, id, cron);
   if (!c) return 'busy';
   const primary = await observe(run, PRIMARY, c.address);
-  if (run.spent) return 'spent';
+  if (run.spent) return giveBack(db, c, due);
   if (primary === 'pending') return complete(db, c, null);
   const landlord = JSON.parse(c.landlord) as Landlord[];
   const decided = await decide(run, c, primary, landlord);
-  if (decided === 'spent') return 'spent';
+  if (decided === 'spent') return giveBack(db, c, due);
   return complete(db, c, { primary, ...decided });
+}
+
+async function giveBack(db: D1Database, c: Claimed, due?: string): Promise<'spent'> {
+  if (due) {
+    await db
+      .prepare(
+        `UPDATE wall_entries SET next_check_at = ?, poll_lease_until = NULL
+         WHERE id = ? AND poll_gen = ? AND pay_rev = ? AND poll_lease_until > ${NOW}`,
+      )
+      .bind(due, c.id, c.poll_gen, c.pay_rev)
+      .run();
+  }
+  return 'spent';
 }
 
 /** Step 3: one completion batch per generation; null `got` is the pending completion. */
@@ -267,14 +287,14 @@ async function finish(db: D1Database, statements: D1PreparedStatement[]): Promis
 /** The 5-minute cron (§6.4): due entries one at a time, until the fetch budget is spent. Nothing due: one read. */
 export async function runWallPoll(db: D1Database, budget?: number): Promise<void> {
   const due = await db
-    .prepare(`SELECT id FROM wall_entries WHERE next_check_at <= ${NOW} ORDER BY next_check_at LIMIT ${PER_RUN}`)
-    .all<{ id: number }>();
+    .prepare(`SELECT id, next_check_at FROM wall_entries WHERE next_check_at <= ${NOW} ORDER BY next_check_at LIMIT ${PER_RUN}`)
+    .all<{ id: number; next_check_at: string }>();
   if (!due.results.length) return;
   const run = await newRun(db, budget);
-  for (const { id } of due.results) {
+  for (const { id, next_check_at } of due.results) {
     if (run.spent || run.left <= 0) break;
     try {
-      if ((await pollEntry(db, run, id, true)) === 'spent') break;
+      if ((await pollEntry(db, run, id, true, next_check_at)) === 'spent') break;
     } catch (error) {
       console.error(JSON.stringify({ task: 'wall_poll', entry_id: id, failed: String(error) }));
     }
