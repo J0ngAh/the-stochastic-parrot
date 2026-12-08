@@ -249,6 +249,16 @@ export function pick(boxes, x, y) {
   return best?.id ?? null;
 }
 
+// The figure a tap at (x, y) lands on: the one whose name is there (`names`, boxes as for pick, drawn over everything),
+// else the nearest of `hits` ({ id, distance }, where the tap's ray meets a figure's model), else the one picked from
+// `boxes`.
+export function pickFigure(names, hits, boxes, x, y) {
+  const named = pick(names, x, y);
+  if (named) return named;
+  if (!hits.length) return pick(boxes, x, y);
+  return hits.reduce((a, b) => (b.distance < a.distance ? b : a)).id;
+}
+
 // Small idle movements for a figure at `t` seconds, fixed per id and time: a glance aside
 // (head yaw, radians), a sip (0 to 1, how far the drinking arm is raised), a sway (body roll, by Old Weights' band)
 // and a droop (head pitch, asleep). Glances and sips come in short windows and are 0 between them. No hop for Polly:

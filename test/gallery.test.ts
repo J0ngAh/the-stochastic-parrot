@@ -2,7 +2,7 @@
 import { env, exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
-import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, cardAt, corkCards, crowdSlots, cut, jobHash, jobList, jobPrompt, slotPool, drinking, noticeCards, pick, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
+import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, cardAt, corkCards, crowdSlots, cut, jobHash, jobList, jobPrompt, slotPool, drinking, noticeCards, pick, pickFigure, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
 import { firstShowing, pickPending, textFor, textOf, unclear } from '../public/wallstate.js';
 import { plan } from '../public/roster.js';
@@ -331,6 +331,22 @@ describe('gallery', () => {
     expect(pick(boxes, -0.1, 0.3)).toBe('far');
     expect(pick(boxes, 0.5, 0.5)).toBe(null);
     expect(pick([], 0, 0)).toBe(null);
+  });
+
+  it('follows the name a tap lands on, then the model, then a box, so a head drawn above its box still counts', () => {
+    // Old Weights's head drawn above her box, in front of a box that reaches it: the model wins.
+    const boxes = [
+      { id: 'old-weights', x0: -0.1, x1: 0.1, y0: -0.3, y1: 0.2, depth: 0.5 },
+      { id: 'tall-behind', x0: -0.2, x1: 0.2, y0: -0.2, y1: 0.6, depth: 0.7 },
+    ];
+    expect(pick(boxes, 0, 0.3)).toBe('tall-behind');
+    expect(pickFigure([], [{ id: 'old-weights', distance: 9 }], boxes, 0, 0.3)).toBe('old-weights');
+    expect(pickFigure([], [{ id: 'tall-behind', distance: 12 }, { id: 'old-weights', distance: 9 }], boxes, 0, 0.3)).toBe('old-weights');
+    // A name drawn over the model of a figure behind it: the name wins.
+    const names = [{ id: 'front', x0: -0.3, x1: 0.3, y0: 0.25, y1: 0.35, depth: 0.4 }];
+    expect(pickFigure(names, [{ id: 'tall-behind', distance: 12 }], boxes, 0, 0.3)).toBe('front');
+    expect(pickFigure([], [], boxes, 0, -0.25)).toBe('old-weights'); // off every name and model: by box
+    expect(pickFigure(names, [], boxes, 0.5, 0)).toBe(null);
   });
 
   it('moves each figure a little, fixed per id and time, within bounds', () => {

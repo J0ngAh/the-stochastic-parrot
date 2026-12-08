@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, cardAt, corkCards, crowdSlots, cut, slotPool, drinking, noticeCards, pick, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from './boards.js';
+import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, cardAt, corkCards, crowdSlots, cut, slotPool, drinking, noticeCards, pickFigure, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from './boards.js';
 import { plan } from './roster.js';
 import { VISORS, changed, dressOf } from './looks.js';
 import { copyLink, renderFeed } from './feed.js';
@@ -295,17 +295,21 @@ function sizeText(s) {
   const { width, height } = s.material.map.image;
   s.scale.set((width / PX) * textScale, (height / PX) * textScale, 1);
 }
-// Shows a tag this frame at `pos`, anchored at `center` like Sprite.center, facing the camera.
+// Shows a tag this frame at `pos`, anchored at `center` like Sprite.center, facing the camera; `t.at` keeps where, for a tap.
 function placeTag(t, pos, cx, cy) {
+  t.at = Object.assign(t.at ?? { pos: new THREE.Vector3() }, { cx, cy });
+  t.at.pos.copy(pos);
   if (t.sprite) {
     t.sprite.visible = true;
     t.sprite.center.set(cx, cy);
     t.sprite.position.copy(pos);
     sizeText(t.sprite);
+    [t.at.w, t.at.h, t.at.order] = [t.sprite.scale.x, t.sprite.scale.y, -1]; // drawn under the atlas's names
     return;
   }
   const w = (t.w / PX) * textScale;
   const h = (38 / PX) * textScale;
+  [t.at.w, t.at.h, t.at.order] = [w, h, tags.quads]; // one mesh: a name placed later is drawn over the earlier
   const p = tags.geo.attributes.position;
   const uv = tags.geo.attributes.uv;
   const i = tags.quads++ * 4;
@@ -1691,25 +1695,47 @@ stage.addEventListener('pointerup', (ev) => {
   tap = null;
 });
 stage.addEventListener('pointercancel', () => (drag = tap = null));
-// Follows the figure drawn under a point of the page, if any: each figure as the screen box from its feet to its head.
+const ray = new THREE.Raycaster(); // for taps on figures and the cork board
+// Follows the figure drawn under a point of the page, if any: whose name is there (names are drawn over everything),
+// else the nearest whose model the point lands on, else the nearest whose screen box from its feet to its head holds
+// it. The box alone missed a head drawn above it: seen from above, a seated or deep figure's back rises over its feet.
 function followAtPoint(cx, cy) {
   const r = renderer.domElement.getBoundingClientRect();
+  const nx = ((cx - r.left) / r.width) * 2 - 1;
+  const ny = 1 - ((cy - r.top) / r.height) * 2;
+  ray.setFromCamera(new THREE.Vector2(nx, ny), camera);
   const across = 2 / (camera.right - camera.left); // screen units per world unit
   const down = 2 / (camera.top - camera.bottom);
+  const names = [];
+  const hits = [];
   const boxes = [];
   for (const [id, e] of people) {
     if (!e.root.visible) continue;
+    const at = e.tag?.at;
+    if (at) {
+      const c = tagAt.copy(at.pos).project(camera);
+      names.push({ id, x0: c.x - at.cx * at.w * across, x1: c.x + (1 - at.cx) * at.w * across, y0: c.y - at.cy * at.h * down, y1: c.y + (1 - at.cy) * at.h * down, depth: -at.order }); // the one on top
+    }
+    // Three measures a skinned model's sphere once, in the pose it first finds; grown by half, it holds a seated or
+    // walking pose too, and a ray tests the model's triangles only when it crosses that sphere.
+    e.root.traverse((o) => {
+      if (!o.isSkinnedMesh || o.userData.grown) return;
+      o.computeBoundingSphere();
+      o.boundingSphere.radius *= 1.5;
+      o.userData.grown = true;
+    });
+    const hit = ray.intersectObject(e.root, true).find((h) => h.object.visible); // not a hat taken off
+    if (hit) hits.push({ id, distance: hit.distance });
     const { x, y, z } = tagAt.copy(e.root.position).project(camera);
     const head = tagAt.copy(e.root.position).setY(e.root.position.y + e.top + e.hatH).project(camera).y;
     const hw = Math.max(e.half.x, 0.3) * across;
-    boxes.push({ id, x0: x - hw, x1: x + hw, y0: y - 0.3 * down, y1: head, depth: z }); // a little below the feet: the name
+    boxes.push({ id, x0: x - hw, x1: x + hw, y0: y - 0.3 * down, y1: head, depth: z });
   }
-  const id = pick(boxes, ((cx - r.left) / r.width) * 2 - 1, 1 - ((cy - r.top) / r.height) * 2);
+  const id = pickFigure(names, hits, boxes, nx, ny);
   if (id && id !== follow) setFollow(id);
   return Boolean(id); // a figure under the tap wins, even the one already followed
 }
 // Where a point of the page lands on the cork board, as canvas pixels, or null off the board.
-const ray = new THREE.Raycaster();
 function corkPixel(cx, cy) {
   const b = boards.cork;
   if (!b) return null;
