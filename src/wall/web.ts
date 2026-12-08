@@ -23,7 +23,7 @@ import {
 } from './entries';
 import { newRun } from './explorers';
 import { escape, PAY_COLUMNS } from './page';
-import { CHECK_REFUSALS, CHECKS_A_DAY, CHECKS_EACH, checkStatements, countUp, NOTES, pollEntry, type PollResult, TOO_LATE } from './poll';
+import { CHECK_REFUSALS, CHECKS_A_DAY, CHECKS_EACH, checkStatements, countUp, NOTES, pollEntry, type PollResult } from './poll';
 import { CHECKOUT_HOURS, RULES, SATS } from './rules';
 import { ACTION, verifyTurnstile } from './turnstile';
 
@@ -217,9 +217,8 @@ async function check(db: D1Database, d: string, origin: string, ip: string): Pro
       return tryAgain();
     }
     const n = (kind: string) => db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = ?").bind(kind).first<number>('n');
-    const [r, late, used, web, mine, fromHere] = await Promise.all([
+    const [r, used, web, mine, fromHere] = await Promise.all([
       facts(db, d),
-      db.prepare(`SELECT ${TOO_LATE} AS late FROM wall_entries WHERE edit_digest = ?`).bind(d).first<number>('late'),
       n('wall_check'),
       n('wall_check_web'),
       n(entryChecks),
@@ -228,7 +227,6 @@ async function check(db: D1Database, d: string, origin: string, ip: string): Pro
     if (!r) return notFound();
     const entry = view(r, origin);
     if (r.payment === 'final') return refuse(409, CHECK_REFUSALS.final.code, CHECK_REFUSALS.final.message, { entry });
-    if (late) return refuse(409, CHECK_REFUSALS.tooLate.code, CHECK_REFUSALS.tooLate.message, { entry });
     // Perhaps this very check, accepted before a lost answer: the browser reads the status rather than retrying.
     if (r.next_check_after) {
       return refuse(429, 'too_soon', `One late check per entry every 5 minutes: the next after ${r.next_check_after}.`, { entry });

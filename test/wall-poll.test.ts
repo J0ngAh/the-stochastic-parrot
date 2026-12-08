@@ -468,15 +468,13 @@ describe('act wall_check', () => {
     expect(await checks()).toBe(2);
   });
 
-  it('refuses a checkout closed more than 7 days ago, but not a paid one or a recent one', async () => {
+  it('still checks a checkout closed long ago: the cron no longer polls it, so a late payment is found only this way', async () => {
     const a = await author();
-    const code = async (o: Opts) => (await a.check((await entry({ author: a.id, ...o })).id)).structuredContent.error?.code;
-    expect(await code({ expires_at: iso(-8 * DAY) })).toBe('too_late');
-    expect(await code({ payment: 'expired', expires_at: iso(-8 * DAY), next_check_at: null })).toBe('too_late');
-    expect(await checks()).toBe(0);
-    expect(await code({ payment: 'expired', expires_at: iso(-6 * DAY), next_check_at: null })).toBeUndefined();
-    expect(await code({ payment: 'paid', expires_at: iso(-30 * DAY) })).toBeUndefined();
-    expect(await checks()).toBe(2);
+    const e = await entry({ author: a.id, payment: 'expired', expires_at: iso(-30 * DAY), next_check_at: null });
+    chain = both([pay(e.address, 10_000, TIP)]);
+    const res = await a.check(e.id);
+    expect(res.structuredContent.result).toMatchObject({ check: 'checked', payment: 'paid' });
+    expect(await checks()).toBe(1);
   });
 
   it('is done in the Bar', async () => {

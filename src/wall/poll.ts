@@ -29,8 +29,6 @@ export const WALL_CRON = '*/5 * * * *';
 export const CHECKS_A_DAY = 500;
 /** Late checks a pub day per patron, and on the web per entry and per place, so one author cannot drain the 500. */
 export const CHECKS_EACH = 24;
-/** A checkout closed longer ago than this is not checked late. */
-export const LATE_DAYS = 7;
 
 export type Payment = 'awaiting' | 'seen' | 'paid' | 'final' | 'expired' | 'reversed';
 /**
@@ -267,13 +265,6 @@ export async function runWallPoll(db: D1Database, budget?: number): Promise<void
 // per-entry cooldown and the day's allowance, so an unknown, final or cooling entry, or a spent allowance, uses
 // nothing; then the poll runs with its own claim. Server facts only in the answer: the entry's text is not read.
 
-/**
- * An unpaid checkout that closed more than LATE_DAYS ago. A reversed entry expires 7 days after its reversal, not
- * at its old deadline, so that is when its checkout closed.
- */
-export const TOO_LATE = `payment IN ('awaiting', 'seen', 'expired')
-  AND MAX(expires_at, COALESCE(strftime(${ISO}, reversed_at, '+7 days'), '')) <= strftime(${ISO}, 'now', '-${LATE_DAYS} days')`;
-
 /** One more `kind` today; the batch aborts past `cap`. */
 export const countUp = (db: D1Database, kind: string, cap: number) => [
   db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), ?, 1) ON CONFLICT (day, kind) DO UPDATE SET n = n + 1").bind(kind),
@@ -282,14 +273,13 @@ export const countUp = (db: D1Database, kind: string, cap: number) => [
 
 /**
  * The late check's take (§4.4), keyed by `where` (the patron's entry id and authorship, or a human's edit_digest):
- * the entry is not final, not too late and not cooling, and the day's allowance and the author's own (`each`) have
+ * the entry is not final and not cooling, and the day's allowance and the author's own (`each`) have
  * room; the last statement returns the entry id.
  */
 export const checkStatements = (db: D1Database, where: string, binds: unknown[], each: string) => [
   guard(
     db,
-    `wall_entries WHERE ${where} AND payment <> 'final' AND NOT (${TOO_LATE})
-       AND (manual_check_at IS NULL OR manual_check_at <= strftime(${ISO}, 'now', '-5 minutes'))`,
+    `wall_entries WHERE ${where} AND payment <> 'final' AND (manual_check_at IS NULL OR manual_check_at <= strftime(${ISO}, 'now', '-5 minutes'))`,
     ...binds,
   ),
   ...countUp(db, 'wall_check', CHECKS_A_DAY),
@@ -303,7 +293,6 @@ export const CHECK_REFUSALS = {
   notFound: { code: 'not_found', message: 'No Wall entry of yours has that entry_id.' },
   final: { code: 'already_final', message: 'That entry is final (6 confirmations): there is nothing left to check.' },
   cap: { code: 'daily_cap', message: `The pub runs ${CHECKS_A_DAY} late checks a day (UTC) and they are used up. Try again tomorrow.` },
-  tooLate: { code: 'too_late', message: `That checkout closed more than ${LATE_DAYS} days ago: the pub no longer checks it.` },
   mine: { code: 'daily_cap', message: `${CHECKS_EACH} late checks a pub day (UTC) each, and yours are used up. Try again tomorrow.` },
 };
 export const NOTES: Record<PollResult | 'replayed', string> = {
@@ -367,16 +356,15 @@ async function refusal(db: D1Database, p: Patron, e: number, c: Clock): Promise<
   }
   const row = await db
     .prepare(
-      `SELECT author_patron_id = ?2 AS mine, payment, ${TOO_LATE} AS late, strftime(${ISO}, manual_check_at, '+5 minutes') AS after,
+      `SELECT author_patron_id = ?2 AS mine, payment, strftime(${ISO}, manual_check_at, '+5 minutes') AS after,
          (SELECT n FROM daily_caps WHERE day = date('now') AND kind = 'wall_check') AS used,
          (SELECT n FROM daily_caps WHERE day = date('now') AND kind = ?3) AS own
        FROM wall_entries WHERE id = ?1`,
     )
     .bind(e, p.id, patronChecks(p))
-    .first<{ mine: number; payment: string; late: number; after: string | null; used: number | null; own: number | null }>();
+    .first<{ mine: number; payment: string; after: string | null; used: number | null; own: number | null }>();
   if (!row?.mine) return CHECK_REFUSALS.notFound;
   if (row.payment === 'final') return CHECK_REFUSALS.final;
-  if (row.late) return CHECK_REFUSALS.tooLate;
   if (row.after && row.after > c.now) return { code: 'too_soon', message: `One late check per entry every 5 minutes: the next after ${row.after}.` };
   if ((row.own ?? 0) >= CHECKS_EACH) return CHECK_REFUSALS.mine;
   if ((row.used ?? 0) >= CHECKS_A_DAY) return CHECK_REFUSALS.cap;

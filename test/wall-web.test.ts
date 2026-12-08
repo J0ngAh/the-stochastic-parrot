@@ -643,23 +643,15 @@ describe('POST /wall/check', () => {
     expect(await db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = ?").bind(otherKind).first('n')).toBe(1);
   });
 
-  it('refuses a checkout closed more than 7 days ago, but not a paid one or a recent one', async () => {
-    const day = 86_400_000;
-    const old = editSecret();
-    const e = await seedEntry({ secret: old, expires: new Date(Date.now() - 8 * day).toISOString() });
-    const late = await check(old);
-    expect(late.status).toBe(409);
-    expect(late.body).toMatchObject({ error: { code: 'too_late' }, entry: { entry_id: String(e), payment: 'expired' } });
-    expect(await used()).toBe(0);
-    const stored = editSecret();
-    await seedEntry({ secret: stored, payment: 'expired', expires: new Date(Date.now() - 8 * day).toISOString() });
-    expect((await check(stored)).body.error.code).toBe('too_late');
-    const recent = editSecret();
-    await seedEntry({ secret: recent, payment: 'expired', expires: new Date(Date.now() - 6 * day).toISOString() });
-    expect((await check(recent)).status).toBe(200);
-    const paid = editSecret();
-    await publish({ secret: paid, expires: new Date(Date.now() - 30 * day).toISOString() });
-    expect((await check(paid)).status).toBe(200);
+  it('still checks a checkout closed long ago, stored expired or past its deadline', async () => {
+    const long = new Date(Date.now() - 30 * 86_400_000).toISOString();
+    for (const payment of ['expired', 'awaiting']) {
+      const s = editSecret();
+      const e = await seedEntry({ secret: s, payment, expires: long });
+      const r = await check(s);
+      expect(r.status, payment).toBe(200);
+      expect(r.body).toMatchObject({ check: 'pending', entry: { entry_id: String(e), payment: 'expired' } });
+    }
     expect(await used()).toBe(2);
   });
 
