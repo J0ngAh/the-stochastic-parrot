@@ -50,7 +50,7 @@ export function normaliseText(raw: string): string {
       .replace(/\t/g, ' ')
       // Joiners (U+200C/D) stay: emoji sequences and Persian or Indic words need them; screen() drops them itself.
       // Variation selectors U+FE0E/F stay (text or emoji style: ❤️, 1️⃣); the rest only pick rare CJK or math glyphs.
-      // eslint-disable-next-line no-control-regex
+      // eslint-disable-next-line no-control-regex, no-misleading-character-class -- lone marks and selectors on purpose
       .replace(/[\0-\x08\x0B-\x1F\x7F-\x9F\u00AD\u034F\u061C\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u2800\uFE00-\uFE0D\uFEFF\u{E0100}-\u{E01EF}]/gu, '')
       .replace(/\u{1F3F4}[\u{E0020}-\u{E007E}]*\u{E007F}?|[\u{E0000}-\u{E007F}]/gu, (m) => (FLAGS.has(m) ? m : m.startsWith('\u{1F3F4}') ? '\u{1F3F4}' : ''))
       .replace(/\n{3,}/g, '\n\n')
