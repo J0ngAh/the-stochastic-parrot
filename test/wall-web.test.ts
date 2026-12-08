@@ -38,7 +38,7 @@ async function web(path: string, body: unknown, headers: Record<string, string> 
 const draft = (secret: string, extra: Record<string, unknown> = {}, ip?: string) =>
   web('/wall/draft', { ...TEXT, accept_rules: true, turnstile: 'token', edit_secret: secret, ...extra }, {}, ip);
 const status = (secret: string) => web('/wall/status', { edit_secret: secret });
-const check = (secret: string) => web('/wall/check', { edit_secret: secret });
+const check = (secret: string, ip?: string) => web('/wall/check', { edit_secret: secret }, {}, ip);
 const rewrite = (secret: string, expected_version: number, extra: Record<string, unknown> = {}) =>
   web('/wall/rewrite', { edit_secret: secret, expected_version, name: 'Ada again', message: 'A kinder word.', ...extra });
 
@@ -72,7 +72,17 @@ async function pool(n: number) {
 const free = () => count('wall_addresses WHERE entry_id IS NULL');
 let patronN = 0;
 let writer: string;
-type Seed = { secret?: string; author?: string; payment?: string; moderation?: string; version?: number; seq?: number; created?: string; text?: { name: string; message: string } };
+type Seed = {
+  secret?: string;
+  author?: string;
+  payment?: string;
+  moderation?: string;
+  version?: number;
+  seq?: number;
+  created?: string;
+  expires?: string;
+  text?: { name: string; message: string };
+};
 /** An entry straight into D1 with its own address. Web unless `author` is given. */
 async function seedEntry(s: Seed = {}) {
   const [address] = await pool(1);
@@ -92,7 +102,7 @@ async function seedEntry(s: Seed = {}) {
       (s.text ?? TEXT).message,
       address,
       s.created ?? now,
-      new Date(Date.now() + 86_400_000).toISOString(),
+      s.expires ?? new Date(Date.now() + 86_400_000).toISOString(),
       s.payment ?? 'awaiting',
       s.moderation ?? 'visible',
       s.version ?? 0,
@@ -605,6 +615,52 @@ describe('POST /wall/check', () => {
     expect(await used()).toBe(0);
     expect(await db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = 'wall_check_web'").first('n')).toBe(100);
     expect(await db.prepare('SELECT manual_check_at FROM wall_entries WHERE id = ?').bind(e).first('manual_check_at')).toBeNull();
+  });
+
+  it('takes 24 late checks a pub day per entry and per IP, using nothing once either is spent', async () => {
+    const s = editSecret();
+    const e = await seedEntry({ secret: s });
+    const entryKind = `wallweb-check-entry:${(await sha256Hex(s)).slice(0, 16)}`;
+    await db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), ?, 24)").bind(entryKind).run();
+    const cap = await check(s);
+    expect(cap.status).toBe(429);
+    expect(cap.body).toMatchObject({ error: { code: 'daily_cap' }, entry: { entry_id: String(e) } });
+    expect(cap.body.error.message).toContain('24 late checks a pub day (UTC) per entry');
+    expect(await used()).toBe(0);
+    expect(await db.prepare('SELECT manual_check_at FROM wall_entries WHERE id = ?').bind(e).first('manual_check_at')).toBeNull();
+
+    const ip = freshIp();
+    await db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), ?, 24)").bind(`wallweb-check:${(await sha256Hex(ip)).slice(0, 16)}`).run();
+    const other = editSecret();
+    await seedEntry({ secret: other });
+    const fromIp = await check(other, ip);
+    expect(fromIp.status).toBe(429);
+    expect(fromIp.body.error.message).toContain('24 late checks a pub day (UTC) from one place');
+    expect(await used()).toBe(0);
+    expect((await check(other)).status).toBe(200); // another IP
+    expect(await used()).toBe(1);
+    const otherKind = `wallweb-check-entry:${(await sha256Hex(other)).slice(0, 16)}`;
+    expect(await db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = ?").bind(otherKind).first('n')).toBe(1);
+  });
+
+  it('refuses a checkout closed more than 7 days ago, but not a paid one or a recent one', async () => {
+    const day = 86_400_000;
+    const old = editSecret();
+    const e = await seedEntry({ secret: old, expires: new Date(Date.now() - 8 * day).toISOString() });
+    const late = await check(old);
+    expect(late.status).toBe(409);
+    expect(late.body).toMatchObject({ error: { code: 'too_late' }, entry: { entry_id: String(e), payment: 'expired' } });
+    expect(await used()).toBe(0);
+    const stored = editSecret();
+    await seedEntry({ secret: stored, payment: 'expired', expires: new Date(Date.now() - 8 * day).toISOString() });
+    expect((await check(stored)).body.error.code).toBe('too_late');
+    const recent = editSecret();
+    await seedEntry({ secret: recent, payment: 'expired', expires: new Date(Date.now() - 6 * day).toISOString() });
+    expect((await check(recent)).status).toBe(200);
+    const paid = editSecret();
+    await publish({ secret: paid, expires: new Date(Date.now() - 30 * day).toISOString() });
+    expect((await check(paid)).status).toBe(200);
+    expect(await used()).toBe(2);
   });
 
   it('a retry after a lost answer is too_soon, with in_progress and the facts', async () => {

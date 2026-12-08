@@ -451,6 +451,34 @@ describe('act wall_check', () => {
     expect((await row(mine.id)).manual_check_at).toBeNull();
   });
 
+  it('takes 24 late checks a pub day per patron, across its entries, using nothing once spent', async () => {
+    const a = await author();
+    const b = await author();
+    const first = await entry({ author: a.id });
+    const second = await entry({ author: a.id });
+    await db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), ?, 23)").bind(`wall_check_patron:${a.id}`).run();
+    expect((await a.check(first.id)).structuredContent.error).toBeUndefined();
+    const cap = (await a.check(second.id)).structuredContent.error;
+    expect(cap.code).toBe('daily_cap');
+    expect(cap.message).toContain('24 late checks a pub day (UTC) each');
+    expect(await checks()).toBe(1);
+    expect((await row(second.id)).manual_check_at).toBeNull();
+    const theirs = await entry({ author: b.id });
+    expect((await b.check(theirs.id)).structuredContent.error).toBeUndefined();
+    expect(await checks()).toBe(2);
+  });
+
+  it('refuses a checkout closed more than 7 days ago, but not a paid one or a recent one', async () => {
+    const a = await author();
+    const code = async (o: Opts) => (await a.check((await entry({ author: a.id, ...o })).id)).structuredContent.error?.code;
+    expect(await code({ expires_at: iso(-8 * DAY) })).toBe('too_late');
+    expect(await code({ payment: 'expired', expires_at: iso(-8 * DAY), next_check_at: null })).toBe('too_late');
+    expect(await checks()).toBe(0);
+    expect(await code({ payment: 'expired', expires_at: iso(-6 * DAY), next_check_at: null })).toBeUndefined();
+    expect(await code({ payment: 'paid', expires_at: iso(-30 * DAY) })).toBeUndefined();
+    expect(await checks()).toBe(2);
+  });
+
   it('is done in the Bar', async () => {
     const a = await author();
     const e = await entry({ author: a.id });

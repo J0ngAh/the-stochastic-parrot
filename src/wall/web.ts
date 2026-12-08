@@ -23,7 +23,7 @@ import {
 } from './entries';
 import { newRun } from './explorers';
 import { escape, PAY_COLUMNS } from './page';
-import { CHECK_REFUSALS, CHECKS_A_DAY, checkStatements, NOTES, pollEntry, type PollResult } from './poll';
+import { CHECK_REFUSALS, CHECKS_A_DAY, CHECKS_EACH, checkStatements, countUp, NOTES, pollEntry, type PollResult, TOO_LATE } from './poll';
 import { CHECKOUT_HOURS, RULES, SATS } from './rules';
 import { ACTION, verifyTurnstile } from './turnstile';
 
@@ -199,14 +199,16 @@ async function status(db: D1Database, d: string, origin: string): Promise<Respon
 }
 
 /** The §4.4 batch keyed by edit_digest, then the poll with its own claim. Server facts only: no text is read. */
-async function check(db: D1Database, d: string, origin: string): Promise<Response> {
+async function check(db: D1Database, d: string, origin: string, ip: string): Promise<Response> {
+  const here = `wallweb-check:${await place(ip)}`;
+  const entryChecks = `wallweb-check-entry:${d.slice(0, 16)}`;
   let id: number;
   try {
-    // The web allowance first; the batch aborts whole, so a refused check spends neither count.
+    // The web allowances first; the batch aborts whole, so a refused check spends no count.
     const results = await db.batch([
-      db.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), 'wall_check_web', 1) ON CONFLICT (day, kind) DO UPDATE SET n = n + 1"),
-      guard(db, `daily_caps WHERE day = date('now') AND kind = 'wall_check_web' AND n <= ${WEB_CHECKS_A_DAY}`),
-      ...checkStatements(db, 'edit_digest = ?', [d]),
+      ...countUp(db, 'wall_check_web', WEB_CHECKS_A_DAY),
+      ...countUp(db, here, CHECKS_EACH),
+      ...checkStatements(db, 'edit_digest = ?', [d], entryChecks),
     ]);
     id = (results.at(-1)!.results[0] as { id: number }).id;
   } catch (error) {
@@ -214,17 +216,28 @@ async function check(db: D1Database, d: string, origin: string): Promise<Respons
       if (bug(error)) throw error;
       return tryAgain();
     }
-    const [r, used, web] = await Promise.all([
+    const n = (kind: string) => db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = ?").bind(kind).first<number>('n');
+    const [r, late, used, web, mine, fromHere] = await Promise.all([
       facts(db, d),
-      db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = 'wall_check'").first<number>('n'),
-      db.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = 'wall_check_web'").first<number>('n'),
+      db.prepare(`SELECT ${TOO_LATE} AS late FROM wall_entries WHERE edit_digest = ?`).bind(d).first<number>('late'),
+      n('wall_check'),
+      n('wall_check_web'),
+      n(entryChecks),
+      n(here),
     ]);
     if (!r) return notFound();
     const entry = view(r, origin);
     if (r.payment === 'final') return refuse(409, CHECK_REFUSALS.final.code, CHECK_REFUSALS.final.message, { entry });
+    if (late) return refuse(409, CHECK_REFUSALS.tooLate.code, CHECK_REFUSALS.tooLate.message, { entry });
     // Perhaps this very check, accepted before a lost answer: the browser reads the status rather than retrying.
     if (r.next_check_after) {
       return refuse(429, 'too_soon', `One late check per entry every 5 minutes: the next after ${r.next_check_after}.`, { entry });
+    }
+    if ((mine ?? 0) >= CHECKS_EACH) {
+      return refuse(429, 'daily_cap', `The Wall page runs ${CHECKS_EACH} late checks a pub day (UTC) per entry, and this one's are used up. Try again tomorrow.`, { entry });
+    }
+    if ((fromHere ?? 0) >= CHECKS_EACH) {
+      return refuse(429, 'daily_cap', `The Wall page runs ${CHECKS_EACH} late checks a pub day (UTC) from one place, and yours are used up. Try again tomorrow.`, { entry });
     }
     if ((used ?? 0) >= CHECKS_A_DAY) return refuse(429, CHECK_REFUSALS.cap.code, CHECK_REFUSALS.cap.message, { entry });
     if ((web ?? 0) >= WEB_CHECKS_A_DAY) {
@@ -335,7 +348,7 @@ export async function wallPost(request: Request, env: Env, ip: string): Promise<
     case '/wall/status':
       return status(env.DB, await sha256Hex(b.edit_secret), url.origin);
     case '/wall/check':
-      return check(env.DB, await sha256Hex(b.edit_secret), url.origin);
+      return check(env.DB, await sha256Hex(b.edit_secret), url.origin, ip);
     case '/wall/rewrite':
       return rewrite(env.DB, b as RewriteBody, url.origin);
   }
