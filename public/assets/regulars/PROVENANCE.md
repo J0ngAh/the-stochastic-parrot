@@ -66,3 +66,16 @@ takes the nearest colour seen from the front.
   rotations with no foot IK, so in `walk` the robot's long boot fronts dip up to 0.12 below the floor mid-swing
   (Temperature and Tiny about 0.03), and a few armpit and crotch edges stretch to about 2.5x in `walk` and `sit`
   on Old Weights.
+
+## The share image: `public/og.png`
+
+A Cycles render of the gallery's own scene, no image model and no generated art: the `?demo` scene from main
+`1fb18a4`, whole-pub view, exported by `art/hero/export.mjs` (three.js r187's `GLTFExporter`, MIT, run locally and
+not shipped; the demo's hostile-looking test strings swapped for plain ones in the exported copy only) and rendered
+by `art/hero/render.py` in Blender 5.1 Cycles from preset `C` in `art/hero/presets.json` (512 samples, denoised).
+Its models are the ones above, under the same terms (`KAYKIT-LICENSE.txt`, `TRIPOSG-LICENSE.txt`); the room shell,
+boards and hats are the gallery's own code.
+
+| File | Made from | Tool | Triangles in the scene | Bytes |
+|---|---|---|---|---|
+| `og.png` (1200×630, 192-colour palette by libimagequant) | `art/hero/presets.json`, preset `C` | Blender 5.1 Cycles | 115,684 | 276,943 |

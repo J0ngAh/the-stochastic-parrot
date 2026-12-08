@@ -1,0 +1,5 @@
+{
+ "A": { "type": "ORTHO", "az": 0.42, "el": 0.78, "target": [0.4, 0, -1.6], "scale": 27, "ambient": 0.9, "sun": 3, "hearth": 300 },
+ "B": { "type": "PERSP", "eye": [-13.8, 2.0, 5.6], "target": [-6.5, 1.0, -3.2], "lens": 26, "shift": -0.08, "ambient": 0.9, "sun": 3, "hearth": 300 },
+ "C": { "type": "PERSP", "eye": [-17.5, 8.5, 11.5], "target": [-6.2, 0.6, -0.8], "lens": 42, "dof": 4, "ambient": 0.9, "sun": 3, "hearth": 300 }
+}
