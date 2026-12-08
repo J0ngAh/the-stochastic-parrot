@@ -654,21 +654,38 @@ const watched = (sizes: number[], fail?: Error) =>
   }) as unknown as D1Database;
 
 describe('outputs: capped per transaction and per reply, written in chunks', () => {
-  it("keeps a transaction's 4 largest outputs to the address (ties: lower vout) and calls the history cut off", async () => {
+  it("keeps a transaction's 4 largest outputs to the address (ties: lower vout) and sums what it dropped", async () => {
     const e = await entry();
     const values = [1_000, 5_000, 2_000, 5_000, 3_000, 2_000];
     chain = both([{ txid: txid(), outs: values.map((v): [string, number] => [e.address, v]), height: TIP }]);
     const view = (await observe(await newRun(db), 'mempool', e.address)) as View;
-    expect(view.complete).toBe(false);
+    expect(view.complete).toBe(true);
+    expect(view.dropped).toEqual({ confirmed: 3_000, mempool: 0 });
     expect(view.outputs.map((o) => [o.vout, o.value])).toEqual([[1, 5_000], [3, 5_000], [4, 3_000], [2, 2_000]]);
   });
 
-  it('a capped history blocks withdrawal', async () => {
-    const e = await paid();
-    const many = { txid: txid(), outs: Array.from({ length: 5 }, (): [string, number] => [e.address, 1]) };
-    chain = both([{ ...e.tx, height: undefined }, many]);
+  const dust = (address: string, value = 1, height?: number) => ({ txid: txid(), outs: Array.from({ length: 5 }, (): [string, number] => [address, value]), height });
+
+  it("a stranger's 5-dust transaction does not freeze a seen entry whose payment was replaced: back to awaiting", async () => {
+    const e = await entry({ payment: 'seen', expires_at: iso(14 * DAY) });
+    chain = both([dust(e.address, 1, TIP)]);
     expect(await poll(e.id)).toBe('checked');
-    expect((await row(e.id)).payment).toBe('paid');
+    expect((await row(e.id)).payment).toBe('awaiting');
+  });
+
+  it("a stranger's 5-dust transaction does not block withdrawal", async () => {
+    const e = await paid();
+    chain = both([{ ...e.tx, height: undefined }, dust(e.address)]);
+    expect(await poll(e.id)).toBe('checked');
+    expect((await row(e.id)).payment).toBe('reversed');
+  });
+
+  it('dropped outputs that could reach the minimum make the history incomplete: seen is kept', async () => {
+    const e = await entry({ payment: 'seen', expires_at: iso(14 * DAY) });
+    // Kept 4 × 2,400 = 9,600 < 10,000 <= 12,000 with the dropped one.
+    chain = both([dust(e.address, 2_400)]);
+    expect(await poll(e.id)).toBe('checked');
+    expect(await row(e.id)).toMatchObject({ payment: 'seen', mempool_sats: 9_600 });
   });
 
   it('a reply over the byte cap is pending; one just under it is read', async () => {

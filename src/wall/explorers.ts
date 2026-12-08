@@ -6,7 +6,8 @@ export type Explorer = 'mempool' | 'blockstream';
 export const BASES: Record<Explorer, string> = { mempool: 'https://mempool.space/api', blockstream: 'https://blockstream.info/api' };
 
 export type Output = { txid: string; vout: number; value: number; confirmed: boolean; block_height: number | null; block_hash: string | null };
-export type View = { tip_height: number; tip_hash: string; complete: boolean; outputs: Output[] };
+/** `dropped`: the sats of outputs past a transaction's PER_TX largest, left out of `outputs` (poll.ts weighs them). */
+export type View = { tip_height: number; tip_hash: string; complete: boolean; outputs: Output[]; dropped: { confirmed: number; mempool: number } };
 export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 
 /** The seam tests replace, so they never reach the network. */
@@ -27,7 +28,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const PAGE = 25;
 const MEMPOOL_PAGE = 50;
 const EXTRA_PAGES = 2;
-/** Outputs kept from one transaction paying the address; any more and the history counts as cut off. */
+/** Outputs kept from one transaction paying the address: its largest, ties to the lower vout, so the same few every time. */
 const PER_TX = 4;
 /** A reply longer than this (2 MiB) is a failed fetch, so one huge reply cannot exhaust the Worker's memory. */
 export const MAX_BODY = 2 * 1024 * 1024;
@@ -97,7 +98,7 @@ function tip(run: Run, explorer: Explorer) {
   return t;
 }
 
-type Tx = { txid: string; confirmed: boolean; outputs: Output[]; capped: boolean };
+type Tx = { txid: string; confirmed: boolean; outputs: Output[]; dropped: number };
 
 /** One page of Esplora transactions, the address's outputs kept; null when anything in it is malformed. */
 function parse(text: string, address: string): Tx[] | null {
@@ -127,7 +128,7 @@ function parse(text: string, address: string): Tx[] | null {
       }
     }
     outputs.sort((a, b) => b.value - a.value || a.vout - b.vout);
-    txs.push({ txid, confirmed, outputs: outputs.slice(0, PER_TX), capped: outputs.length > PER_TX });
+    txs.push({ txid, confirmed, outputs: outputs.slice(0, PER_TX), dropped: outputs.slice(PER_TX).reduce((n, o) => n + o.value, 0) });
   }
   return txs;
 }
@@ -153,9 +154,10 @@ export async function observe(run: Run, explorer: Explorer, address: string): Pr
     all.push(...page);
     chain = page.filter((tx) => tx.confirmed);
   }
-  if (all.some((tx) => tx.capped)) complete = false;
+  const dropped = { confirmed: 0, mempool: 0 };
+  for (const tx of new Map(all.map((tx) => [tx.txid, tx])).values()) dropped[tx.confirmed ? 'confirmed' : 'mempool'] += tx.dropped;
   // The same outpoint twice in one reply is one output.
   const outputs = new Map<string, Output>();
   for (const o of all.flatMap((tx) => tx.outputs)) outputs.set(`${o.txid}:${o.vout}`, o);
-  return { tip_height: t.height, tip_hash: t.hash, complete, outputs: [...outputs.values()] };
+  return { tip_height: t.height, tip_hash: t.hash, complete, outputs: [...outputs.values()], dropped };
 }

@@ -146,13 +146,28 @@ function cover(view: View, landlord: Landlord[], tip: number, counted: (o: Outpu
   };
 }
 
+/**
+ * Whether `v` is whole for the sums next() and withdrawal compare with MIN_SATS (all sats, and confirmed sats; `f` is
+ * cover()'s figures): the explorer's own `complete`, unless the sats it dropped past a transaction's largest outputs
+ * could carry one of those sums across MIN_SATS. Otherwise the decision is the same with or without them, so a
+ * stranger's dust cannot freeze an entry. Gone-marking stays safe on such a view: a transaction's kept outputs are
+ * always the same few, so a dropped output is never stored and never needs marking.
+ */
+const whole = (v: View, f: { confirmed: number; mempool: number }) =>
+  v.complete &&
+  ![
+    [f.confirmed + f.mempool, v.dropped.confirmed + v.dropped.mempool],
+    [f.confirmed, v.dropped.confirmed],
+  ].some(([kept, more]) => kept < MIN_SATS && kept + more >= MIN_SATS);
+
 type Decided = { coverage: Coverage; matched: Set<string>; seen: Set<string> | null; second: View | null };
 
 /** §5.1 and §6.2: the primary's figures, and the second's agreement when the primary's view would allow paid, final or reversed. */
 async function decide(run: Run, c: Claimed, primary: View, landlord: Landlord[]): Promise<Decided | 'spent'> {
   const p = cover(primary, landlord, primary.tip_height);
-  const base: Coverage = { qualifying: null, deep: null, withdrawn: false, confirmed: p.confirmed, mempool: p.mempool, complete: primary.complete };
-  const ask = c.payment === 'paid' ? p.deep >= MIN_SATS || (primary.complete && p.confirmed < MIN_SATS) : p.confirmed >= MIN_SATS;
+  const complete = whole(primary, p);
+  const base: Coverage = { qualifying: null, deep: null, withdrawn: false, confirmed: p.confirmed, mempool: p.mempool, complete };
+  const ask = c.payment === 'paid' ? p.deep >= MIN_SATS || (complete && p.confirmed < MIN_SATS) : p.confirmed >= MIN_SATS;
   const none = { coverage: base, matched: new Set<string>(), seen: null, second: null };
   if (!ask) return none;
   const second = await observe(run, SECOND, c.address);
@@ -167,9 +182,11 @@ async function decide(run: Run, c: Claimed, primary: View, landlord: Landlord[])
   // Final only where the second agrees on the height too, counted from the lower of the two tips.
   const tip = Math.min(primary.tip_height, second.tip_height);
   const q = cover(primary, landlord, tip, match, (o) => match(o) && theirs.get(key(o))!.block_height === o.block_height);
-  const withdrawn = primary.complete && second.complete && p.confirmed < MIN_SATS && cover(second, landlord, second.tip_height).confirmed < MIN_SATS;
+  const s = cover(second, landlord, second.tip_height);
+  const both = complete && whole(second, s);
+  const withdrawn = both && p.confirmed < MIN_SATS && s.confirmed < MIN_SATS;
   // Outpoints either complete view still shows; anything else of the address's has gone (only when both are complete).
-  const seen = primary.complete && second.complete ? new Set([...primary.outputs, ...second.outputs].map(key)) : null;
+  const seen = both ? new Set([...primary.outputs, ...second.outputs].map(key)) : null;
   return { coverage: { ...base, qualifying: q.confirmed, deep: q.deep, withdrawn }, matched, seen, second };
 }
 
