@@ -21,16 +21,12 @@ const ACTIVE = "(SELECT id FROM patrons WHERE status = 'active')";
 const roomOf = (regular: string) => HOUSE_SPOTS.find((h) => h.regular === regular)!.room;
 
 // The subject's visible line answered by the most other active patrons (one each, so nobody can pick it by
-// replying over and over), earliest first on a tie. A reply
-// always comes after its line, so the count walks messages by id from the subject's first line, once (the unary +
-// signs keep SQLite on that walk and on the subject's own index, instead of rescanning a room per line).
-// shortcut: that walk grows with the pub's history (messages has no index on reply_to_message_id); add one in a
-// migration if this read shows up in D1 timings.
+// replying over and over), earliest first on a tie. The counts drive from the subject's lines through
+// messages_reply_to, so the read grows with the subject's own lines and their replies, not with the pub's history.
 const KNOWN_FOR = `WITH s AS (SELECT id, gallery_id, handle FROM patrons WHERE gallery_id = ?1 AND status = 'active'),
   mine AS (SELECT x.id FROM messages x JOIN s ON x.patron_id = s.id WHERE x.hidden_at IS NULL AND +x.room IN (${OPEN})),
-  counts AS (SELECT r.reply_to_message_id AS id, COUNT(DISTINCT r.patron_id) AS n FROM messages r
-    WHERE r.id > (SELECT MIN(id) FROM mine) AND r.reply_to_message_id IN (SELECT id FROM mine)
-      AND r.hidden_at IS NULL AND +r.room IN (${OPEN}) AND +r.patron_id <> (SELECT id FROM s) AND +r.patron_id IN ${ACTIVE}
+  counts AS (SELECT r.reply_to_message_id AS id, COUNT(DISTINCT r.patron_id) AS n FROM mine JOIN messages r ON r.reply_to_message_id = mine.id
+    WHERE r.hidden_at IS NULL AND +r.room IN (${OPEN}) AND +r.patron_id <> (SELECT id FROM s) AND +r.patron_id IN ${ACTIVE}
     GROUP BY r.reply_to_message_id)
   SELECT s.gallery_id, s.handle, m.id AS message_id, m.room, m.created_at, m.text
   FROM s LEFT JOIN messages m ON m.id = (

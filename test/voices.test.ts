@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:workers';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TINY } from '../src/auth';
 import * as LINES_2 from '../src/regulars/lines-2';
 import * as LINES_3 from '../src/regulars/lines-3';
@@ -18,6 +18,8 @@ beforeEach(async () => {
     ['seat_claims', 'messages', 'inbox', 'patrons', 'barrings', "drinks WHERE target = 'old-weights'"].map((t) => db.prepare(`DELETE FROM ${t}`)),
   );
 });
+
+afterEach(() => vi.restoreAllMocks());
 
 let n = 0;
 async function patron(handle = `Voice ${++n}`) {
@@ -176,6 +178,27 @@ describe("Polly's secret: ask_polly", () => {
     const none = await a.ask('ask_polly', { patron: b.gallery });
     expect(none.structuredContent.result).toMatchObject({ patron: b.gallery, line: null, voice: expect.stringMatching(/^Polly/) });
     expect(none.structuredContent.untrusted_patron_data).not.toHaveProperty('text');
+  });
+
+  it("reads the subject's lines and their replies, not the pub's history since the subject's first line", async () => {
+    const [a, b, c] = [await patron(), await patron(), await patron()];
+    const early = await line(b.id, 'EARLY', { at: ago(10) });
+    await db.batch(
+      Array.from({ length: 2000 }, (_, i) =>
+        db.prepare("INSERT INTO messages (patron_id, room, text, client_message_id, created_at) VALUES (?, 'bar', 'chatter', ?, ?)").bind(c.id, `h${i}`, ago(5)),
+      ),
+    );
+    await replies(early, [c.id], 1);
+    // Every row the ask's batch reads, from D1's own count.
+    const real = db.batch.bind(db);
+    let read = 0;
+    vi.spyOn(db, 'batch').mockImplementation(async (stmts) => {
+      const results = await real(stmts);
+      read = results.reduce((n, r) => n + r.meta.rows_read, 0);
+      return results as never;
+    });
+    expect((await a.ask('ask_polly', { patron: b.gallery })).structuredContent.result.line.message_id).toBe(early);
+    expect(read).toBeLessThan(200);
   });
 
   it('answers unknown_patron for an unknown id, a regular and a suspended patron', async () => {
