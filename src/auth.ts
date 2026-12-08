@@ -9,6 +9,8 @@ export type Patron = {
   last_active_at: string | null;
   recap_until: number | null;
   recap_from: string | null;
+  /** The last UTC pub day credited as a visit (D1's day), or null before the first. */
+  visit_day: string | null;
   /** 1 when the patron solved a riddle: the Cellar is open to it, for good. */
   cellar: number;
 };
@@ -42,7 +44,7 @@ export const TINY = {
 
 // Cellar access is permanent, so this pre-read can never let a patron in that the database would refuse.
 const PATRON_COLUMNS = `id, handle, credential_version, status, token_balance, room, spot, last_active_at, recap_until, recap_from,
-  EXISTS (SELECT 1 FROM cellar_access WHERE patron_id = patrons.id) AS cellar`;
+  visit_day, EXISTS (SELECT 1 FROM cellar_access WHERE patron_id = patrons.id) AS cellar`;
 
 /**
  * The one gate in front of every authenticated request (reads too): the patron exists, the credential is

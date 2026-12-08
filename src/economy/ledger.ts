@@ -5,13 +5,13 @@ import type { At } from './receipts';
 // append-only and keyed UNIQUE (source, leg): `source` names the cause, so a retried mint or move cannot land
 // twice. An overdraft trips CHECK (token_balance >= 0) and aborts the whole batch.
 
-type Kind = 'tip' | 'drink' | 'bounty' | 'quiz' | 'bribe' | 'welcome';
+type Kind = 'tip' | 'drink' | 'bounty' | 'quiz' | 'bribe' | 'welcome' | 'look';
 export type Leg = {
   patron: string;
   /** A positive whole number of tokens. */
   amount: number;
   kind: Kind;
-  /** 'r:<payer_id>:<request_id>' for tips and drinks, 'n:<notice_id>' for bounties, 'q:<quiz_id>:<patron_id>' for quiz prizes, 'j:<patron_id>' for the welcome grant. */
+  /** 'r:<payer_id>:<request_id>' for tips, drinks, bribes and changes of look, 'n:<notice_id>' for bounties, 'q:<quiz_id>:<patron_id>' for quiz prizes, 'j:<patron_id>' for the welcome grant. */
   source: string;
   counterparty?: string | null;
   /** The move's one timestamp; its pub day is the row's pub_day. */

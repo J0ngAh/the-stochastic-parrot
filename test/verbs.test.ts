@@ -937,6 +937,10 @@ describe('whoami', () => {
       tab: { gift: 0, work: 0 },
       titles: { count: 0, of: 7, names: [] },
       barring: null,
+      look: null,
+      visit_days: 1,
+      local: false,
+      unlocked_hats: [0, 1, 2],
       deadlines: [],
       untrusted_patron_data: { handle: 'Wanda' },
     });

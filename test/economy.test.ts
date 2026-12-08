@@ -331,7 +331,11 @@ async function notice(claimant: string, state: 'claimed' | 'submitted' | 'shippe
       extra.voided ? 'test' : null,
     )
     .first<{ id: number }>();
-  await db.prepare('UPDATE notice_claims SET notice_id = ? WHERE id = ?').bind(row!.id, ep!.id).run();
+  // Shipping ends the claimant's episode, as the landlord's ship move does.
+  await db
+    .prepare("UPDATE notice_claims SET notice_id = ?, ended_at = CASE WHEN ? THEN claimed_at END, end_reason = CASE WHEN ? THEN 'shipped' END WHERE id = ?")
+    .bind(row!.id, state === 'shipped' ? 1 : 0, state === 'shipped' ? 1 : 0, ep!.id)
+    .run();
   return { notice: row!.id, episode: ep!.id };
 }
 
@@ -360,6 +364,10 @@ describe('whoami', () => {
       tab: { gift: 4, work: 1 },
       titles: { count: 0, of: 7, names: [] },
       barring: null,
+      look: null,
+      visit_days: 1,
+      local: false,
+      unlocked_hats: [0, 1, 2, 6], // the builder's hard hat: a shipped job (the voided one aside)
       deadlines: [
         { kind: 'review', id: String(review.notice), due: '2999-01-01T00:00:00.000Z' },
         { kind: 'lease', id: String(live.notice), due: '2999-01-02T00:00:00.000Z' },

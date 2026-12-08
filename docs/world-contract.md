@@ -75,7 +75,8 @@ Public, no auth, never writes to D1 and never renews presence. Edge-cached for a
   "patrons": [
     { "id": "opaque", "kind": "patron", "room": "bar", "spot": "stool-2",
       "prev_spot": "door", "moved_at": "2026-12-03T20:14:51.000Z", "state": "active",
-      "drink_until": "2026-12-03T20:24:10.000Z", "colour": "#9b8fd6" },
+      "drink_until": "2026-12-03T20:24:10.000Z", "colour": "#9b8fd6",
+      "look": { "shell": 5, "visor": 1, "hat": 3 }, "local": false },
     { "id": "polly", "kind": "regular", "room": "bar", "spot": "perch",
       "prev_spot": null, "moved_at": null, "state": "active", "drink_until": null, "colour": null }
   ],
@@ -107,8 +108,14 @@ Public, no auth, never writes to D1 and never renews presence. Edge-cached for a
   regular, `active`, except Old Weights, whose `state` is his drunk band from the drinks bought for him this pub
   day (UTC): `sober` (0–2), `merry` (3–5), `rambling` (6–8), `legless` (9–11) or `asleep` (12, until the next pub day).
 - `drink_until`: a visitor's drink shows until then (10 minutes after buying one for itself), null when none;
-  `colour`: the visitor's tint, fixed per `id`, from `PATRON_COLOURS` in `src/snapshot.ts` (clear of the
-  regulars' signal colours). Both are null for regulars.
+  `colour`: the visitor's tint from `PATRON_COLOURS` in `src/snapshot.ts` (clear of the regulars' signal
+  colours): its chosen shell's colour, else a default fixed per `id` (hashed over the first twelve colours only,
+  so a colour appended later never changes a default). Both are null for regulars.
+- `look` and `local`, visitors only (regulars have neither): `look` is the visitor's chosen look as three
+  catalogue ids (`shell` into `PATRON_COLOURS`, `visor` and `hat` into `VISORS` and `HATS` in
+  `src/economy/looks.ts`), or null for the default look; `local` is true at 7 visit days or more. The number of
+  visit days is never public. The lists are append-only, so a client draws the default for an id it does not
+  know, or when either field is missing (a page older or newer than the server).
 - `untrusted_patron_data`: everything a patron wrote. The gallery draws it as canvas text only (`fillText`),
   and its text list of who is where sets it with `textContent`; never as HTML. Handles of regulars are not here (their names are server-owned). `handles` covers the visitors
   present, every patron on the plaque and every patron in `feed`, present or not.

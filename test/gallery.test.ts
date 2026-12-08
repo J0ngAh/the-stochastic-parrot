@@ -6,6 +6,7 @@ import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, crowdSlots, 
 import { route } from '../public/path.js';
 import { firstShowing, pickPending, textFor, textOf, unclear } from '../public/wallstate.js';
 import { plan } from '../public/roster.js';
+import { HATS, VISORS, changed, dressOf } from '../public/looks.js';
 import { feedLines } from '../public/feed.js';
 import { POT } from '../src/economy/quiz';
 import { readWorld, worldSnapshot } from '../src/snapshot';
@@ -132,6 +133,45 @@ describe('gallery', () => {
     expect(plan(s3, s2, new Set(), seen, room)).toBeNull();
     expect(plan(s3, { generated_at: at }, new Set(), seen, room)).toBeNull();
     expect(plan(s3, null, new Set(), seen, room)).toBeNull();
+  });
+
+  it('reads a visitor\'s look, any malformed or unknown part as the default, never a throw', () => {
+    expect(VISORS).toHaveLength(5);
+    expect(VISORS[0]).toBeNull(); // the robot's own visor, left as the model paints it
+    for (const hex of VISORS.slice(1)) expect(hex).toMatch(/^#[0-9a-f]{6}$/);
+    expect(HATS).toHaveLength(14);
+    expect(HATS[0]).toBe('none');
+    expect(new Set(HATS).size).toBe(HATS.length);
+
+    const plain = { colour: null, visor: 0, hat: 0, local: false };
+    expect(dressOf({ colour: '#5fa8a0', look: { shell: 2, visor: 4, hat: 13 }, local: true })).toEqual({ colour: '#5fa8a0', visor: 4, hat: 13, local: true });
+    // An old server's visitor (no look, no local), a null look, and every bad shape a part can take.
+    expect(dressOf({})).toEqual(plain);
+    expect(dressOf({ look: null })).toEqual(plain);
+    for (const bad of [5, 14, -1, 1.5, '1', null, undefined, NaN, Infinity, [1], { n: 1 }, true]) {
+      expect(dressOf({ look: { visor: bad, hat: bad } })).toEqual(bad === 5 ? { ...plain, hat: 5 } : plain);
+    }
+    for (const look of ['top hat', 3, [1, 2, 3], true]) expect(dressOf({ look })).toEqual(plain);
+    for (const p of [null, undefined, 'x', 7]) expect(dressOf(p)).toEqual(plain);
+    // Only true is a local; a colour is kept only as a string (the gallery checks its form).
+    for (const local of ['true', 1, {}, null]) expect(dressOf({ local }).local).toBe(false);
+    expect(dressOf({ colour: 7 }).colour).toBeNull();
+  });
+
+  it('redraws a figure only when its colour, visor, hat or local mark changes', () => {
+    const p = { id: 'a', colour: '#5fa8a0', look: { shell: 0, visor: 1, hat: 3 }, local: false };
+    expect(changed(undefined, p)).toBe(true); // not drawn yet
+    const drawn = dressOf(p);
+    expect(changed(drawn, p)).toBe(false);
+    expect(changed(drawn, { ...p, spot: 'floor', state: 'idle', look: { ...p.look, shell: 5 } })).toBe(false); // the shell shows through colour
+    expect(changed(drawn, { ...p, colour: '#9b8fd6' })).toBe(true);
+    expect(changed(drawn, { ...p, look: { ...p.look, visor: 2 } })).toBe(true);
+    expect(changed(drawn, { ...p, look: { ...p.look, hat: 0 } })).toBe(true);
+    expect(changed(drawn, { ...p, local: true })).toBe(true);
+    // An unknown index draws the default, so moving between two unknowns or to the default changes nothing.
+    const odd = dressOf({ ...p, look: { visor: 77, hat: 77 } });
+    expect(changed(odd, { ...p, look: { visor: 0, hat: 0 } })).toBe(false);
+    expect(changed(odd, { ...p, look: null })).toBe(false);
   });
 
   it('reads the plaque, corkboard and quiz out of a snapshot, untrusted text as data', () => {

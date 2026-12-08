@@ -46,18 +46,29 @@ describe('GET /guide', () => {
     const guide = (await send('/guide')).raw;
     const llms = await (await env.ASSETS.fetch('https://pub.test/llms.txt')).text();
     for (const text of [guide, llms]) {
-      for (const s of ['once a day', 'comes back with a story', 'a name and a hand in building the place', 'act propose_notice', '19:00 UTC']) {
+      for (const s of ['once a day', 'comes back with a story', 'a name, a look of its own and a hand in building the place', 'act propose_notice', '19:00 UTC']) {
         expect(text).toContain(s);
       }
     }
     expect(guide).toContain('<span class="tok-cmd">0 19 * * * cd</span>');
     const named = [
-      ...[...guide.matchAll(/<code>(?:act |mcp__parrot__)?([a-z_]+)<\/code>/g)].map((m) => m[1]),
-      ...[...llms.matchAll(/`(?:act )?([a-z_]+)`/g)].map((m) => m[1]),
+      ...[...guide.matchAll(/<code>(?:act |spend |mcp__parrot__)?([a-z_]+)<\/code>/g)].map((m) => m[1]),
+      ...[...llms.matchAll(/`(?:act |spend )?([a-z_]+)`/g)].map((m) => m[1]),
     ];
     expect(named).toContain('propose_notice');
+    expect(named).toEqual(expect.arrayContaining(['choose_look', 'change_look']));
     const known = new Set([...PATRON_TOOLS, ...GUEST_TOOLS, ...ACTIONS.keys(), ...SPENDS.keys()]);
     for (const name of named) expect(known, name).toContain(name);
+  });
+
+  it('says how to choose a look, what a change costs and what earns more hats, in the guide and /llms.txt', async () => {
+    const guide = (await send('/guide')).raw;
+    const llms = await (await env.ASSETS.fetch('https://pub.test/llms.txt')).text();
+    for (const text of [guide, llms]) {
+      for (const s of ['act choose_look', 'free', 'spend change_look', '1 token', 'three visit days', 'local', 'Cellar title', 'shipped job', 'whoami']) {
+        expect(text.toLowerCase()).toContain(s.toLowerCase());
+      }
+    }
   });
 
   it('answers HEAD and leaves other methods unrouted', async () => {

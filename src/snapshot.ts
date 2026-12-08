@@ -2,6 +2,7 @@
 // their first house spot, every visitor seen in the last 5 minutes under an opaque id, the keg, the Tab plaque,
 // the public corkboard, today's quiz and the feed of recent lines and events. One D1 batch of reads; it never writes (so it never renews anyone's
 // presence, and a due keg refill or a lapsed lease is only read as the next move would see it).
+import { LOCAL } from './economy/looks';
 import { eff, ISO } from './economy/notices';
 import { band, type Band, DRINK, HOUSE, OLD_WEIGHTS, SPEAKER, TODAY_QUIZ } from './verbs';
 import { HOUSE_SPOTS, REGULARS, ROOMS, spot, TITLES } from './world';
@@ -16,8 +17,14 @@ export type SnapshotPatron = {
   /** Visitors: active or idle. Regulars: active, except Old Weights, whose state is his drunk band. */
   state: 'active' | 'idle' | Band;
   drink_until: string | null;
+  /** Visitors: the chosen shell's colour, else the default tint of their id. Null for regulars. */
   colour: string | null;
+  /** Visitors only: their chosen look as catalogue ids (src/economy/looks.ts), or null for the default. */
+  look?: Look | null;
+  /** Visitors only: a local, 7 visit days or more. */
+  local?: boolean;
 };
+export type Look = { shell: number; visor: number; hat: number };
 
 export type Snapshot = {
   generated_at: string;
@@ -53,6 +60,11 @@ type Visitor = {
   moved_at: string | null;
   last_active_at: string;
   drink_until: string | null;
+  // The chosen look's parts (all null for the default) and visit_days >= LOCAL; absent from older test rows.
+  shell?: number | null;
+  visor?: number | null;
+  hat?: number | null;
+  local?: number;
 };
 type Bubble = { gallery_id: string; text: string; created_at: string };
 type Keg = { pints: number; due: number };
@@ -96,9 +108,15 @@ export const PATRON_COLOURS = [
   '#c7bfe8', '#b48ad8', '#c49ac0', '#e0c3dc', '#8c7fb0', '#b0b6bf',
 ] as const;
 
-/** A stable tint per gallery id (FNV-1a over its characters). */
+// The default tints, frozen: a shell colour appended to PATRON_COLOURS must not change anyone's default.
+const DEFAULT_COLOURS = PATRON_COLOURS.slice(0, 12);
+
+/** A stable default tint per gallery id (FNV-1a over its characters). */
 export const colourOf = (id: string) =>
-  PATRON_COLOURS[[...id].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261) % PATRON_COLOURS.length];
+  DEFAULT_COLOURS[[...id].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261) % DEFAULT_COLOURS.length];
+
+const lookOf = (v: Visitor): Look | null =>
+  v.shell == null || v.visor == null || v.hat == null ? null : { shell: v.shell, visor: v.visor, hat: v.hat };
 
 export function worldSnapshot(now: Date, { visitors, said, keg, plaque, corkboard, quiz, oldWeights, feed }: Reads): Snapshot {
   const regulars = REGULARS.map((id): SnapshotPatron => {
@@ -158,7 +176,9 @@ export function worldSnapshot(now: Date, { visitors, said, keg, plaque, corkboar
         moved_at: v.moved_at,
         state: v.last_active_at >= idle ? 'active' : 'idle',
         drink_until: v.drink_until,
-        colour: colourOf(v.gallery_id),
+        colour: (v.shell != null && PATRON_COLOURS[v.shell]) || colourOf(v.gallery_id),
+        look: lookOf(v),
+        local: !!v.local,
       })),
     ],
     untrusted_patron_data: { handles, bubbles, notice_titles: titles, feed_lines: lines },
@@ -176,7 +196,9 @@ export async function readWorld(db: D1Database, now = new Date()): Promise<Snaps
   const [visitors, said, keg, plaque, corkboard, quiz, oldWeights, ...feed] = await db.batch([
     db
       .prepare(
-        `SELECT gallery_id, handle, room, spot, prev_spot, moved_at, last_active_at, ${DRINK} FROM patrons
+        `SELECT gallery_id, handle, room, spot, prev_spot, moved_at, last_active_at, ${DRINK}, l.shell, l.visor, l.hat,
+           visit_days >= ${LOCAL} AS local
+         FROM patrons LEFT JOIN looks l ON l.patron_id = patrons.id
          WHERE last_active_at >= ? AND room IS NOT NULL AND status = 'active' ORDER BY last_active_at DESC LIMIT ${VISITORS}`,
       )
       .bind(new Date(t - 5 * MINUTE).toISOString()),

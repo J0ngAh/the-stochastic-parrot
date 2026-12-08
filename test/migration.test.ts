@@ -1,8 +1,10 @@
 import { applyD1Migrations } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { RECONCILE } from '../src/economy/ledger';
 
-// Migrations 0005 and 0008 rebuild the inbox for new kinds (0008 also rebuilds token_txs). These build an older
+// Migrations 0005 and 0008 rebuild the inbox for new kinds (0008, 0009 and 0010 also rebuild token_txs; 0010 adds
+// the visit-day columns to patrons and 0011 backfills them). These build an older
 // database in SCRATCH_DB, fill and prune it, apply the rest, and check that every row survives and that the first
 // new id lands above every acknowledged or pinned id.
 
@@ -177,7 +179,10 @@ describe('migration 0008 rebuilds', () => {
   }
 
   const KEPT = ['patrons', 'token_txs', 'inbox', 'receipts', 'drinks', 'wall_addresses', 'wall_entries', 'wall_outputs', 'wall_explorer_backoff'];
-  const ADDED = ['ordinal', 'tip_notice_id', 'free']; // drinks columns 0008 adds, checked on their own
+  // Columns added since 0007, checked on their own: drinks' from 0008, patrons' visit days from 0010 (backfilled by 0011).
+  const ADDED = ['ordinal', 'tip_notice_id', 'free', 'visit_day', 'visit_days'];
+  // SQLite appends an added column's definition to the table's CREATE text; take 0010's two back out to compare.
+  const VISIT_COLUMNS = ', visit_day TEXT, visit_days INTEGER NOT NULL DEFAULT 0)';
   /** Every pre-existing column of every row the migration must keep, as SQLite's quote() (type and bytes), in
    * rowid order, plus the Wall's and patrons' schema. */
   async function dump() {
@@ -190,8 +195,10 @@ describe('migration 0008 rebuilds', () => {
       out[t] = (await db.prepare(sql).all()).results;
     }
     out.schema = (
-      await db.prepare("SELECT type, name, sql FROM sqlite_master WHERE tbl_name LIKE 'wall_%' OR tbl_name = 'patrons' ORDER BY name").all()
-    ).results;
+      await db
+        .prepare("SELECT type, name, sql FROM sqlite_master WHERE tbl_name LIKE 'wall_%' OR tbl_name = 'patrons' ORDER BY name")
+        .all<{ type: string; name: string; sql: string | null }>()
+    ).results.map((o) => (o.name === 'patrons' && o.sql?.endsWith(VISIT_COLUMNS) ? { ...o, sql: `${o.sql.slice(0, -VISIT_COLUMNS.length)})` } : o));
     return out;
   }
 
@@ -205,6 +212,11 @@ describe('migration 0008 rebuilds', () => {
     expect((before.wall_entries as unknown[]).length).toBe(2);
     await applyD1Migrations(db, env.TEST_MIGRATIONS);
     expect(await dump()).toEqual(before);
+    // The visit-day columns are the only change to patrons, backfilled from each one's receipt (and a's last active day).
+    expect((await db.prepare('SELECT id, visit_day, visit_days FROM patrons ORDER BY id').all()).results).toEqual([
+      { id: 'a', visit_day: '2026-12-04', visit_days: 1 },
+      { id: 'b', visit_day: '2026-12-04', visit_days: 1 },
+    ]);
 
     // The old self drink comes through with the new columns at their "nothing" values.
     expect(await db.prepare("SELECT ordinal, tip_notice_id, free FROM drinks WHERE request_id = 'd1'").first()).toEqual({
@@ -255,5 +267,108 @@ describe('migration 0008 rebuilds', () => {
     await applyD1Migrations(db, env.TEST_MIGRATIONS);
     expect(await dump()).toEqual(before);
     expect(await insertId("INSERT INTO inbox (recipient_id, kind, source_id, created_at) VALUES ('b', 'barred', 1, 't')")).toBe(6);
+  });
+});
+
+// Migration 0010 adds looks and the visit-day columns and rebuilds token_txs (kind 'look'); 0011 backfills visit
+// days. Built from 0009 with a ledger, an inbox tip pointing into it, and the traces a visit leaves.
+describe('migrations 0010 and 0011', () => {
+  beforeEach(() => buildBefore('0010'));
+
+  const run = (sql: string, ...binds: unknown[]) => db.prepare(sql).bind(...binds).run();
+  const at = (day: string, time = '10:00:00.000') => `2026-12-${day}T${time}Z`;
+
+  async function seed() {
+    // a visited on 01 to 06; b never called (it only received); c said one line on 01.
+    await run(
+      "INSERT INTO patrons (id, handle, handle_fold, key_digest, token_balance, last_active_at, room, spot) VALUES ('a', 'Ada', 'ada', 'd-a', 7, ?, 'bar', 'stool-1')",
+      at('06'),
+    );
+    await run("INSERT INTO patrons (id, handle, handle_fold, key_digest, token_balance) VALUES ('b', 'Bea', 'bea', 'd-b', 8)");
+    await run("INSERT INTO patrons (id, handle, handle_fold, key_digest, last_active_at) VALUES ('c', 'Cy', 'cy', 'd-c', ?)", at('01'));
+    const say = 'INSERT INTO messages (patron_id, room, text, client_message_id, created_at) VALUES (?, ?, ?, ?, ?)';
+    await run(say, 'a', 'bar', 'one', 'm1', at('01', '09:00:00.000'));
+    await run(say, 'a', 'bar', 'two', 'm2', at('01', '23:59:59.999'));
+    await run(say, 'a', 'bar', 'three', 'm3', at('02'));
+    await run(say, 'house:polly', 'bar', 'squawk', 'reply:1', at('03')); // a regular's line is nobody's visit
+    await run(say, 'c', 'bar', 'hello', 'm4', at('01'));
+    const receipt = "INSERT INTO receipts (patron_id, request_id, tool, terms, outcome, created_at) VALUES ('a', ?, ?, '{}', '{}', ?)";
+    await run(receipt, 'r1', 'act', at('02', '11:00:00.000'));
+    await run(receipt, 'r2', 'act', at('03'));
+    await run(receipt, 't1', 'tip_tokens', at('05'));
+    await run("INSERT INTO rounds (giver_id, pub_day, recipient_id, created_at) VALUES ('a', '2026-12-04', 'b', ?)", at('04'));
+    // Ledger: a bounty for a, b's welcome grant, and a's 3-token tip to b; b's inbox item points at the in leg.
+    const legs: [string, number, string, string, string, string | null, string][] = [
+      ['a', 10, 'bounty', 'n:1', 'mint', null, '01'],
+      ['b', 5, 'welcome', 'j:b', 'mint', null, '02'],
+      ['a', -3, 'tip', 'r:a:t1', 'out', 'b', '05'],
+      ['b', 3, 'tip', 'r:a:t1', 'in', 'a', '05'],
+    ];
+    for (const [patron, amount, kind, source, leg, cp, day] of legs) {
+      await run(
+        'INSERT INTO token_txs (patron_id, amount, kind, source, leg, counterparty_id, pub_day, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        patron, amount, kind, source, leg, cp, `2026-12-${day}`, at(day),
+      );
+    }
+    await run("INSERT INTO inbox (recipient_id, kind, source_id, created_at) VALUES ('b', 'tip', 4, ?)", at('05'));
+  }
+
+  const rows = async (table: string, cols = '*') => (await db.prepare(`SELECT ${cols} FROM ${table} ORDER BY rowid`).all()).results;
+  const PATRON_COLS =
+    'id, handle, handle_fold, key_digest, token_balance, last_active_at, room, spot, inbox_ack, recap_until, credential_version, status, gallery_id';
+
+  it('keeps the ledger, its key, index and inbox links, backfills visit days, and leaves patrons otherwise as they were', async () => {
+    await seed();
+    const before = { ledger: await rows('token_txs'), patrons: await rows('patrons', PATRON_COLS) };
+    await applyD1Migrations(db, env.TEST_MIGRATIONS.filter((m) => m.name < '0011'));
+    // The new code credits c's first visit after 0010 and before 0011: the backfill must leave it alone.
+    await run("UPDATE patrons SET visit_day = '2026-12-08', visit_days = 1 WHERE id = 'c'");
+    await applyD1Migrations(db, env.TEST_MIGRATIONS);
+
+    expect(await rows('token_txs')).toEqual(before.ledger);
+    expect(await rows('patrons', PATRON_COLS)).toEqual(before.patrons);
+    expect((await db.prepare(RECONCILE).all()).results).toEqual([]);
+    expect(await db.prepare("SELECT x.amount, x.leg, x.patron_id FROM inbox i JOIN token_txs x ON x.id = i.source_id WHERE i.kind = 'tip'").first()).toEqual({
+      amount: 3,
+      leg: 'in',
+      patron_id: 'b',
+    });
+    // a: lines on 01 and 02, receipts on 02, 03 and 05, a round on 04, last active 06; the house line and b's
+    // incoming tip, round and grant count for nobody.
+    expect((await db.prepare('SELECT id, visit_day, visit_days FROM patrons ORDER BY id').all()).results).toEqual([
+      { id: 'a', visit_day: '2026-12-06', visit_days: 6 },
+      { id: 'b', visit_day: null, visit_days: 0 },
+      { id: 'c', visit_day: '2026-12-08', visit_days: 1 },
+    ]);
+    expect(await rows('looks')).toEqual([]);
+
+    // The rebuilt ledger takes 'look' at the next id, and keeps its CHECKs, key and index; no scaffolding is left.
+    const next = await db
+      .prepare("INSERT INTO token_txs (patron_id, amount, kind, source, leg, pub_day, created_at) VALUES ('a', -1, 'look', 'r:a:l1', 'out', 'd', 't') RETURNING id")
+      .first<{ id: number }>();
+    expect(next!.id).toBe(5);
+    await expect(
+      run("INSERT INTO token_txs (patron_id, amount, kind, source, leg, pub_day, created_at) VALUES ('a', 1, 'bogus', 's', 'mint', 'd', 't')"),
+    ).rejects.toThrow(/CHECK/);
+    await expect(
+      run("INSERT INTO token_txs (patron_id, amount, kind, source, leg, pub_day, created_at) VALUES ('b', 3, 'tip', 'r:a:t1', 'in', 'd', 't')"),
+    ).rejects.toThrow(/UNIQUE/);
+    expect((await db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'token_txs' AND sql IS NOT NULL").all()).results).toEqual([
+      { name: 'token_txs_patron' },
+    ]);
+    expect((await db.prepare("SELECT name FROM sqlite_master WHERE name LIKE '%\\_new' ESCAPE '\\'").all()).results).toEqual([]);
+  });
+
+  it('looks: one row per existing patron, three whole non-negative parts or none', async () => {
+    await seed();
+    await applyD1Migrations(db, env.TEST_MIGRATIONS);
+    const look = 'INSERT INTO looks (patron_id, shell, visor, hat, updated_at) VALUES (?, ?, ?, ?, ?)';
+    await run(look, 'a', 11, 4, 13, 't');
+    await expect(run(look, 'a', 0, 0, 0, 't')).rejects.toThrow(/UNIQUE/);
+    // No upper bound here: the catalogue (src/economy/looks.ts) checks it, so a new hat needs no table rebuild.
+    for (const [shell, visor, hat] of [[-1, 0, 0], [0, -1, 0], [0, null, 0], [0, 0, 1.5]]) {
+      await expect(run(look, 'b', shell, visor, hat, 't')).rejects.toThrow(/CHECK|NOT NULL/);
+    }
+    await expect(run(look, 'nobody', 0, 0, 0, 't')).rejects.toThrow(/FOREIGN KEY/);
   });
 });

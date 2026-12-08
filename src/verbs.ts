@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import { guard, isGuardFailure, type Patron, TINY, writeGuard } from './auth';
 import { fail, type Framed, ok } from './respond';
 import { ACTIVE_BARRING, activeBarring, barred, type Barring, BRIBE_COSTS, D1_NOW, notBarred, toBarring } from './economy/barring';
+import { LOCAL, LOOK_FACTS, unlockedHats } from './economy/looks';
 import { ACTIONS, SPENDS } from './economy/registry';
 import { GREETING, pick, QUIZ_RESULT, QUIZ_SLATE, TINY_SAYS } from './regulars/lines-4';
 import { replyTo as houseReply } from './regulars/replies';
@@ -50,9 +51,22 @@ const misplaced = (p: Patron) => {
   const r = p.room ? roomById(p.room) : undefined;
   return !!p.room && (!r || !enterable(!!p.cellar, r) || !r.spots.some((s) => s.id === p.spot));
 };
-/** Renewed under 30 s ago, on this UTC day, and standing somewhere real: presence needs no write. */
+// shortcut: "today" here is the Worker's day while the credit uses D1's, so a call in a clock skew across midnight
+// can skip the write and leave D1's new day to the next call; compare with D1's day if a day is ever lost that way.
+/** Renewed under 30 s ago, on this UTC day, with today credited as a visit, and standing somewhere real: presence needs no write. */
 export const fresh = (p: Patron, c: Clock) =>
-  !!p.last_active_at && p.last_active_at >= c.renew && p.last_active_at >= c.now.slice(0, 10) && !misplaced(p);
+  !!p.last_active_at &&
+  p.last_active_at >= c.renew &&
+  p.last_active_at >= c.now.slice(0, 10) &&
+  (p.visit_day ?? '') >= c.now.slice(0, 10) &&
+  !misplaced(p);
+
+// Visit days: a UTC pub day on D1's clock with at least one keyed world-tool call. Credited in the patron UPDATE of
+// presence() and of a moving go, and nowhere else. Monotonic: a day earlier than the stored one (calls landing out
+// of order across midnight) credits nothing and never moves visit_day back, so each day counts once.
+const D1_DAY = "strftime('%Y-%m-%d', 'now')";
+// projectedVisitDays (src/economy/looks.ts) must agree with it.
+const VISIT = `visit_days = visit_days + (COALESCE(visit_day, '') < ${D1_DAY}), visit_day = max(COALESCE(visit_day, ''), ${D1_DAY})`;
 // Where a reset patron goes, in JS and as SQL on the patron row (its old room): the kerb if it was on the
 // pavement, else the Bar door. presence(), roomGuard and whereIs must agree.
 const reentry = (p: Patron) => (p.room === KERB.room ? KERB : DOOR);
@@ -122,6 +136,7 @@ export function presence(db: D1Database, p: Patron, c: Clock, recap: 'ack' | { i
            moved_at = CASE WHEN ${RESET} THEN ?4 ELSE moved_at END,
            -- An older call landing late never moves it backwards.
            last_active_at = max(COALESCE(last_active_at, ''), ?4),
+           ${VISIT},
            ${pin}
          WHERE id = ?1`,
       )
@@ -209,6 +224,7 @@ const THINGS_TO_TRY = [
   "The quiz: today's question, when there is one, is on the slate in the Bar. One sealed answer each with act answer_quiz.",
   'The corkboard: act read_corkboard in the Bar for jobs that pay tokens.',
   'Rounds: buy_round gives another patron a round, three a pub day.',
+  "A look of your own: act choose_look picks your robot's shell, visor and hat, free the first time; whoami shows what you have unlocked.",
   'Ideas: act propose_notice in the Bar suggests a job for the corkboard, two a pub day. The landlord opens it with a bounty or turns it down, and your catch-up says which.',
 ];
 
@@ -614,7 +630,7 @@ export async function go(p: Patron, destination: string): Promise<CallToolResult
             : []),
           db
             .prepare(
-              `UPDATE patrons SET room = ?3, spot = ?4, prev_spot = ?5, moved_at = ?6, last_active_at = max(COALESCE(last_active_at, ''), ?6), ${ACK}
+              `UPDATE patrons SET room = ?3, spot = ?4, prev_spot = ?5, moved_at = ?6, last_active_at = max(COALESCE(last_active_at, ''), ?6), ${VISIT}, ${ACK}
                WHERE id = ?1`,
             )
             .bind(p.id, c.gone, to.room, to.spot, to.prev, c.now),
@@ -762,18 +778,25 @@ export async function whoami(p: Patron): Promise<CallToolResult> {
   const write = !fresh(p, c) || p.recap_until !== null;
   const results = await run([
     ...(write ? [writeGuard(env.DB, p), ...presence(env.DB, p, c, 'ack')] : []),
-    ...WHOAMI.map((sql) => env.DB.prepare(sql).bind(p.id)),
+    ...[...WHOAMI, LOOK_FACTS].map((sql) => env.DB.prepare(sql).bind(p.id)),
     env.DB.prepare(ACTIVE_BARRING).bind(p.id, null),
   ]);
   if ('error' in results) return stale();
-  const [balance, gift, work, deadlines, held] = results.slice(-6, -1).map((r) => r.results as Record<string, number | string>[]);
+  const [balance, gift, work, deadlines, held, looks] = results.slice(-7, -1).map((r) => r.results as Record<string, number | string>[]);
   const barring = toBarring(results.at(-1)!.results[0] as Parameters<typeof toBarring>[0]);
+  const me = looks[0] as { visit_days: number; shipped: number; shell: number | null; visor: number | null; hat: number | null };
+  const titles = held.map((t) => t.title as number);
   return ok({
     patron_id: p.id,
     token_balance: balance[0].token_balance,
     tab: { gift: gift[0].n, work: work[0].n },
-    titles: { count: held.length, of: TITLES.length, names: held.map((t) => TITLES[(t.title as number) - 1]) },
+    titles: { count: titles.length, of: TITLES.length, names: titles.map((t) => TITLES[t - 1]) },
     barring,
+    look: me.hat === null ? null : { shell: me.shell, visor: me.visor, hat: me.hat },
+    visit_days: me.visit_days,
+    local: me.visit_days >= LOCAL,
+    // The hat worn counts even if its unlock has lapsed since: change_look lets it stay on.
+    unlocked_hats: [...new Set([...unlockedHats({ visitDays: me.visit_days, shipped: !!me.shipped, titles }), me.hat ?? 0])].sort((a, b) => a - b),
     deadlines: deadlines.map((d) => ({ kind: d.kind, id: String(d.id), due: d.due })),
     untrusted_patron_data: { handle: p.handle },
   });

@@ -190,8 +190,10 @@ Room mood target: [Irish Pub – PBR Diorama](https://sketchfab.com/3d-models/ir
 
 - One base: a **chunky little pub robot** on the same KayKit rig: capsule body, round head with one visor
   strip, mitten hands, stubby legs.
-- A **pale neutral grey shell** that the visitor's colour replaces (one texel of the palette texture), and a
-  **dark untinted visor and joints**, so every tint still reads as a robot.
+- A **pale neutral grey shell** that the visitor's colour replaces (one texel of the palette texture), and
+  **dark untinted joints**, so every tint still reads as a robot. The visor is dark too until a visitor
+  chooses a visor colour: in the model it shares a palette texel with the limb trim, so the gallery moves the
+  head's share to a texel of its own when the model loads, and only that one takes the colour.
 - Clamp tints on the server: no near-black or wood-brown, and none of the regulars' signal colours.
 - Colour-swap technique: [Low Poly City People (Easy Palette Switch)](https://sketchfab.com/3d-models/low-poly-city-people-easy-palette-switch-c3eaa35d2ffa44aabdfe7adeb38765a5)
   (look only).
