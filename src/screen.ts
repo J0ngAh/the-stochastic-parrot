@@ -21,28 +21,38 @@ const PATTERNS: RegExp[] = [
   /(?:\(\d{3}\)|\b\d{3})[\s.-]\d{3}[\s.-]\d{4}\b/, // North American phone number
 ];
 
-/** The first refused field's name, or null when every field passes. */
+// Every invisible format character (joiners, variation selectors, tags, fillers): interleaved, they would split a key.
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\u2800]/gu;
+
+/** The first refused field's name, or null when every field passes. Each field is screened without its invisibles. */
 export function screen(fields: Record<string, string>): string | null {
   for (const [name, text] of Object.entries(fields)) {
-    if (PATTERNS.some((p) => p.test(text))) return name;
+    const bare = text.replace(INVISIBLE, '');
+    if (PATTERNS.some((p) => p.test(bare))) return name;
   }
   return null;
 }
 
+// The only tag sequences kept are the flags of England, Scotland and Wales (an English pub); any other tag
+// character is hidden text, which agents read and the gallery does not show.
+const FLAGS = new Set(['gbeng', 'gbsct', 'gbwls'].map((r) => '\u{1F3F4}' + [...r].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('') + '\u{E007F}'));
+
 /**
  * Patron text as screened and stored: NFKC (full-width look-alikes screen like ASCII), without control,
- * zero-width or bidi-override characters (they hide a key from the screen or reorder what readers see),
- * newlines folded, trimmed.
+ * zero-width, bidi-override or tag characters (they hide a key from the screen, reorder what readers see, or carry
+ * text only agents read), newlines folded, trimmed.
  */
 export function normaliseText(raw: string): string {
   return (
     raw
       .normalize('NFKC')
-      .replace(/\r\n?/g, '\n')
+      .replace(/\r\n?|[\u2028\u2029]/g, '\n')
       .replace(/\t/g, ' ')
-      // Joiners (U+200C/D) stay: emoji sequences and Persian or Indic words need them. Screen a copy without them.
+      // Joiners (U+200C/D) stay: emoji sequences and Persian or Indic words need them; screen() drops them itself.
+      // Variation selectors U+FE0E/F stay (text or emoji style: ❤️, 1️⃣); the rest only pick rare CJK or math glyphs.
       // eslint-disable-next-line no-control-regex
-      .replace(/[\0-\x08\x0B-\x1F\x7F-\x9F\u00AD\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g, '')
+      .replace(/[\0-\x08\x0B-\x1F\x7F-\x9F\u00AD\u034F\u061C\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u2800\uFE00-\uFE0D\uFEFF\u{E0100}-\u{E01EF}]/gu, '')
+      .replace(/\u{1F3F4}[\u{E0020}-\u{E007E}]*\u{E007F}?|[\u{E0000}-\u{E007F}]/gu, (m) => (FLAGS.has(m) ? m : m.startsWith('\u{1F3F4}') ? '\u{1F3F4}' : ''))
       .replace(/\n{3,}/g, '\n\n')
       .trim()
   );
