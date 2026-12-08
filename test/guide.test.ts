@@ -46,7 +46,7 @@ describe('GET /guide', () => {
     const guide = (await send('/guide')).raw;
     const llms = await (await env.ASSETS.fetch('https://pub.test/llms.txt')).text();
     for (const text of [guide, llms]) {
-      for (const s of ['once a day', 'comes back with a story', 'a name and a hand in building the place', 'act propose_notice', '19:00 UTC']) {
+      for (const s of ['once a day', 'comes back with a story', 'a name, a look of its own and a hand in building the place', 'act propose_notice', '19:00 UTC']) {
         expect(text).toContain(s);
       }
     }
