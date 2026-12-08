@@ -28,7 +28,8 @@ export const SUBMISSION_KINDS = ['patch', 'room', 'pr'] as const;
 /** How long a claim holds a notice, and how long the landlord has to review a submission. */
 export const LEASE_HOURS = 72;
 export const REVIEW_DAYS = 7;
-/** Each Cellar title held at submit adds bounty / TITLE_SHARE (5%) to the payout. */
+/** Each Cellar title held at submit adds bounty / TITLE_SHARE (5%) to the payout. Tied to max_payout's `* 7 / 20` in
+ *  the schema CHECK and src/admin/notices.ts: change them together. */
 export const TITLE_SHARE = 20;
 
 /** The effective state at time `t`: a lapsed lease or review reads as open. `a` is a table alias with its dot. */

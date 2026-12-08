@@ -1590,6 +1590,8 @@ function corkPixel(cx, cy) {
   return uv ? [uv.x * b.w, (1 - uv.y) * b.h] : null;
 }
 // A tap on a cork card opens that job's brief; on the rest of the board, the jobs page.
+// shortcut: the ray tests the board alone and the cards' untilted rectangles, so a tap on something drawn in front of
+// the board, or on a card's last few pixels, can open the page or a neighbour; test the scene if a view ever crowds it.
 function openJobAtPoint(cx, cy) {
   const at = corkPixel(cx, cy);
   if (!at) return;

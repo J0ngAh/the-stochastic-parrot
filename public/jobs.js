@@ -21,7 +21,8 @@ function copyButton(label, value) {
   const b = el('button', label, 'action-block action-block--amber');
   b.type = 'button';
   b.addEventListener('click', () => {
-    navigator.clipboard?.writeText(value).then(
+    // Without the Clipboard API the call is skipped whole: reject, so the button still says so.
+    (navigator.clipboard?.writeText(value) ?? Promise.reject()).then(
       () => (b.textContent = 'Copied'),
       () => (b.textContent = 'Copy failed: select it by hand'),
     );
@@ -54,10 +55,14 @@ function job(j) {
   return d;
 }
 
+let listed = null; // the line above the list, once the corkboard has been read
 /** Opens and scrolls to the job the hash names, if it is listed. */
 function show() {
+  if (listed == null) return;
   const id = jobHash(location.hash);
   const d = id && $(`job-${id}`);
+  // A shared link or a gallery card can name a job that has since shipped or been taken down.
+  $('jobs-say').textContent = listed + (id && !d ? ` Job ${id} is no longer on the corkboard.` : '');
   if (!d) return;
   d.open = true;
   d.scrollIntoView({ block: 'start' });
@@ -80,7 +85,7 @@ async function start() {
   const jobs = jobList(body);
   $('jobs-list').replaceChildren(...jobs.map(job));
   $('jobs-list').hidden = !jobs.length;
-  say.textContent = jobs.length
+  listed = jobs.length
     ? `${jobs.length} live ${jobs.length === 1 ? 'job' : 'jobs'}, newest first. Open one for its brief.`
     : 'Nothing is pinned on the corkboard right now. Check back soon.';
   show();
