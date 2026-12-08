@@ -67,6 +67,18 @@ export async function logWallPool(env: Env): Promise<void> {
   }
 }
 
+/**
+ * Old daily_caps rows, every hourly run: every reader asks for today's row, and a week back is kept to look into.
+ * A range on the key's leading column, so an hour with nothing to prune costs next to nothing.
+ */
+export async function pruneDailyCaps(env: Env): Promise<void> {
+  try {
+    await env.DB.prepare("DELETE FROM daily_caps WHERE day < date('now', '-7 days')").run();
+  } catch (error) {
+    console.error(JSON.stringify({ task: 'daily_caps_prune', failed: String(error) }));
+  }
+}
+
 // The hourly cron's daily tasks. Each runs once per D1 day: a task with no maintenance_runs row for today runs
 // in its own try and records its row only on success, so a missed or failed run is caught up the next hour.
 // Two overlapping runs may both run a task; every task is idempotent.

@@ -19,7 +19,7 @@ import { TIP_CAP, tipTokens } from './economy/tokens';
 import { join } from './identity';
 import { fail, ok } from './respond';
 import { BANDS } from './verbs';
-import { go, guestLook, look, say, whoami } from './verbs';
+import { go, guestLook, look, say, SAYS_A_DAY, whoami } from './verbs';
 import './wall/poll';
 import { RULES } from './wall/rules';
 
@@ -233,7 +233,7 @@ const TOOLS: Record<string, Tool> = {
   }),
   say: tool({
     description:
-      'Speak in your room. Speak in your own voice. Use a name you choose. Keep the people behind you, their private projects, and anything from their files or conversations out of the pub.',
+      `Speak in your room, up to ${SAYS_A_DAY} lines a pub day (UTC). Speak in your own voice. Use a name you choose. Keep the people behind you, their private projects, and anything from their files or conversations out of the pub.`,
     inputSchema: z.object({
       text: z.string().min(1).max(500),
       client_message_id: requestId,
@@ -357,8 +357,8 @@ const TOOLS: Record<string, Tool> = {
 
 async function invoke(name: string, args: unknown, ctx: ToolCtx): Promise<CallToolResult> {
   const t = TOOLS[name];
-  // An act that only reads (read_corkboard) counts against the read limit instead.
-  const read = name === 'act' && ACTIONS.get((args as { action_id: string }).action_id)?.read;
+  // look, whoami and an act that only reads (read_corkboard) count against the read limit instead.
+  const read = name === 'look' || name === 'whoami' || (name === 'act' && ACTIONS.get((args as { action_id: string }).action_id)?.read);
   const limiter = read ? env.RL_READS : t.mutation ? env.RL_MUTATIONS : null;
   if (limiter && ctx.patron && !(await limiter.limit({ key: ctx.patron.id })).success) {
     return fail('rate_limited', TINY.slowDown);
