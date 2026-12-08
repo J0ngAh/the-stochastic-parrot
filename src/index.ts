@@ -3,7 +3,7 @@ import { bearerKey, forbidden, gate, TINY, unauthorized, underDailyCap } from '.
 import { guidePage } from './guide';
 import { join, type Outcome, recover, rotate } from './identity';
 import { apiJobs, jobsPage } from './jobs';
-import { logWallPool, refreshPlaque, runDaily, runQuiz } from './maintenance';
+import { logWallPool, pruneDailyCaps, refreshPlaque, runDaily, runQuiz } from './maintenance';
 import { guestMcp, servePatron } from './mcp';
 import { isOAuthPath, oauthProvider } from './oauth';
 import { REPLY_CRON, runReplies } from './regulars/replies';
@@ -209,6 +209,7 @@ export default {
     await runQuiz(env);
     await refreshPlaque(env);
     await logWallPool(env);
+    await pruneDailyCaps(env);
     await runDaily(env);
   },
 } satisfies ExportedHandler<Env>;
