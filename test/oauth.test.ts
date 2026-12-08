@@ -5,6 +5,7 @@ import * as z from 'zod';
 import { registerAction } from '../src/economy/registry';
 import worker from '../src/index';
 import { sha256Hex } from '../src/auth';
+import { REFRESHES_A_DAY } from '../src/oauth';
 import { useSpeak } from '../src/regulars/replies';
 import { ok } from '../src/respond';
 import { BURST_MS, freshIp, freshMinute, postJson, rpc, seedPatron, send } from './helpers';
@@ -280,6 +281,29 @@ describe('OAuth bridge', () => {
     await send('/authorize', { ip: '2001:db8:7:2::5' });
     expect(await capCount(await ipKind('/authorize', '2001:db8:7:1'))).toBe(2);
     expect(await capCount(await ipKind('/authorize', '2001:db8:7:2'))).toBe(1);
+  });
+
+  it('caps refreshes per grant a day, retryably: the grant survives, other grants carry on', async () => {
+    const { id, key } = await patron();
+    const a = await connect(key);
+    const b = await connect(key);
+    let token = a.refreshToken;
+    for (let i = 0; i < REFRESHES_A_DAY; i++) {
+      const res = await refresh(a.clientId, token);
+      expect(res.status).toBe(200);
+      token = res.body.refresh_token;
+    }
+    const refused = await refresh(a.clientId, token);
+    expect(refused.status).toBe(429);
+    expect(refused.body.error).toBe('temporarily_unavailable');
+    expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect((await refresh(b.clientId, b.refreshToken)).status).toBe(200);
+
+    // A new day: the same token still refreshes (the refusal revoked nothing).
+    await env.DB.prepare("UPDATE daily_caps SET day = date('now', '-1 day') WHERE kind = ?").bind(`refresh:${token.split(':')[1]}`).run();
+    const again = await refresh(a.clientId, token);
+    expect(again.status).toBe(200);
+    expect((await whoami(again.body.access_token)).body.result.structuredContent.patron_id).toBe(id);
   });
 
   it('tells a header-less /mcp caller how to get a key, keeping the OAuth challenge', async () => {
