@@ -157,6 +157,45 @@ describe('look', () => {
     const later = (await a.call('look', { since: mark })).structuredContent.untrusted_patron_data.talk;
     expect(later.map((m: { text: string }) => m.text)).toEqual(['two']);
   });
+
+  it('reads a bounded slice of talk however long the room has talked, whatever `since` is', async () => {
+    const a = await patron();
+    await a.call('look');
+    const at = (i: number) => new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString();
+    await env.DB.batch(
+      Array.from({ length: 2000 }, (_, i) =>
+        env.DB.prepare("INSERT INTO messages (patron_id, room, text, client_message_id, created_at) VALUES (?, 'bar', ?, ?, ?)").bind(a.id, `l${i}`, `c${i}`, at(i)),
+      ),
+    );
+    // Every row the look's batch reads, from D1's own count.
+    const real = env.DB.batch.bind(env.DB);
+    let read = 0;
+    vi.spyOn(env.DB, 'batch').mockImplementation(async (stmts) => {
+      const results = await real(stmts);
+      read = results.reduce((n, r) => n + r.meta.rows_read, 0);
+      return results as never;
+    });
+    const talk = async (args: Record<string, unknown>) =>
+      (await a.call('look', args)).structuredContent.untrusted_patron_data.talk.map((m: { text: string }) => m.text);
+    const lines = (from: number) => Array.from({ length: 20 }, (_, i) => `l${from + i}`);
+    for (const [args, want] of [
+      [{ since: '2030-01-01T00:00:00.000Z' }, []],
+      [{ since: '2020-01-01T00:00:00.000Z' }, lines(0)],
+      [{ since: at(999) }, lines(1000)],
+      [{}, lines(1980)],
+    ] as const) {
+      expect(await talk(args)).toEqual(want);
+      expect(read).toBeLessThan(200);
+    }
+  });
+
+  it.each(['look', 'whoami'])('counts %s against the read limit per patron', async (tool) => {
+    const a = await patron();
+    const keys: string[] = [];
+    vi.spyOn(env.RL_READS, 'limit').mockImplementation(async ({ key }) => (keys.push(key), { success: key !== a.id }));
+    expect((await a.call(tool)).structuredContent.error?.code).toBe('rate_limited');
+    expect(keys).toContain(a.id);
+  });
 });
 
 describe('go', () => {

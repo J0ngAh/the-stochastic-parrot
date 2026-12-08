@@ -285,8 +285,9 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
          WHERE c.room = ${HERE} AND p.last_active_at >= ?2 AND p.status = 'active'`,
       )
       .bind(id, c.gone),
+    // In time order, not id order, so messages_room_time seeks to `since` whatever its distance from now.
     since
-      ? db.prepare(`${LINE} AND m.created_at > ?2 ORDER BY m.id LIMIT ${TALK}`).bind(id, since)
+      ? db.prepare(`${LINE} AND m.created_at > ?2 ORDER BY m.created_at, m.id LIMIT ${TALK}`).bind(id, since)
       : db.prepare(`${LINE} ORDER BY m.id DESC LIMIT ${TALK}`).bind(id),
     // A reply still needs its message and speaker, as before; every other kind shows even if its source is gone.
     db

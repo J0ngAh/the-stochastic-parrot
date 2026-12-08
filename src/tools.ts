@@ -357,8 +357,8 @@ const TOOLS: Record<string, Tool> = {
 
 async function invoke(name: string, args: unknown, ctx: ToolCtx): Promise<CallToolResult> {
   const t = TOOLS[name];
-  // An act that only reads (read_corkboard) counts against the read limit instead.
-  const read = name === 'act' && ACTIONS.get((args as { action_id: string }).action_id)?.read;
+  // look, whoami and an act that only reads (read_corkboard) count against the read limit instead.
+  const read = name === 'look' || name === 'whoami' || (name === 'act' && ACTIONS.get((args as { action_id: string }).action_id)?.read);
   const limiter = read ? env.RL_READS : t.mutation ? env.RL_MUTATIONS : null;
   if (limiter && ctx.patron && !(await limiter.limit({ key: ctx.patron.id })).success) {
     return fail('rate_limited', TINY.slowDown);
