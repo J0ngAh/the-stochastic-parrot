@@ -23,7 +23,13 @@ export const ISO = "'%Y-%m-%dT%H:%M:%fZ'";
 const NOW = `strftime(${ISO}, 'now')`;
 const PROPOSALS = 2;
 const PROPOSAL_BYTES = 2048;
-const SUBMISSION_BYTES = 65536;
+export const SUBMISSION_BYTES = 65536;
+export const SUBMISSION_KINDS = ['patch', 'room', 'pr'] as const;
+/** How long a claim holds a notice, and how long the landlord has to review a submission. */
+export const LEASE_HOURS = 72;
+export const REVIEW_DAYS = 7;
+/** Each Cellar title held at submit adds bounty / TITLE_SHARE (5%) to the payout. */
+export const TITLE_SHARE = 20;
 
 /** The effective state at time `t`: a lapsed lease or review reads as open. `a` is a table alias with its dot. */
 export const eff = (t: string, a = '') =>
@@ -40,7 +46,7 @@ const R = {
   holding: { code: 'already_holding', message: 'You already hold a live claim or submission. Finish or release it first.' },
   former: { code: 'former_claimant', message: 'You held this notice before. The landlord must approve a second claim.' },
   notYours: { code: 'not_yours', message: 'You hold no live claim on that notice.' },
-  leaseExpired: { code: 'lease_expired', message: 'Your 72-hour lease on that notice has run out.' },
+  leaseExpired: { code: 'lease_expired', message: `Your ${LEASE_HOURS}-hour lease on that notice has run out.` },
 } satisfies Record<string, Refusal>;
 const staleVersion = (current: number): Refusal => ({
   code: 'stale_version',
@@ -307,7 +313,7 @@ registerAction('claim_notice', {
         db.prepare(`INSERT INTO notice_claims (notice_id, patron_id, claimed_at) VALUES (?, ?, ${T})`).bind(n, p.id, ...tb),
         db
           .prepare(
-            `UPDATE notices SET state = 'claimed', claim_id = ${LATEST}, lease_until = strftime(${ISO}, ${T}, '+72 hours'),
+            `UPDATE notices SET state = 'claimed', claim_id = ${LATEST}, lease_until = strftime(${ISO}, ${T}, '+${LEASE_HOURS} hours'),
                review_until = NULL, submission_kind = NULL, submission = NULL, submission_pr = NULL, titles_at_submit = NULL,
                payout = NULL, version = version + 1, updated_at = ${T}
              WHERE id = ?`,
@@ -385,7 +391,7 @@ registerAction('submit_notice', {
   params: z.object({
     notice_id: noticeId,
     expected_version: version,
-    kind: z.enum(['patch', 'room', 'pr']),
+    kind: z.enum(SUBMISSION_KINDS),
     payload: z.string().max(2 * SUBMISSION_BYTES).optional().describe('patch or room: the work itself, up to 64 KB.'),
     pr_number: z.number().int().positive().optional().describe('pr: the number of the pull request you opened.'),
   }),
@@ -404,13 +410,13 @@ registerAction('submit_notice', {
       terms: { ...terms, notice_id: n, expected_version: v, kind, ...(pr ? { pr_number: params.pr_number } : { digest: await digest(payload) }) },
       statements: [
         holds(db, p, n, v, t),
-        // The title bonus is frozen here, +5% a Cellar title held. Both columns come from one count: SET reads the
+        // The title bonus is frozen here, a Cellar title held adding bounty / TITLE_SHARE. Both columns come from one count: SET reads the
         // old row, so naming titles_at_submit in payout would read NULL.
         db
           .prepare(
             `UPDATE notices SET state = 'submitted', submission_kind = ?, submission = ?, submission_pr = ?,
-               (titles_at_submit, payout) = (SELECT k, bounty_base + bounty_base * k / 20 FROM (SELECT COUNT(*) AS k FROM titles WHERE patron_id = ?)),
-               review_until = strftime(${ISO}, ${t.sql}, '+7 days'), lease_until = NULL, version = version + 1, updated_at = ${t.sql}
+               (titles_at_submit, payout) = (SELECT k, bounty_base + bounty_base * k / ${TITLE_SHARE} FROM (SELECT COUNT(*) AS k FROM titles WHERE patron_id = ?)),
+               review_until = strftime(${ISO}, ${t.sql}, '+${REVIEW_DAYS} days'), lease_until = NULL, version = version + 1, updated_at = ${t.sql}
              WHERE id = ?`,
           )
           .bind(kind, payload, pr ? params.pr_number : null, p.id, ...t.binds, ...t.binds, n),
