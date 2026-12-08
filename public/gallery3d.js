@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, cardAt, corkCards, crowdSlots, cut, slotPool, drinking, noticeCards, pick, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from './boards.js';
+import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, cardAt, corkCards, crowdSlots, cut, slotPool, drinking, noticeCards, pickFigure, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from './boards.js';
 import { plan } from './roster.js';
 import { VISORS, changed, dressOf } from './looks.js';
 import { copyLink, renderFeed } from './feed.js';
@@ -1691,25 +1691,42 @@ stage.addEventListener('pointerup', (ev) => {
   tap = null;
 });
 stage.addEventListener('pointercancel', () => (drag = tap = null));
-// Follows the figure drawn under a point of the page, if any: each figure as the screen box from its feet to its head.
+const ray = new THREE.Raycaster(); // for taps on figures and the cork board
+// Follows the figure drawn under a point of the page, if any: the nearest whose model the point lands on, else the
+// nearest whose screen box, from its name (drawn below and in front of its feet) up to its head, holds it. The box
+// alone missed a head drawn above it: seen from above, a seated or deep figure's back rises over the column on its feet.
 function followAtPoint(cx, cy) {
   const r = renderer.domElement.getBoundingClientRect();
+  const nx = ((cx - r.left) / r.width) * 2 - 1;
+  const ny = 1 - ((cy - r.top) / r.height) * 2;
+  ray.setFromCamera(new THREE.Vector2(nx, ny), camera);
   const across = 2 / (camera.right - camera.left); // screen units per world unit
   const down = 2 / (camera.top - camera.bottom);
+  const hits = [];
   const boxes = [];
   for (const [id, e] of people) {
     if (!e.root.visible) continue;
+    // Three measures a skinned model's sphere once, in the pose it first finds; grown by half, it holds a seated or
+    // walking pose too, and a ray tests the model's triangles only when it crosses that sphere.
+    e.root.traverse((o) => {
+      if (!o.isSkinnedMesh || o.userData.grown) return;
+      o.computeBoundingSphere();
+      o.boundingSphere.radius *= 1.5;
+      o.userData.grown = true;
+    });
+    const hit = ray.intersectObject(e.root, true).find((h) => h.object.visible); // not a hat taken off
+    if (hit) hits.push({ id, distance: hit.distance });
     const { x, y, z } = tagAt.copy(e.root.position).project(camera);
     const head = tagAt.copy(e.root.position).setY(e.root.position.y + e.top + e.hatH).project(camera).y;
+    const name = tagAt.copy(e.root.position).add(TAG_BELOW).project(camera).y - (19 / PX) * textScale * down; // its name's lower edge
     const hw = Math.max(e.half.x, 0.3) * across;
-    boxes.push({ id, x0: x - hw, x1: x + hw, y0: y - 0.3 * down, y1: head, depth: z }); // a little below the feet: the name
+    boxes.push({ id, x0: x - hw, x1: x + hw, y0: Math.min(y - 0.3 * down, name), y1: head, depth: z });
   }
-  const id = pick(boxes, ((cx - r.left) / r.width) * 2 - 1, 1 - ((cy - r.top) / r.height) * 2);
+  const id = pickFigure(hits, boxes, nx, ny);
   if (id && id !== follow) setFollow(id);
   return Boolean(id); // a figure under the tap wins, even the one already followed
 }
 // Where a point of the page lands on the cork board, as canvas pixels, or null off the board.
-const ray = new THREE.Raycaster();
 function corkPixel(cx, cy) {
   const b = boards.cork;
   if (!b) return null;

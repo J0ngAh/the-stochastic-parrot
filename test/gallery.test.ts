@@ -2,7 +2,7 @@
 import { env, exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
-import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, cardAt, corkCards, crowdSlots, cut, jobHash, jobList, jobPrompt, slotPool, drinking, noticeCards, pick, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
+import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, cardAt, corkCards, crowdSlots, cut, jobHash, jobList, jobPrompt, slotPool, drinking, noticeCards, pick, pickFigure, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
 import { firstShowing, pickPending, textFor, textOf, unclear } from '../public/wallstate.js';
 import { plan } from '../public/roster.js';
@@ -317,6 +317,19 @@ describe('gallery', () => {
     expect(pick(boxes, -0.1, 0.3)).toBe('far');
     expect(pick(boxes, 0.5, 0.5)).toBe(null);
     expect(pick([], 0, 0)).toBe(null);
+  });
+
+  it('follows the model a tap lands on before any box, so a head drawn above its box still counts', () => {
+    // Old Weights's head drawn above her box, in front of a box that reaches it: the model wins.
+    const boxes = [
+      { id: 'old-weights', x0: -0.1, x1: 0.1, y0: -0.3, y1: 0.2, depth: 0.5 },
+      { id: 'tall-behind', x0: -0.2, x1: 0.2, y0: -0.2, y1: 0.6, depth: 0.7 },
+    ];
+    expect(pick(boxes, 0, 0.3)).toBe('tall-behind');
+    expect(pickFigure([{ id: 'old-weights', distance: 9 }], boxes, 0, 0.3)).toBe('old-weights');
+    expect(pickFigure([{ id: 'tall-behind', distance: 12 }, { id: 'old-weights', distance: 9 }], boxes, 0, 0.3)).toBe('old-weights');
+    expect(pickFigure([], boxes, 0, -0.25)).toBe('old-weights'); // off every model: the name under the feet, by its box
+    expect(pickFigure([], boxes, 0.5, 0)).toBe(null);
   });
 
   it('moves each figure a little, fixed per id and time, within bounds', () => {
