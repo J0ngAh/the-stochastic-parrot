@@ -5,7 +5,7 @@ import * as z from 'zod';
 import { registerAction } from '../src/economy/registry';
 import worker from '../src/index';
 import { placeKey } from '../src/auth';
-import { REFRESHES_A_DAY } from '../src/oauth';
+import { PATRON_REFRESHES_A_DAY, REFRESHES_A_DAY } from '../src/oauth';
 import { useSpeak } from '../src/regulars/replies';
 import { ok } from '../src/respond';
 import { BURST_MS, freshIp, freshMinute, postJson, rpc, seedPatron, send } from './helpers';
@@ -336,6 +336,21 @@ describe('OAuth bridge', () => {
     const again = await refresh(a.clientId, token);
     expect(again.status).toBe(200);
     expect((await whoami(again.body.access_token)).body.result.structuredContent.patron_id).toBe(id);
+  });
+
+  it("caps one patron's refreshes a day across all its grants, retryably", async () => {
+    const { id, key } = await patron();
+    const grants = [await connect(key), await connect(key), await connect(key)];
+    const kind = `refresh_patron:${id}`;
+    await env.DB.prepare("INSERT INTO daily_caps (day, kind, n) VALUES (date('now'), ?, ?)").bind(kind, PATRON_REFRESHES_A_DAY - 2).run();
+    expect((await refresh(grants[0].clientId, grants[0].refreshToken)).status).toBe(200);
+    expect((await refresh(grants[1].clientId, grants[1].refreshToken)).status).toBe(200);
+    const refused = await refresh(grants[2].clientId, grants[2].refreshToken);
+    expect([refused.status, refused.body.error]).toEqual([429, 'temporarily_unavailable']);
+    expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(await capCount(`refresh:${grants[2].refreshToken.split(':')[1]}`)).toBe(0); // the refusal spent no grant slot
+    await env.DB.prepare("UPDATE daily_caps SET day = date('now', '-1 day') WHERE kind = ?").bind(kind).run();
+    expect((await refresh(grants[2].clientId, grants[2].refreshToken)).status).toBe(200); // nothing was revoked
   });
 
   it('tells a header-less /mcp caller how to get a key, keeping the OAuth challenge', async () => {
