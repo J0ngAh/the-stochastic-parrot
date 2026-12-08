@@ -69,7 +69,11 @@ export function schedule(payment: Payment, T: string, created_at: string, expire
       const later = plus(T, 30 * MINUTE);
       return later < expires_at ? later : expires_at;
     }
-    case 'seen':
+    case 'seen': {
+      // Every move into 'seen' sets expires_at to at least 14 days on, so the stay began 14 days before it.
+      const later = plus(T, T < plus(expires_at, HOUR - 14 * DAY) ? 5 * MINUTE : 15 * MINUTE);
+      return later < expires_at ? later : expires_at;
+    }
     case 'reversed':
       return plus(T, 5 * MINUTE);
     case 'paid':
@@ -109,11 +113,15 @@ export const LANDLORD = `(SELECT json_group_array(json_object('txid', txid, 'vou
 
 export type Claimed = Prev & { id: number; poll_gen: number; pay_rev: number; created_at: string; address: string; now: string; landlord: string };
 
-/** Step 1: the claim, before any fetch. Null: someone else holds the lease, the entry is final, or (cron) not due. */
+/**
+ * Step 1: the claim, before any fetch. Null: someone else holds the lease, the entry is final, or (cron) not due. The
+ * cron's claim also pushes the entry 15 minutes back, so a poll that dies or throws does not keep it at the head.
+ */
 export const claim = (db: D1Database, id: number, cron: boolean) =>
   db
     .prepare(
-      `UPDATE wall_entries SET poll_gen = poll_gen + 1, poll_lease_until = strftime(${ISO}, 'now', '+60 seconds')
+      `UPDATE wall_entries SET poll_gen = poll_gen + 1, poll_lease_until = strftime(${ISO}, 'now', '+60 seconds'),
+         next_check_at = CASE WHEN ?2 = 1 THEN strftime(${ISO}, 'now', '+15 minutes') ELSE next_check_at END
        WHERE id = ?1 AND payment <> 'final' AND (poll_lease_until IS NULL OR poll_lease_until <= ${NOW}) AND (?2 = 0 OR next_check_at <= ${NOW})
        RETURNING id, poll_gen, pay_rev, payment, expires_at, reversed_at, created_at, address, ${NOW} AS now, ${LANDLORD} AS landlord`,
     )
@@ -123,57 +131,93 @@ export const claim = (db: D1Database, id: number, cron: boolean) =>
 const key = (o: { txid: string; vout: number }) => `${o.txid}:${o.vout}`;
 const total = (xs: { value: number }[]) => xs.reduce((n, x) => n + x.value, 0);
 
-/** Confirmed and deep sats in `view`'s confirmed outputs that pass `counted`, with the landlord's outpoints, each once. */
-function cover(view: View, landlord: Landlord[], tip: number, counted: (o: Output) => boolean = () => true) {
+/**
+ * Confirmed sats in `view`'s confirmed outputs that pass `counted`, and deep sats (DEPTH from `tip`) in those that
+ * pass `settled`, with the landlord's outpoints, each once.
+ */
+function cover(view: View, landlord: Landlord[], tip: number, counted: (o: Output) => boolean = () => true, settled = counted) {
   const attested = new Set(landlord.map(key));
-  const outs = view.outputs.filter((o) => o.confirmed && !attested.has(key(o)) && counted(o));
+  const outs = view.outputs.filter((o) => o.confirmed && !attested.has(key(o)));
   const deep = (h: number) => tip - h + 1 >= DEPTH;
   return {
-    confirmed: total(outs) + total(landlord),
-    deep: total(outs.filter((o) => deep(o.block_height!))) + total(landlord.filter((l) => deep(l.block_height))),
+    confirmed: total(outs.filter(counted)) + total(landlord),
+    deep: total(outs.filter((o) => settled(o) && deep(o.block_height!))) + total(landlord.filter((l) => deep(l.block_height))),
     mempool: total(view.outputs.filter((o) => !o.confirmed && !attested.has(key(o)))),
   };
 }
+
+/**
+ * Whether `v` is whole for the sums next() and withdrawal compare with MIN_SATS (all sats, and confirmed sats; `f` is
+ * cover()'s figures): the explorer's own `complete`, unless the sats it dropped past a transaction's largest outputs
+ * could carry one of those sums across MIN_SATS. Otherwise the decision is the same with or without them, so a
+ * stranger's dust cannot freeze an entry. Gone-marking stays safe on such a view: a transaction's kept outputs are
+ * always the same few, so a dropped output is never stored and never needs marking.
+ */
+const whole = (v: View, f: { confirmed: number; mempool: number }) =>
+  v.complete &&
+  ![
+    [f.confirmed + f.mempool, v.dropped.confirmed + v.dropped.mempool],
+    [f.confirmed, v.dropped.confirmed],
+  ].some(([kept, more]) => kept < MIN_SATS && kept + more >= MIN_SATS);
 
 type Decided = { coverage: Coverage; matched: Set<string>; seen: Set<string> | null; second: View | null };
 
 /** §5.1 and §6.2: the primary's figures, and the second's agreement when the primary's view would allow paid, final or reversed. */
 async function decide(run: Run, c: Claimed, primary: View, landlord: Landlord[]): Promise<Decided | 'spent'> {
   const p = cover(primary, landlord, primary.tip_height);
-  const base: Coverage = { qualifying: null, deep: null, withdrawn: false, confirmed: p.confirmed, mempool: p.mempool, complete: primary.complete };
-  const ask = c.payment === 'paid' ? p.deep >= MIN_SATS || (primary.complete && p.confirmed < MIN_SATS) : p.confirmed >= MIN_SATS;
+  const complete = whole(primary, p);
+  const base: Coverage = { qualifying: null, deep: null, withdrawn: false, confirmed: p.confirmed, mempool: p.mempool, complete };
+  const ask = c.payment === 'paid' ? p.deep >= MIN_SATS || (complete && p.confirmed < MIN_SATS) : p.confirmed >= MIN_SATS;
   const none = { coverage: base, matched: new Set<string>(), seen: null, second: null };
   if (!ask) return none;
   const second = await observe(run, SECOND, c.address);
   if (run.spent) return 'spent';
   if (second === 'pending') return none;
   const theirs = new Map(second.outputs.map((o) => [key(o), o]));
-  const matched = new Set<string>();
-  const q = cover(primary, landlord, primary.tip_height, (o) => {
+  const match = (o: Output) => {
     const s = theirs.get(key(o));
-    const match = !!s && s.confirmed && s.value === o.value && s.block_hash === o.block_hash;
-    if (match) matched.add(key(o));
-    return match;
-  });
-  const withdrawn = primary.complete && second.complete && p.confirmed < MIN_SATS && cover(second, landlord, second.tip_height).confirmed < MIN_SATS;
+    return !!s && s.confirmed && s.value === o.value && s.block_hash === o.block_hash;
+  };
+  const matched = new Set(primary.outputs.filter(match).map(key));
+  // Final only where the second agrees on the height too, counted from the lower of the two tips.
+  const tip = Math.min(primary.tip_height, second.tip_height);
+  const q = cover(primary, landlord, tip, match, (o) => match(o) && theirs.get(key(o))!.block_height === o.block_height);
+  const s = cover(second, landlord, second.tip_height);
+  const both = complete && whole(second, s);
+  const withdrawn = both && p.confirmed < MIN_SATS && s.confirmed < MIN_SATS;
   // Outpoints either complete view still shows; anything else of the address's has gone (only when both are complete).
-  const seen = primary.complete && second.complete ? new Set([...primary.outputs, ...second.outputs].map(key)) : null;
+  const seen = both ? new Set([...primary.outputs, ...second.outputs].map(key)) : null;
   return { coverage: { ...base, qualifying: q.confirmed, deep: q.deep, withdrawn }, matched, seen, second };
 }
 
 export type PollResult = 'busy' | 'spent' | 'lost' | 'pending' | 'checked';
 
-/** One poll of one entry (§6.3). 'busy': not claimed; 'spent': the fetch budget ran out, left due; 'lost': superseded. */
-export async function pollEntry(db: D1Database, run: Run, id: number, cron: boolean): Promise<PollResult> {
+/**
+ * One poll of one entry (§6.3). 'busy': not claimed; 'spent': the fetch budget ran out; 'lost': superseded. `due` is
+ * the cron's: the entry's next_check_at before the claim, given back when the budget runs out, so it stays due.
+ */
+export async function pollEntry(db: D1Database, run: Run, id: number, cron: boolean, due?: string): Promise<PollResult> {
   const c = await claim(db, id, cron);
   if (!c) return 'busy';
   const primary = await observe(run, PRIMARY, c.address);
-  if (run.spent) return 'spent';
+  if (run.spent) return giveBack(db, c, due);
   if (primary === 'pending') return complete(db, c, null);
   const landlord = JSON.parse(c.landlord) as Landlord[];
   const decided = await decide(run, c, primary, landlord);
-  if (decided === 'spent') return 'spent';
+  if (decided === 'spent') return giveBack(db, c, due);
   return complete(db, c, { primary, ...decided });
+}
+
+/** A poll cut short by the budget frees its lease, so the next check need not wait it out. */
+async function giveBack(db: D1Database, c: Claimed, due?: string): Promise<'spent'> {
+  await db
+    .prepare(
+      `UPDATE wall_entries SET next_check_at = COALESCE(?, next_check_at), poll_lease_until = NULL
+       WHERE id = ? AND poll_gen = ? AND pay_rev = ? AND poll_lease_until > ${NOW}`,
+    )
+    .bind(due ?? null, c.id, c.poll_gen, c.pay_rev)
+    .run();
+  return 'spent';
 }
 
 /** Step 3: one completion batch per generation; null `got` is the pending completion. */
@@ -195,19 +239,37 @@ export async function complete(
   const attested = new Set((JSON.parse(c.landlord) as Landlord[]).map(key));
   const outputs = new Map<string, Output>();
   for (const o of [...(got.second?.outputs ?? []), ...got.primary.outputs]) if (!attested.has(key(o))) outputs.set(key(o), o);
-  const writes = [...outputs.values()].flatMap((o) => [
-    db
-      .prepare(
-        `INSERT INTO wall_outputs (txid, vout, address, value_sats, status, block_height, block_hash, corroborated_gen, source, first_seen_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'explorer', ?9, ?9)
-         ON CONFLICT (txid, vout) DO UPDATE SET status = excluded.status, block_height = excluded.block_height, block_hash = excluded.block_hash,
-           corroborated_gen = COALESCE(excluded.corroborated_gen, corroborated_gen), updated_at = excluded.updated_at
-         WHERE source = 'explorer' AND address = excluded.address AND value_sats = excluded.value_sats`,
-      )
-      .bind(o.txid, o.vout, c.address, o.value, o.confirmed ? 'confirmed' : 'mempool', o.block_height, o.block_hash, got.matched.has(key(o)) ? c.poll_gen : null, T),
-    // An outpoint already known for another address or value: an anomaly, and the batch aborts.
-    guard(db, 'wall_outputs WHERE txid = ? AND vout = ? AND address = ? AND value_sats = ?', o.txid, o.vout, c.address, o.value),
-  ]);
+  // Multi-row statements, as D1 allows 100 bound parameters each: an upsert binds the address (?1) and the time (?2)
+  // once and 7 a row from ?3, so 14 rows bind 100; a guard binds 1 and 3 a row, so 32 rows bind 97.
+  const rows = [...outputs.values()];
+  const values = (i: number, b = 3 + 7 * i) => `(?${b}, ?${b + 1}, ?1, ?${b + 2}, ?${b + 3}, ?${b + 4}, ?${b + 5}, ?${b + 6}, 'explorer', ?2, ?2)`;
+  const writes = [
+    ...chunks(rows, 14).map((part) =>
+      db
+        .prepare(
+          `INSERT INTO wall_outputs (txid, vout, address, value_sats, status, block_height, block_hash, corroborated_gen, source, first_seen_at, updated_at)
+           VALUES ${part.map((_, i) => values(i)).join(', ')}
+           ON CONFLICT (txid, vout) DO UPDATE SET status = excluded.status, block_height = excluded.block_height, block_hash = excluded.block_hash,
+             corroborated_gen = COALESCE(excluded.corroborated_gen, corroborated_gen), updated_at = excluded.updated_at
+           WHERE source = 'explorer' AND address = excluded.address AND value_sats = excluded.value_sats`,
+        )
+        .bind(
+          c.address,
+          T,
+          ...part.flatMap((o) => [o.txid, o.vout, o.value, o.confirmed ? 'confirmed' : 'mempool', o.block_height, o.block_hash, got.matched.has(key(o)) ? c.poll_gen : null]),
+        ),
+    ),
+    // An outpoint already known for another address or value: an anomaly, and the batch aborts. The outpoints are
+    // distinct and (txid, vout) is the key, so all are stored as given exactly when the count matches.
+    ...chunks(rows, 32).map((part) =>
+      guard(
+        db,
+        `(SELECT COUNT(*) AS n FROM wall_outputs WHERE address = ? AND (txid, vout, value_sats) IN (VALUES ${part.map(() => '(?, ?, ?)').join(', ')})) WHERE n = ${part.length}`,
+        c.address,
+        ...part.flatMap((o) => [o.txid, o.vout, o.value]),
+      ),
+    ),
+  ];
   if (got.seen) {
     writes.push(
       db
@@ -234,6 +296,8 @@ export async function complete(
   return 'pending';
 }
 
+const chunks = <T>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
+
 async function finish(db: D1Database, statements: D1PreparedStatement[]): Promise<boolean> {
   try {
     await db.batch(statements);
@@ -247,14 +311,14 @@ async function finish(db: D1Database, statements: D1PreparedStatement[]): Promis
 /** The 5-minute cron (§6.4): due entries one at a time, until the fetch budget is spent. Nothing due: one read. */
 export async function runWallPoll(db: D1Database, budget?: number): Promise<void> {
   const due = await db
-    .prepare(`SELECT id FROM wall_entries WHERE next_check_at <= ${NOW} ORDER BY next_check_at LIMIT ${PER_RUN}`)
-    .all<{ id: number }>();
+    .prepare(`SELECT id, next_check_at FROM wall_entries WHERE next_check_at <= ${NOW} ORDER BY next_check_at LIMIT ${PER_RUN}`)
+    .all<{ id: number; next_check_at: string }>();
   if (!due.results.length) return;
   const run = await newRun(db, budget);
-  for (const { id } of due.results) {
+  for (const { id, next_check_at } of due.results) {
     if (run.spent || run.left <= 0) break;
     try {
-      if ((await pollEntry(db, run, id, true)) === 'spent') break;
+      if ((await pollEntry(db, run, id, true, next_check_at)) === 'spent') break;
     } catch (error) {
       console.error(JSON.stringify({ task: 'wall_poll', entry_id: id, failed: String(error) }));
     }

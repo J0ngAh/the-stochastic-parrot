@@ -191,7 +191,13 @@ separate read-only credential.
   API (no key or account), reading funding outputs from the address's transactions (so sweeping the tip jar never
   unpublishes anything) and counting each `(txid, vout)` once. Before publishing (**1 confirmation**), marking
   final (6) or withdrawing, the same poll asks a second, independently run explorer, blockstream.info (keyless
-  too; its free account tier is the fallback), and only outputs both report in that poll count. Timeouts, 429s,
+  too; its free account tier is the fallback), and only outputs both report in that poll count. Final also needs the second explorer to report the same block
+  height, with depth counted from the lower of the two explorers' tips (a landlord-attested outpoint counts from its
+  attested height against that tip). Of one transaction's outputs to the address only the 4 largest are kept, and the
+  history counts as incomplete only when the sats dropped could carry a compared sum (all sats, or confirmed sats)
+  across the minimum; an explorer reply over 2 MiB counts as pending. The cron's claim
+  moves the entry 15 minutes back, so an entry whose poll fails does not stay first in line; one cut short by the
+  run's fetch budget keeps its place. Seen entries are polled every 5 minutes for their first hour, then every 15. Timeouts, 429s,
   incomplete histories or disagreeing explorers mean "pending", never "unpaid": the stored state is kept. Unpaid
   checkouts expire after 24 h, but the author (a patron through `act`, a human with its edit secret) can trigger a
   rate-limited late-payment check (500 a day in all, at most 100 of them from `/wall`; 24 a day per patron, and on

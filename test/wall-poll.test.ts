@@ -3,8 +3,8 @@ import { env } from 'cloudflare:workers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { wallAdmin } from '../src/admin/wall';
 import worker from '../src/index';
-import { BASES, type Explorer, net, newRun } from '../src/wall/explorers';
-import { claim, complete, next, pollEntry, runWallPoll } from '../src/wall/poll';
+import { BASES, type Explorer, MAX_BODY, net, newRun, observe, type View } from '../src/wall/explorers';
+import { claim, complete, next, pollEntry, runWallPoll, schedule } from '../src/wall/poll';
 import { postJson, seedPatron } from './helpers';
 
 // Wall slice 2: the explorers, the poller, the late check and the landlord's moves. One test per row of the states
@@ -510,7 +510,7 @@ describe('landlord moves', () => {
     expect((await landlord({ action: 'restore', entry_id: 999_999, expected_version: 0 })).status).toBe(404);
   });
 
-  it('mark_paid at 1 confirmation publishes but is not final until depth 6 on the primary', async () => {
+  it('mark_paid at 1 confirmation publishes but is not final until depth 6 on both explorers', async () => {
     const e = await entry({ payment: 'expired', next_check_at: null });
     const txid = 'de'.repeat(32);
     const res = await landlord({ action: 'mark_paid', entry_id: e.id, txid, vout: 0, value_sats: 10_000, block_height: TIP });
@@ -640,5 +640,178 @@ describe('wall_check receipts (Codex P1)', () => {
     expect(await checks()).toBe(1);
     const other = await entry({ author: a.id });
     expect((await a.check(other.id, 'same-id')).structuredContent.error.code).toBe('conflict');
+  });
+});
+
+// ---- poller hardening ----
+const MIN = 60_000;
+const lapse = (id: number) => db.prepare('UPDATE wall_entries SET poll_lease_until = ? WHERE id = ?').bind(iso(-1000), id).run();
+/** `db` with every batch's statement count recorded, or every batch failing with `fail`. */
+const watched = (sizes: number[], fail?: Error) =>
+  ({
+    prepare: (q: string) => db.prepare(q),
+    batch: (s: D1PreparedStatement[]) => (fail ? Promise.reject(fail) : (sizes.push(s.length), db.batch(s))),
+  }) as unknown as D1Database;
+
+describe('outputs: capped per transaction and per reply, written in chunks', () => {
+  it("keeps a transaction's 4 largest outputs to the address (ties: lower vout) and sums what it dropped", async () => {
+    const e = await entry();
+    const values = [1_000, 5_000, 2_000, 5_000, 3_000, 2_000];
+    chain = both([{ txid: txid(), outs: values.map((v): [string, number] => [e.address, v]), height: TIP }]);
+    const view = (await observe(await newRun(db), 'mempool', e.address)) as View;
+    expect(view.complete).toBe(true);
+    expect(view.dropped).toEqual({ confirmed: 3_000, mempool: 0 });
+    expect(view.outputs.map((o) => [o.vout, o.value])).toEqual([[1, 5_000], [3, 5_000], [4, 3_000], [2, 2_000]]);
+  });
+
+  const dust = (address: string, value = 1, height?: number) => ({ txid: txid(), outs: Array.from({ length: 5 }, (): [string, number] => [address, value]), height });
+
+  it("a stranger's 5-dust transaction does not freeze a seen entry whose payment was replaced: back to awaiting", async () => {
+    const e = await entry({ payment: 'seen', expires_at: iso(14 * DAY) });
+    chain = both([dust(e.address, 1, TIP)]);
+    expect(await poll(e.id)).toBe('checked');
+    expect((await row(e.id)).payment).toBe('awaiting');
+  });
+
+  it("a stranger's 5-dust transaction does not block withdrawal", async () => {
+    const e = await paid();
+    chain = both([{ ...e.tx, height: undefined }, dust(e.address)]);
+    expect(await poll(e.id)).toBe('checked');
+    expect((await row(e.id)).payment).toBe('reversed');
+  });
+
+  it('dropped outputs that could reach the minimum make the history incomplete: seen is kept', async () => {
+    const e = await entry({ payment: 'seen', expires_at: iso(14 * DAY) });
+    // Kept 4 × 2,400 = 9,600 < 10,000 <= 12,000 with the dropped one.
+    chain = both([dust(e.address, 2_400)]);
+    expect(await poll(e.id)).toBe('checked');
+    expect(await row(e.id)).toMatchObject({ payment: 'seen', mempool_sats: 9_600 });
+  });
+
+  it('a reply over the byte cap is pending; one just under it is read', async () => {
+    const e = await paid();
+    const body = JSON.stringify([esplora(e.tx)]);
+    chain = { ...both([e.tx]), mempool: { tip: TIP, txs: [], body: body.padEnd(MAX_BODY + 1) } };
+    expect(await poll(e.id)).toBe('pending');
+    chain = { ...both([e.tx]), mempool: { tip: TIP, txs: [], body: body.padEnd(MAX_BODY) } };
+    expect(await poll(e.id)).toBe('checked');
+  });
+
+  it('80 outputs complete in one batch of 13 statements, every one stored and corroborated', async () => {
+    const e = await entry();
+    const txs = Array.from({ length: 20 }, () => ({ txid: txid(), outs: Array.from({ length: 4 }, (): [string, number] => [e.address, 200]), height: TIP }));
+    chain = both(txs);
+    const sizes: number[] = [];
+    expect(await pollEntry(watched(sizes), await newRun(db), e.id, false)).toBe('checked');
+    // head 2, upserts ⌈80/14⌉ = 6, guards ⌈80/32⌉ = 3, gone 1, the entry 1
+    expect(sizes).toEqual([13]);
+    expect(await row(e.id)).toMatchObject({ payment: 'paid', qualifying_sats: 16_000 });
+    const rows = await outputs(e.address);
+    expect(rows).toHaveLength(80);
+    expect(rows.every((o: Json) => o.status === 'confirmed' && o.corroborated_gen === 1 && o.value_sats === 200 && o.source === 'explorer')).toBe(true);
+    // A second poll updates the same rows in place.
+    expect(await poll(e.id)).toBe('checked');
+    expect(await outputs(e.address)).toHaveLength(80);
+  });
+
+  it('one outpoint known for another address anywhere in a large completion aborts it whole', async () => {
+    const a = await paid();
+    const e = await entry();
+    const txs = Array.from({ length: 20 }, () => ({ txid: txid(), outs: Array.from({ length: 4 }, (): [string, number] => [e.address, 200]), height: TIP }));
+    chain = both([...txs, { ...a.tx, outs: [[e.address, 10_000]] }]);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await poll(e.id)).toBe('pending');
+    expect(await outputs(e.address)).toEqual([]);
+    expect(await row(e.id)).toMatchObject({ payment: 'awaiting', confirmed_sats: 0 });
+  });
+});
+
+describe('cron back-off', () => {
+  it('a completion that fails with a non-guard error leaves the entry 15 minutes back, not first in the next run', async () => {
+    const e = await entry({ next_check_at: iso(-60_000) });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await runWallPoll(watched([], new Error('D1_ERROR: overloaded')));
+    const r = await row(e.id);
+    expect(r).toMatchObject({ poll_gen: 1, checked_at: null });
+    expect(Date.parse(r.next_check_at) - Date.now()).toBeGreaterThan(14 * MIN);
+    await lapse(e.id);
+    calls = [];
+    await runWallPoll(db);
+    expect((await row(e.id)).poll_gen).toBe(1);
+    expect(calls).toEqual([]);
+  });
+
+  it('a claim whose run dies leaves the entry 15 minutes back', async () => {
+    const e = await entry();
+    expect(await claim(db, e.id, true)).not.toBeNull();
+    await lapse(e.id);
+    await runWallPoll(db);
+    const r = await row(e.id);
+    expect(r.poll_gen).toBe(1);
+    expect(Date.parse(r.next_check_at) - Date.now()).toBeGreaterThan(14 * MIN);
+    expect(calls).toEqual([]);
+  });
+
+  it('a budget spent on the primary gives the claim back: the entry keeps its place and its lease is freed', async () => {
+    const e = await entry({ next_check_at: iso(-20_000) });
+    const before = (await row(e.id)).next_check_at;
+    await runWallPoll(db, 1);
+    expect(await row(e.id)).toMatchObject({ poll_gen: 1, next_check_at: before, poll_lease_until: null, checked_at: null });
+  });
+
+  it('a late check that runs out of budget frees its lease and leaves the schedule alone', async () => {
+    const e = await entry({ next_check_at: iso(-20_000) });
+    const before = (await row(e.id)).next_check_at;
+    expect(await poll(e.id, false, 1)).toBe('spent');
+    expect(await row(e.id)).toMatchObject({ poll_gen: 1, next_check_at: before, poll_lease_until: null });
+    expect(await claim(db, e.id, true)).not.toBeNull();
+  });
+
+  it('a late check leaves the schedule alone', async () => {
+    const e = await entry({ next_check_at: iso(-20_000) });
+    const before = (await row(e.id)).next_check_at;
+    expect(await claim(db, e.id, false)).not.toBeNull();
+    expect((await row(e.id)).next_check_at).toBe(before);
+  });
+});
+
+describe('finality needs both explorers at depth 6', () => {
+  it('not final when the second puts the payment at another height', async () => {
+    const e = await paid();
+    chain = { mempool: { tip: TIP + 5, txs: [e.tx] }, blockstream: { tip: TIP + 5, txs: [{ ...e.tx, height: TIP + 1, hash: hashOf(TIP) }] } };
+    expect(await poll(e.id)).toBe('checked');
+    expect(await row(e.id)).toMatchObject({ payment: 'paid', qualifying_sats: 10_000 });
+  });
+
+  it("depth counts from the lower tip: final only once the second's tip reaches depth 6", async () => {
+    const e = await paid();
+    chain = { mempool: { tip: TIP + 5, txs: [e.tx] }, blockstream: { tip: TIP + 4, txs: [e.tx] } };
+    expect(await poll(e.id)).toBe('checked');
+    expect((await row(e.id)).payment).toBe('paid');
+    chain = both([e.tx], TIP + 5);
+    expect(await poll(e.id)).toBe('checked');
+    expect((await row(e.id)).payment).toBe('final');
+  });
+
+  it("a landlord's outpoint counts from the lower tip too", async () => {
+    const e = await entry({ payment: 'expired', next_check_at: null });
+    expect((await landlord({ action: 'mark_paid', entry_id: e.id, txid: 'df'.repeat(32), vout: 0, value_sats: 10_000, block_height: TIP })).status).toBe(200);
+    chain = { mempool: { tip: TIP + 5, txs: [] }, blockstream: { tip: TIP + 4, txs: [] } };
+    expect(await poll(e.id)).toBe('checked');
+    expect((await row(e.id)).payment).toBe('paid');
+  });
+});
+
+describe('schedule(): a seen entry backs off after its first hour', () => {
+  const T = '2026-12-04T12:00:00.000Z';
+  const at = (ms: number) => new Date(Date.parse(T) + ms).toISOString();
+  it('every 5 minutes for the first hour of seen, then every 15, never past the expiry; reversed stays at 5', () => {
+    const seen = (expires: number) => schedule('seen', T, at(-DAY), at(expires));
+    expect(seen(14 * DAY)).toBe(at(5 * MIN));
+    expect(seen(14 * DAY - 59 * MIN)).toBe(at(5 * MIN));
+    expect(seen(14 * DAY - HOUR)).toBe(at(15 * MIN));
+    expect(seen(3 * DAY)).toBe(at(15 * MIN));
+    expect(seen(10 * MIN)).toBe(at(10 * MIN));
+    expect(schedule('reversed', T, at(-DAY), at(3 * DAY))).toBe(at(5 * MIN));
   });
 });
