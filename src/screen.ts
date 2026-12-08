@@ -24,11 +24,12 @@ const PATTERNS: RegExp[] = [
 // Every invisible format character (joiners, variation selectors, tags, fillers): interleaved, they would split a key.
 const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
-/** The first refused field's name, or null when every field passes. Each field is screened without its invisibles. */
+/** The first refused field's name, or null when every field passes. Each field is screened as given and without its
+ * invisibles: dropping one can also glue a key to the word before it and break the \b a pattern needs. */
 export function screen(fields: Record<string, string>): string | null {
   for (const [name, text] of Object.entries(fields)) {
     const bare = text.replace(INVISIBLE, '');
-    if (PATTERNS.some((p) => p.test(bare))) return name;
+    if (PATTERNS.some((p) => p.test(text) || p.test(bare))) return name;
   }
   return null;
 }

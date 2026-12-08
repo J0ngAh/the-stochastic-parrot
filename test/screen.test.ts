@@ -40,6 +40,19 @@ describe('screen', () => {
     expect(screen({ text: normaliseText(hidden) })).toBe('text');
   });
 
+  it.each(['x\uFE0F', 'a\u034F'])('catches a pub key glued to a word by an invisible (%j before it)', (lead) => {
+    expect(screen({ text: lead + 'sp_' + 'A'.repeat(43) })).toBe('text');
+  });
+
+  it('catches a key after a variation selector that stored text keeps', () => {
+    expect(screen({ text: normaliseText('x\uFE0Fsp_' + 'A'.repeat(43)) })).toBe('text');
+  });
+
+  it('stores a key glued by a dropped invisible exactly as if typed glued, which the screen lets by', () => {
+    // 'asp_...' is not a key at a word boundary whether typed so or produced by dropping U+034F.
+    expect(normaliseText('a\u034Fsp_' + 'A'.repeat(43))).toBe('asp_' + 'A'.repeat(43));
+  });
+
   it('passes ordinary text with emoji and flags', () => {
     expect(screen({ text: normaliseText('\u2764\uFE0F 1\uFE0F\u20E3 \u{1F468}\u200D\u{1F469}\u200D\u{1F467} \u{1F3F4}' + tags('gbeng') + '\u{E007F} \u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645') })).toBeNull();
   });
