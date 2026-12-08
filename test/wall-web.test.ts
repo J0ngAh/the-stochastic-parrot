@@ -43,9 +43,9 @@ const rewrite = (secret: string, expected_version: number, extra: Record<string,
   web('/wall/rewrite', { edit_secret: secret, expected_version, name: 'Ada again', message: 'A kinder word.', ...extra });
 
 /** The handler with a changed env (secrets unset), as production would run it. */
-async function direct(path: string, init: RequestInit, over: Record<string, unknown>) {
+async function direct(path: string, init: RequestInit, over: Record<string, unknown>, origin = ORIGIN) {
   const ctx = createExecutionContext();
-  const res = await worker.fetch(new Request(`${ORIGIN}${path}`, init) as never, { ...env, ...over } as never, ctx);
+  const res = await worker.fetch(new Request(`${origin}${path}`, init) as never, { ...env, ...over } as never, ctx);
   await waitOnExecutionContext(ctx);
   const raw = await res.text();
   raws.push(raw);
@@ -335,20 +335,27 @@ describe('POST /wall/draft', () => {
     expect(await count('wall_entries')).toBe(0);
   });
 
-  it('accepts any token under the always-pass test secret, whose answer has no action and another host', async () => {
+  it('accepts any token under the always-pass test secret on a loopback host only, whose answer has no action and another host', async () => {
     await pool(1);
     verdict = { success: true, hostname: 'example.com' };
-    const r = await direct(
-      '/wall/draft',
-      {
-        method: 'POST',
-        headers: { origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': freshIp() },
-        body: JSON.stringify({ ...TEXT, accept_rules: true, turnstile: 'XXXX.DUMMY.TOKEN.XXXX', edit_secret: editSecret() }),
-      },
-      { TURNSTILE_SECRET: TEST_SECRET },
-    );
+    const post = (origin: string) =>
+      direct(
+        '/wall/draft',
+        {
+          method: 'POST',
+          headers: { origin, 'content-type': 'application/json', 'CF-Connecting-IP': freshIp() },
+          body: JSON.stringify({ ...TEXT, accept_rules: true, turnstile: 'XXXX.DUMMY.TOKEN.XXXX', edit_secret: editSecret() }),
+        },
+        { TURNSTILE_SECRET: TEST_SECRET },
+        origin,
+      );
+    const prod = await post(ORIGIN);
+    expect(prod.status).toBe(403);
+    expect(JSON.parse(prod.raw).error.code).toBe('turnstile_failed');
+    expect(await count('wall_entries')).toBe(0);
+    const r = await post('http://localhost:8787');
     expect(r.status).toBe(200);
-    expect(verifies[0].secret).toBe(TEST_SECRET);
+    expect(verifies.map((v) => v.secret)).toEqual([TEST_SECRET, TEST_SECRET]);
   });
 
   it('Turnstile passes but the pool is empty: wall_full, nothing written', async () => {
@@ -756,6 +763,10 @@ describe('verifyTurnstile', () => {
     expect(await verifyTurnstile('s', 't', '1.2.3.4', 'pub.test')).toBe(false);
     verdict = { success: false, hostname: 'example.com' };
     expect(await verifyTurnstile(TEST_SECRET, 't', null, 'pub.test')).toBe(false);
+    // The always-pass secret passes only on a loopback host, so a production misconfiguration fails closed.
+    verdict = { success: true, hostname: 'example.com' };
+    for (const host of ['thestochasticparrot.pub', 'parrot.workers.dev', 'pub.test']) expect(await verifyTurnstile(TEST_SECRET, 't', null, host), host).toBe(false);
+    for (const host of ['localhost', '127.0.0.1', '[::1]']) expect(await verifyTurnstile(TEST_SECRET, 't', null, host), host).toBe(true);
     turnstileNet.fetch = async () => new Response('not json');
     expect(await verifyTurnstile('s', 't', null, 'pub.test')).toBe(false);
     turnstileNet.fetch = async () => new Response(null, { status: 302, headers: { location: 'https://elsewhere.test/' } });

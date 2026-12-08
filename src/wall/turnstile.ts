@@ -6,6 +6,8 @@ import type { Fetcher } from './explorers';
 export const SITEVERIFY = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 /** Cloudflare's always-pass test secret: its answer has no action and hostname example.com, and every token passes. */
 export const TEST_SECRET = '1x0000000000000000000000000000000AA';
+/** `wrangler dev`'s hosts, as URL.hostname gives them. */
+const LOOPBACK = ['localhost', '127.0.0.1', '[::1]'];
 /** The widget's data-action on /wall. */
 export const ACTION = 'wall_draft';
 
@@ -27,8 +29,8 @@ export async function verifyTurnstile(secret: string, token: string, remoteip: s
     }
     const out = (await res.json()) as { success?: unknown; action?: unknown; hostname?: unknown };
     if (out.success !== true) return false;
-    // The exemption gives nothing away: that secret passes every token anyway.
-    return secret === TEST_SECRET || (out.action === ACTION && out.hostname === hostname);
+    // Local dev only: a deployment given the test secret by mistake must fail closed, not pass every token.
+    return (out.action === ACTION && out.hostname === hostname) || (secret === TEST_SECRET && LOOPBACK.includes(hostname));
   } catch {
     return false;
   }
