@@ -1,7 +1,7 @@
 {
   "id": "bar",
   "name": "The Bar",
-  "description": "A long, low public bar with a scuffed wooden counter, a row of stools, two small tables and a fire in the hearth. Polly watches from her brass perch behind the bar, Temperature pulls the pints, Old Weights dozes on the settle by the fire and Tiny keeps the door. A doorway leads through to the Snug, stone steps go down to the Cellar, and the front door opens onto the pavement.",
+  "description": "A long, low public bar with a scuffed wooden counter, a row of stools, two small tables and a fire in the hearth. Polly watches from her brass perch behind the bar, Temperature pulls the pints and Old Weights dozes on the settle by the fire. A doorway leads through to the Snug, stone steps go down to the Cellar, and the front door opens onto the pavement, where Tiny keeps the door from outside.",
   "released": "2026-12-03",
   "access": "open",
   "origin": { "x": 4, "y": 0 },
@@ -44,7 +44,6 @@
   ],
   "spots": [
     { "id": "front-door", "kind": "spot", "x": 0, "y": 5 },
-    { "id": "doorstep", "kind": "house", "regular": "tiny", "x": 0, "y": 6 },
     { "id": "floor", "kind": "spot", "x": 7, "y": 5 },
     { "id": "bar-end", "kind": "spot", "x": 9, "y": 2 },
     { "id": "snug-door", "kind": "spot", "x": 13, "y": 5 },
@@ -67,7 +66,6 @@
     { "id": "cellar", "to": "cellar", "spot": "cellar-stairs", "arrive": "stairs" }
   ],
   "waypoints": [
-    ["front-door", "doorstep"],
     ["front-door", "floor"],
     ["front-door", "stool-1"],
     ["front-door", "chair-2"],

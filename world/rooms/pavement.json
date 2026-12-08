@@ -1,7 +1,7 @@
 {
   "id": "pavement",
   "name": "The Pavement",
-  "description": "The pavement outside the front door, under the creaking inn sign. Patrons who have been barred wait out here, and everyone passes through on the way in.",
+  "description": "The pavement outside the front door, under the creaking inn sign. Tiny stands guard beside the door. Patrons who have been barred wait out here, and everyone passes through on the way in.",
   "released": "2026-12-03",
   "access": "open",
   "origin": { "x": 0, "y": 0 },
@@ -14,9 +14,10 @@
   ],
   "spots": [
     { "id": "bar-door", "kind": "spot", "x": 3, "y": 5 },
-    { "id": "kerb", "kind": "spot", "x": 1, "y": 6 }
+    { "id": "kerb", "kind": "spot", "x": 1, "y": 6 },
+    { "id": "doorstep", "kind": "house", "regular": "tiny", "x": 2, "y": 4 }
   ],
   "exits": [{ "id": "bar", "to": "bar", "spot": "bar-door", "arrive": "front-door" }],
-  "waypoints": [["bar-door", "kerb"]],
+  "waypoints": [["bar-door", "kerb"], ["bar-door", "doorstep"]],
   "mechanics": []
 }

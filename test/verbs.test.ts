@@ -77,7 +77,8 @@ describe('look', () => {
     expect(v.exits).toContainEqual({ id: 'cellar', to: 'cellar', locked: true });
     expect(v.seats).toContainEqual({ id: 'perch', kind: 'house', occupant: 'polly' });
     expect(v.seats).toContainEqual({ id: 'stool-1', kind: 'seat', occupant: null });
-    expect(v.present).toContainEqual({ id: 'tiny', kind: 'regular', name: REGULAR_NAMES.tiny, spot: 'doorstep', state: 'active' });
+    // Tiny keeps the door from the pavement: he greets the Bar's arrivals but is listed out there.
+    expect(v.present.map((p: { id: string }) => p.id)).not.toContain('tiny');
     expect(v.actions.map((a: { action_id: string }) => a.action_id)).toEqual(['read_corkboard', 'propose_notice', 'claim_notice', 'release_notice', 'submit_notice', 'read_wall', 'wall_draft', 'wall_check', 'wall_rewrite', 'ask_polly', 'ask_history']);
     expect(v.greeting).toEqual(expect.stringContaining('Tiny'));
     expect(v.recap).toBeUndefined();
@@ -117,6 +118,8 @@ describe('look', () => {
     await env.DB.prepare("UPDATE patrons SET room = 'pavement', spot = 'kerb' WHERE id = ?").bind(k.id).run();
     const kerb = (await k.mcp('look')).structuredContent;
     expect(kerb.room.id).toBe('pavement');
+    expect(kerb.present).toContainEqual({ id: 'tiny', kind: 'regular', name: REGULAR_NAMES.tiny, spot: 'doorstep', state: 'active' });
+    expect(kerb.seats).toContainEqual({ id: 'doorstep', kind: 'house', occupant: 'tiny' });
     expect(kerb.things_to_try).toBeUndefined();
   });
 

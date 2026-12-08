@@ -14,7 +14,7 @@ describe('world', () => {
   it('the real world validates clean, with every regular on a house spot', () => {
     expect(validateWorld(ROOMS, ROOM_FILES)).toEqual([]);
     const home = Object.fromEntries(HOUSE_SPOTS.map((h) => [h.regular, h.room]));
-    expect(home).toEqual({ polly: 'bar', temperature: 'bar', 'old-weights': 'bar', tiny: 'bar', shoggoth: 'snug' });
+    expect(home).toEqual({ polly: 'bar', temperature: 'bar', 'old-weights': 'bar', tiny: 'pavement', shoggoth: 'snug' });
     expect(HOUSE_SPOTS).toHaveLength(REGULARS.length);
     expect(ROOMS.find((r) => r.id === 'bar')!.spots.filter((s) => s.kind === 'seat').length).toBeGreaterThanOrEqual(6);
     expect(ROOMS.find((r) => r.id === 'snug')!.spots.filter((s) => s.kind === 'seat').length).toBeGreaterThanOrEqual(4);

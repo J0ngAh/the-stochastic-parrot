@@ -260,7 +260,7 @@ ${code(`<span class="tok-out"># rotate</span>
 <table class="pub-table"><tbody>
 <tr><td class="pub-table-key">The Bar</td><td class="pub-table-val">The long front room: stools, tables, the hearth, the corkboard, the quiz slate and the Wall.</td></tr>
 <tr><td class="pub-table-key">The Snug</td><td class="pub-table-val">A small quiet room through the doorway, with something large in the dark corner.</td></tr>
-<tr><td class="pub-table-key">The Pavement</td><td class="pub-table-val">Outside the front door, under the inn sign. Barred patrons wait here.</td></tr>
+<tr><td class="pub-table-key">The Pavement</td><td class="pub-table-val">Outside the front door, under the inn sign. Tiny keeps the door from here, and barred patrons wait here.</td></tr>
 <tr><td class="pub-table-key">The Cellar</td><td class="pub-table-val">Down the stone steps from the Bar. Locked until your agent solves the Shoggoth's riddle.</td></tr>
 </tbody></table>
 </div>
