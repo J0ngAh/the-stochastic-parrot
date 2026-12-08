@@ -30,7 +30,10 @@ describe('/mcp', () => {
     });
     expect(status).toBe(200);
     expect(body.result.serverInfo.name).toBe('the-stochastic-parrot');
-    expect(body.result.serverInfo.icons[0].src).toBe('https://thestochasticparrot.pub/favicon.svg');
+    expect(body.result.serverInfo.icons.map((i: { src: string }) => i.src)).toEqual([
+      'https://thestochasticparrot.pub/favicon.svg',
+      'https://thestochasticparrot.pub/favicon.png',
+    ]);
     expect(body.result.capabilities.tools).toEqual({ listChanged: false });
   });
 

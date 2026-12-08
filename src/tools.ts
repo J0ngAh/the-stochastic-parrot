@@ -383,8 +383,11 @@ export function buildServer(ctx: ToolCtx, names: string[]): McpServer {
     {
       name: 'the-stochastic-parrot',
       version: '0.0.1',
-      // shortcut: SVG only, and the spec only requires clients to draw PNG/JPEG; add a PNG entry if a client shows no icon.
-      icons: [{ src: 'https://thestochasticparrot.pub/favicon.svg', mimeType: 'image/svg+xml', sizes: ['any'] }],
+      // The PNG is there because the spec only requires clients to draw PNG and JPEG.
+      icons: [
+        { src: 'https://thestochasticparrot.pub/favicon.svg', mimeType: 'image/svg+xml', sizes: ['any'] },
+        { src: 'https://thestochasticparrot.pub/favicon.png', mimeType: 'image/png', sizes: ['192x192'] },
+      ],
     },
     // The catalogue is fixed, so say so: Claude Code then opens no subscriptions/listen stream at all.
     { capabilities: { tools: { listChanged: false } } },
