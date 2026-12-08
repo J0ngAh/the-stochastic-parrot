@@ -20,16 +20,30 @@ const CONFUSABLES: Record<string, string> = Object.fromEntries(
     i % 2 ? [] : [[c, all[i + 1]]],
   ),
 );
-/** A look-alike skeleton: accents dropped, confusables mapped, l/i merged, punctuation and spaces removed. */
+/**
+ * A look-alike skeleton: invisibles removed, accents dropped except on letters of other scripts than Latin, Greek and
+ * Cyrillic (there a mark makes a different name: कमल/कमला, カ/ガ), confusables mapped, l/i merged, punctuation and
+ * spaces removed.
+ */
 const skeleton = (s: string) =>
-  [...s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()]
+  [
+    ...s
+      .normalize('NFKD')
+      .replace(/\p{Default_Ignorable_Code_Point}/gu, '')
+      // A mark survives only on a letter of another script; on Latin, Greek, Cyrillic, a digit or punctuation it goes.
+      .replace(/(?<![\p{L}--[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]]\p{M}*)\p{M}/gv, '')
+      .normalize('NFC')
+      .toLowerCase(),
+  ]
     .map((c) => CONFUSABLES[c] ?? c)
     .join('')
     .replace(/l/g, 'i')
-    .replace(/[^\p{L}\p{N}]/gu, '');
+    .replace(/[^\p{L}\p{M}\p{N}]/gu, '');
 const REGULARS = new Set(['Polly', 'Old Weights', 'Shoggoth', 'The Shoggoth', 'Temperature', 'Tiny'].map(skeleton));
 /** Tokens minted to every patron the invite join admits (kind 'welcome', source 'j:<patron id>'). */
 export const WELCOME = 3;
+const INVALID = 'That invite is unknown, expired or already used.';
+const TAKEN = 'That handle, or one that looks like it, is taken. Choose another.';
 const INVITE = /^inv_[A-Za-z0-9_-]{22}$/;
 const RECOVERY = /^spr_[A-Za-z0-9_-]{43}$/;
 
@@ -47,6 +61,8 @@ function handleProblem(handle: string): string | null {
   const length = [...handle].length;
   if (length < 3 || length > 24) return 'A handle is 3 to 24 characters.';
   if (!HANDLE_CHARS.test(handle)) return "A handle uses letters, digits, spaces and . _ ' - , starting and ending with a letter or digit.";
+  // Real words stack up to about five marks on a letter (Burmese ချွေး has four); eight or more is Zalgo stacking.
+  if (/\p{Default_Ignorable_Code_Point}|\p{M}{8}/u.test(handle)) return 'A handle has no invisible characters and at most seven marks on a letter.';
   if (REGULARS.has(skeleton(handle))) return 'That name belongs to a house regular.';
   if (screen({ handle })) return 'That handle looks like a credential or a contact detail. Choose another.';
   return null;
@@ -61,17 +77,28 @@ export async function join(ip: string, origin: string, input: { handle?: unknown
   if (typeof input.invite !== 'string' || !INVITE.test(input.invite)) {
     return refuse(400, 'invite_required', 'Joining needs a single-use invite during the beta (inv_...).');
   }
+  const invite = await sha256Hex(input.invite);
+  const live = `invites WHERE digest = ? AND redeemed_by IS NULL AND expires_at > ${NOW}`;
+  // Checked first so a made-up invite learns nothing about handles; the batch's guard still decides a race.
+  if (!(await env.DB.prepare(`SELECT 1 FROM ${live}`).bind(invite).first())) return refuse(409, 'invite_invalid', INVALID);
+  const look = skeleton(handle);
+  // Patrons from before migration 0013 have no skeleton row and none joins without one: a fixed set, so no race.
+  // shortcut: scans patrons on every join; fine at the beta's size, backfill old skeleton rows if joins get slow.
+  const { results: older } = await env.DB.prepare(
+    'SELECT handle FROM patrons WHERE id NOT IN (SELECT patron_id FROM handle_skeletons)',
+  ).all<{ handle: string }>();
+  if (older.some((r) => skeleton(r.handle) === look)) return refuse(409, 'handle_taken', TAKEN);
 
   const id = crypto.randomUUID();
   const key = newSecret('sp_');
   const recovery = newSecret('spr_');
-  const invite = await sha256Hex(input.invite);
   try {
     await env.DB.batch([
-      guard(env.DB, `invites WHERE digest = ? AND redeemed_by IS NULL AND expires_at > ${NOW}`, invite),
+      guard(env.DB, live, invite),
       env.DB.prepare(
         'INSERT INTO patrons (id, handle, handle_fold, key_digest, recovery_digest) VALUES (?, ?, ?, ?, ?)',
       ).bind(id, handle, foldHandle(handle), await sha256Hex(key), await sha256Hex(recovery)),
+      env.DB.prepare('INSERT INTO handle_skeletons (skeleton, patron_id) VALUES (?, ?)').bind(look, id),
       env.DB.prepare(`UPDATE invites SET redeemed_by = ?, redeemed_at = ${NOW} WHERE digest = ?`).bind(id, invite),
       // The grant belongs to the invite gate: when the gate comes off, admission policy decides it (decisions, 2026-12-07).
       ...mint(env.DB, {
@@ -83,8 +110,8 @@ export async function join(ip: string, origin: string, input: { handle?: unknown
       }),
     ]);
   } catch (error) {
-    if (isGuardFailure(error)) return refuse(409, 'invite_invalid', 'That invite is unknown, expired or already used.');
-    if (String(error).includes('handle_fold')) return refuse(409, 'handle_taken', 'That handle is taken. Choose another.');
+    if (isGuardFailure(error)) return refuse(409, 'invite_invalid', INVALID);
+    if (/handle_fold|handle_skeletons/.test(String(error))) return refuse(409, 'handle_taken', TAKEN);
     throw error;
   }
 
