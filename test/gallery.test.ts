@@ -2,7 +2,7 @@
 import { env, exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import barks from '../public/barks.json' with { type: 'json' };
-import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, cardAt, corkCards, crowdSlots, cut, jobHash, jobList, jobPrompt, slotPool, drinking, noticeCards, pick, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
+import { ambient, assignSlots, cover, viewTarget, bandOf, bubbleFor, bulb, cardAt, corkCards, crowdSlots, cut, jobHash, jobList, jobPrompt, slotPool, drinking, noticeCards, pick, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from '../public/boards.js';
 import { route } from '../public/path.js';
 import { firstShowing, pickPending, textFor, textOf, unclear } from '../public/wallstate.js';
 import { plan } from '../public/roster.js';
@@ -320,6 +320,13 @@ describe('gallery', () => {
     expect(roomView(wide, [-10, -5], [10, 5], [1, 1], 4)).toEqual([1, 1, 4]);
     expect(roomView(wide, [-10, -5], [10, 5], [9, -4.5], 4)).toEqual([6, -2.75, 4]);
     expect(roomView({ ...wide, lo: -8 }, [-12, -5], [10, 5], [-11, 0], 4)[0]).toBe(-4);
+  });
+
+  it('pans a view no further than it takes to hold a board whole', () => {
+    expect(cover(0, 2, -1, 1, 0.5)).toBe(0); // already whole with room to spare: unmoved
+    expect(cover(0, 2, 1, 2.5, 0.25)).toBe(0.75); // cut off on the right: just far enough, and the pad
+    expect(cover(0, 2, -2.5, -1, 0.25)).toBe(-0.75); // and on the left
+    expect(cover(0, 2, -3, 3)).toBe(0); // wider than the view: left where it was
   });
 
   it('picks the nearest figure under a point, and none on empty floor', () => {

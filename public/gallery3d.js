@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from './vendor/three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRig } from './vendor/three/addons/utils/SkeletonUtils.js';
-import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, cardAt, corkCards, crowdSlots, cut, slotPool, drinking, noticeCards, pick, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from './boards.js';
+import { ambient, assignSlots, viewTarget, bandOf, bubbleFor, bulb, cardAt, corkCards, cover, crowdSlots, cut, slotPool, drinking, noticeCards, pick, plaqueRows, quizSlate, roomView, seated, slide, wallBricks, within, wrap } from './boards.js';
 import { plan } from './roster.js';
 import { VISORS, changed, dressOf } from './looks.js';
 import { copyLink, renderFeed } from './feed.js';
@@ -32,6 +32,8 @@ const ROOM_FOCUS = { bar: [8, 2], snug: [3, 4], cellar: [5.5, 2], pavement: [2.5
 // Where the view is big enough, it opens on this whole part of the room instead (tile corners): the Snug's seats with
 // the Shoggoth's corner.
 const ROOM_BOTH = { snug: [[1.5, 0], [8, 6]] };
+// A board a room view keeps whole where it can hold it, panning no further than that: on a phone, the Bar's cork board.
+const ROOM_BOARD = { bar: 'cork' };
 
 // Server-owned display names of the house regulars. Each one's figure is assets/regulars/<id>.glb.
 const REGULARS = {
@@ -1647,6 +1649,14 @@ function goTo(id) {
     if (both) {
       const [a, b] = extent(P(r.origin.x + both[0][0], 0).x, P(r.origin.x + both[1][0], 0).x, floorY(r), floorY(r) + 2.2, P(0, r.origin.y + both[0][1]).z, P(0, r.origin.y + both[1][1]).z);
       if (b.x - a.x <= (2 * view.halfW) / view.z && b.y - a.y <= (2 * view.half) / view.z) [view.x, view.y] = roomView(view, [lo.x, lo.y], [hi.x, hi.y], [(a.x + b.x) / 2, (a.y + b.y) / 2], view.minZ);
+    }
+    if (ROOM_BOARD[id]) {
+      const [, bx, bz, bw, bh, by] = BOARDS[ROOM_BOARD[id]];
+      const c = P(r.origin.x + bx, r.origin.y + bz);
+      const [a, b] = extent(c.x - bw / 2, c.x + bw / 2, by - bh / 2, by + bh / 2, c.z, c.z + 0.5); // a hung board leans out
+      const pad = (12 * view.perPx) / view.z; // 12 px clear of the edge
+      view.x = cover(view.x, view.halfW / view.z, a.x, b.x, pad);
+      view.y = cover(view.y, view.half / view.z, a.y, b.y, pad);
     }
   }
   pan(view.x, view.y);

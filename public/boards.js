@@ -231,6 +231,10 @@ export function viewTarget(v, at, max, fit) {
   return [within(at[0], v.lo, v.hi, v.halfW / z), within(at[1], v.midY - v.half, v.midY + v.half, v.half / z), z];
 }
 
+// The centre nearest `c` whose span of half-width `half` holds [lo, hi] with `pad` to spare on each side; `c` if no
+// such span can hold it.
+export const cover = (c, half, lo, hi, pad = 0) => (hi - lo + 2 * pad > 2 * half ? c : Math.min(lo - pad + half, Math.max(hi + pad - half, c)));
+
 // The view of one room, as [centre x, centre y, zoom] in camera space: the room's box (`lo`, `hi`) fitted to the view
 // `v` of the whole building, but zoomed in to at least `min` so its figures are big enough to read. A room bigger than
 // that view is shown around `focus`, its liveliest corner, as far as the room's own edges; never past the building's.
