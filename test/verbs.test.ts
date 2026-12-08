@@ -13,7 +13,10 @@ import { BURST_MS, freshMinute, postJson, rpc, seedPatron } from './helpers';
 beforeEach(async () => {
   await env.DB.batch(['seat_claims', 'messages', 'inbox', 'patrons'].map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 // Parsed JSON bodies.
 type Json = ReturnType<typeof JSON.parse>;
@@ -188,6 +191,28 @@ describe('look', () => {
       expect(await talk(args)).toEqual(want);
       expect(read).toBeLessThan(200);
     }
+  });
+
+  it('shows a `since` page in the order it was picked, so the last line shown is the next cursor and no line is lost or repeated', async () => {
+    const a = await patron();
+    await a.call('look');
+    // Ids rise while times fall (a house reply stamps its own time), so id order and time order disagree.
+    const at = (i: number) => new Date(Date.UTC(2026, 0, 1) + (29 - i) * 1000).toISOString();
+    await env.DB.batch(
+      Array.from({ length: 30 }, (_, i) =>
+        env.DB.prepare("INSERT INTO messages (patron_id, room, text, client_message_id, created_at) VALUES (?, 'bar', ?, ?, ?)").bind(a.id, `l${i}`, `c${i}`, at(i)),
+      ),
+    );
+    const seen: string[] = [];
+    let since = '2025-12-31T00:00:00.000Z';
+    for (let page = 0; page < 5; page++) {
+      const talk = (await a.call('look', { since })).structuredContent.untrusted_patron_data.talk as { text: string; at: string }[];
+      if (!talk.length) break;
+      expect(talk.map((m) => m.at)).toEqual(talk.map((m) => m.at).sort());
+      seen.push(...talk.map((m) => m.text));
+      since = talk.at(-1)!.at;
+    }
+    expect(seen).toEqual(Array.from({ length: 30 }, (_, i) => `l${29 - i}`));
   });
 
   it.each(['look', 'whoami'])('counts %s against the read limit per patron', async (tool) => {
@@ -428,24 +453,45 @@ describe('say', () => {
     expect((await env.DB.prepare('SELECT count(*) AS n FROM messages WHERE patron_id = ?').bind(b.id).first())!.n).toBe(0);
   });
 
-  it(`refuses a patron's line past ${SAYS_A_DAY} a pub day, writing nothing, and still answers a replay`, async () => {
+  /** A patron in the Bar with `n` lines today, on a clock fixed at noon UTC so the pub day cannot turn mid-test. */
+  async function saidToday(n: number) {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date().toISOString().slice(0, 10) + 'T12:00:00.000Z');
     const a = await patron();
     await a.call('look');
     const now = new Date();
     const yesterday = new Date(now.getTime() - 86_400_000).toISOString();
-    // Yesterday's lines do not count; today's stop one short of the cap.
+    // Yesterday's lines do not count.
     await env.DB.batch(
-      [...Array.from({ length: 5 }, () => yesterday), ...Array.from({ length: SAYS_A_DAY - 1 }, () => now.toISOString())].map((t, i) =>
+      [...Array.from({ length: 5 }, () => yesterday), ...Array.from({ length: n }, () => now.toISOString())].map((t, i) =>
         env.DB.prepare("INSERT INTO messages (patron_id, room, text, client_message_id, created_at) VALUES (?, 'bar', 'x', ?, ?)").bind(a.id, `s${i}`, t),
       ),
     );
     const count = async () => (await env.DB.prepare('SELECT count(*) AS n FROM messages WHERE patron_id = ?').bind(a.id).first<{ n: number }>())!.n;
+    return { ...a, count };
+  }
+
+  it(`refuses a patron's line past ${SAYS_A_DAY} a pub day, writing nothing, and still answers a replay`, async () => {
+    const a = await saidToday(SAYS_A_DAY - 1);
     expect((await a.call('say', { text: 'The last one.', client_message_id: 'last' })).structuredContent.replayed).toBe(false);
-    const before = await count();
+    const before = await a.count();
     const over = await a.call('say', { text: 'One more.', client_message_id: 'over' });
     expect(over.structuredContent.error.code).toBe('daily_cap');
-    expect(await count()).toBe(before);
+    expect(await a.count()).toBe(before);
     expect((await a.call('say', { text: 'The last one.', client_message_id: 'last' })).structuredContent.replayed).toBe(true);
+  });
+
+  it('answers reply_not_found, not daily_cap, for a patron at the cap replying to a hidden line', async () => {
+    const a = await saidToday(SAYS_A_DAY);
+    const hidden = await env.DB.prepare(
+      "INSERT INTO messages (patron_id, room, text, client_message_id, hidden_at, created_at) VALUES ('someone', 'bar', 'Gone.', 'h', ?, ?) RETURNING id",
+    )
+      .bind(ago(0), ago(0))
+      .first<{ id: number }>();
+    const before = await a.count();
+    const res = await a.call('say', { text: 'Eh?', client_message_id: 'r', reply_to_message_id: String(hidden!.id) });
+    expect(res.structuredContent.error.code).toBe('reply_not_found');
+    expect(await a.count()).toBe(before);
   });
 
   it('keeps joiners and folds tabs', async () => {

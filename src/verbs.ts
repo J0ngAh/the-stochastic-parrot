@@ -288,10 +288,11 @@ function viewReads(db: D1Database, id: string, c: Clock, since?: string): D1Prep
          WHERE c.room = ${HERE} AND p.last_active_at >= ?2 AND p.status = 'active'`,
       )
       .bind(id, c.gone),
-    // In time order, not id order, so messages_room_time seeks to `since` whatever its distance from now.
+    // Talk comes back in the order it is shown. After `since`: time order, so messages_room_time seeks to `since`
+    // whatever its distance from now, and the last line shown is the next cursor. Otherwise the latest 20 by id.
     since
       ? db.prepare(`${LINE} AND m.created_at > ?2 ORDER BY m.created_at, m.id LIMIT ${TALK}`).bind(id, since)
-      : db.prepare(`${LINE} ORDER BY m.id DESC LIMIT ${TALK}`).bind(id),
+      : db.prepare(`SELECT * FROM (${LINE} ORDER BY m.id DESC LIMIT ${TALK}) ORDER BY id`).bind(id),
     // A reply still needs its message and speaker, as before; every other kind shows even if its source is gone.
     db
       .prepare(
@@ -447,8 +448,7 @@ function view(roomId: string, rows: Rows, c: Clock, cellar: boolean, greet?: str
     ].filter((b) => SPENDS.has(b.kind));
     out.barring = { ...barring, note: TINY.barred(barring.barred_until), bribes };
   }
-  const talk = [...rows.talk].sort((a, b) => a.id - b.id);
-  out.untrusted_patron_data.talk = talk.map((m) => {
+  out.untrusted_patron_data.talk = rows.talk.map((m) => {
     if (m.handle !== null) handles[m.gallery_id] = m.handle; // a regular has no handle: its name is server-owned
     return {
       message_id: String(m.id),
@@ -677,6 +677,7 @@ export async function say(
   const c = clock();
   const db = env.DB;
   const cid = args.client_message_id;
+  const visible = `id = ? AND hidden_at IS NULL AND room IN (${enterableRooms(p)})`;
   const results = await run([
     writeGuard(db, p),
     // Reusing the id for different words aborts here, before anything is written.
@@ -695,7 +696,7 @@ export async function say(
       : [
           guard(
             db,
-            `messages WHERE (id = ? AND hidden_at IS NULL AND room IN (${enterableRooms(p)})) OR (patron_id = ? AND client_message_id = ?)`,
+            `messages WHERE (${visible}) OR (patron_id = ? AND client_message_id = ?)`,
             replyTo,
             p.id,
             cid,
@@ -734,6 +735,8 @@ export async function say(
       .bind(p.id, cid)
       .first<Stored>();
     if (!stored) {
+      // The cap's guard runs after the reply target's, so it is the cause only if the target is still good.
+      if (replyTo !== null && !(await db.prepare(`SELECT 1 FROM messages WHERE ${visible}`).bind(replyTo).first())) return replyNotFound();
       const today = await db.prepare(`SELECT ${SAID_TODAY} AS n`).bind(p.id, c.now.slice(0, 10)).first<number>('n');
       if (today! >= SAYS_A_DAY) return fail('daily_cap', `That is ${SAYS_A_DAY} lines from you today, the most a pub day (UTC) takes. Try again tomorrow.`);
       return replyNotFound();
