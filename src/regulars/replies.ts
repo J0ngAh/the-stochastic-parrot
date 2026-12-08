@@ -8,7 +8,7 @@ import { persona, type Speaker } from './personas';
 
 // The regulars' model replies. A visitor's new line may earn one reply slot, keyed on the message and reserved in
 // its own batch after `say` (never inside it, so a full hour cannot refuse a say). Slots are counted per UTC hour
-// and day from their own D1 time, at most 2 per speaker an hour. Each attempt holds a generation and a 30 s lease;
+// and day from their own D1 time, at most 1 per speaker an hour. Each attempt holds a generation and a 30 s lease;
 // publish needs both, so a late attempt can neither post nor drop a slot a retry has taken over. A model error is
 // not a transition: the attempt does not publish, its lease runs out, the minute cron retries once (the claim's
 // guard leads its batch, so of two runs only one wins) and then expires it. Model calls are capped by D1 permits,
@@ -17,7 +17,7 @@ import { persona, type Speaker } from './personas';
 const ISO = "'%Y-%m-%dT%H:%M:%fZ'";
 const PER_HOUR = 4;
 const PER_DAY = 96;
-const PER_SPEAKER = 2;
+const PER_SPEAKER = 1;
 const CALLS_A_DAY = 192;
 const PER_RUN = 4;
 const TIMEOUT = 20_000;
