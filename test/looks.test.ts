@@ -2,6 +2,7 @@ import { env, exports } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mint, reconcile } from '../src/economy/ledger';
 import { CATALOGUE, HATS, SHELLS, unlockedHats, VISORS } from '../src/economy/looks';
+import { HATS as clientHats, VISORS as clientVisors } from '../public/looks.js';
 import { colourOf, PATRON_COLOURS, worldSnapshot } from '../src/snapshot';
 import { TITLES } from '../src/world';
 import { postJson, rpc, seedPatron } from './helpers';
@@ -79,6 +80,12 @@ describe('the catalogue', () => {
     expect(HATS.slice(7).map((h) => h.unlock)).toEqual(TITLES.map((_, i) => ({ by: 'title', title: i + 1 })));
     expect(SHELLS).toBe(PATRON_COLOURS.length);
     for (const h of HATS) expect(CATALOGUE).toContain(h.name);
+  });
+
+  it('is the same list in the gallery: a hat or visor added on one side alone fails here', () => {
+    expect(clientHats).toEqual(HATS.map((h) => h.name));
+    expect(clientVisors).toHaveLength(VISORS.length);
+    expect(clientVisors[0]).toBeNull(); // smoke: the model's own
   });
 
   it('is in the act and spend descriptions, and change_look is a spend kind', async () => {
