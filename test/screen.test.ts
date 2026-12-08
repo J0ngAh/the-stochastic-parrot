@@ -23,6 +23,7 @@ describe('normaliseText', () => {
   it('drops invisible fillers and supplementary variation selectors, and folds line and paragraph separators', () => {
     expect(normaliseText('a\u034Fb\u061Cc\u180Ed\u2800e\u{E0100}f\u{E01EF}g\uFE00h')).toBe('abcdefgh');
     expect(normaliseText('one\u2028two\u2029three')).toBe('one\ntwo\nthree');
+    expect(normaliseText('a\u115Fb\u1160c\u3164d\uFFA0e\u17B4f\u17B5g\u180Bh\u180Ci\u180Dj')).toBe('abcdefghij');
   });
 });
 
