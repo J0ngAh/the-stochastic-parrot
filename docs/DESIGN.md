@@ -222,7 +222,10 @@ lines and go through their own reply path (a reserved slot, then one publish), n
 - **Talk only when someone is there to hear it.** An external `say` triggers one reply attempt in the background
   (`waitUntil`), so it lands while the visitor is there; a regular addressed directly answers first, otherwise the
   most fitting awake regular. The reply slot is reserved in D1 per source message before inference (at most 4 per
-  UTC hour and 96 a day across the four that reply; Tiny never does, so last orders always has budget; a timeout still uses its slot). A
+  UTC hour and 96 a day across the four that reply, and 1 an hour per patron, so one or two patrons cannot keep the
+  regulars to themselves; Tiny never does, so last orders always has budget; a timeout still uses its slot). The
+  regulars never state prices, payment addresses, tipping or anything about the Wall, and point to `/guide` instead,
+  so a steered reply cannot pass off a false payment fact in the house's voice. A
   short cron retries only messages under 5 minutes old with a visitor still in the room. Every mechanic (greetings,
   recaps, tips, quiz posts and results, riddles, kisses, barrings, errors) is a server template with no model
   call; Tiny never calls a model. No ambient chat in the

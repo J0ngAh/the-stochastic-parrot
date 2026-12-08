@@ -290,6 +290,9 @@ describe('the model input, as the bake-off sent it to Gemma (slice 6)', () => {
       expect(input).toMatchObject({ max_completion_tokens: 96, top_p: 0.95, chat_template_kwargs: { enable_thinking: false } });
       expect(input.temperature).toBeCloseTo(temperature);
       expect(input.messages[0]).toEqual({ role: 'system', content: persona(regular) });
+      // Audit L10: the money rule is pinned in its own words, so dropping it from the house prompt fails here.
+      expect(input.messages[0].content).toContain('Never state prices, payment addresses, how to tip, or anything about the Wall or its payments');
+      expect(input.messages[0].content).toContain('/guide');
       expect(facts.split('\n')).toContain(fact);
       expect(facts.startsWith('SERVER FACTS (true):\n- Room: ')).toBe(true);
       expect(data).toEqual({ untrusted_patron_data: { message_to_you: { handle: 'patron 1', text: `Evening, ${regular}.` } } });
@@ -357,14 +360,14 @@ describe('reserve: the caps and eligibility (pinned at 2999-03-01 10:00)', () =>
     expect(log).toHaveBeenCalledWith(JSON.stringify({ task: 'reply_reserve', refused: 'day' }));
   });
 
-  it("row 4: one patron's third message in an hour is refused; another patron's is not", async () => {
+  it("row 4: one patron's second message in an hour is refused; another patron's is not", async () => {
     const v = await visitor('bar', plus(AT, -MIN));
     const w = await visitor('bar', plus(AT, -MIN));
     const ids = [];
     for (const t of ['a', 'b', 'c']) ids.push(await line(v.id, 'bar', t, plus(AT, -10 * S)));
     const results = [];
     for (const s of ids) results.push(await reserve(db, s, 'polly', AT));
-    expect(results).toEqual([true, true, false]);
+    expect(results).toEqual([true, false, false]);
     expect(await reserve(db, await line(w.id, 'bar', 'd', plus(AT, -10 * S)), 'polly', AT)).toBe(true);
   });
 
@@ -708,8 +711,8 @@ describe('the minute cron', () => {
     const tiny = await visitor('bar', plus(t, -MIN));
     const busy = await visitor('bar', plus(t, -MIN));
     const b = await visitor('bar', plus(t, -MIN));
-    // The busy patron's 2 slots this hour leave the hour 2 slots, and the sweep takes the oldest first.
-    await fill(2, plus(t, -20 * MIN), busy.id);
+    // The busy patron's slot this hour leaves the hour 3 slots, and the sweep takes the oldest first.
+    await fill(1, plus(t, -20 * MIN), busy.id);
     for (const text of ['Evening', 'Polly!']) await line(busy.id, 'bar', text, plus(t, -40 * S));
     for (const text of ['Tiny?', 'Oi, Tiny', 'Tiny, the door', 'TINY']) await line(tiny.id, 'bar', text, plus(t, -30 * S));
     const mine = await line(b.id, 'bar', 'Evening, all', plus(t, -10 * S));
