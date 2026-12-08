@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { wallAdmin } from '../src/admin/wall';
 import worker from '../src/index';
 import { BASES, type Explorer, MAX_BODY, net, newRun, observe, type View } from '../src/wall/explorers';
-import { claim, complete, next, pollEntry, runWallPoll } from '../src/wall/poll';
+import { claim, complete, next, pollEntry, runWallPoll, schedule } from '../src/wall/poll';
 import { postJson, seedPatron } from './helpers';
 
 // Wall slice 2: the explorers, the poller, the late check and the landlord's moves. One test per row of the states
@@ -774,5 +774,19 @@ describe('finality needs both explorers at depth 6', () => {
     chain = { mempool: { tip: TIP + 5, txs: [] }, blockstream: { tip: TIP + 4, txs: [] } };
     expect(await poll(e.id)).toBe('checked');
     expect((await row(e.id)).payment).toBe('paid');
+  });
+});
+
+describe('schedule(): a seen entry backs off after its first hour', () => {
+  const T = '2026-12-04T12:00:00.000Z';
+  const at = (ms: number) => new Date(Date.parse(T) + ms).toISOString();
+  it('every 5 minutes for the first hour of seen, then every 15, never past the expiry; reversed stays at 5', () => {
+    const seen = (expires: number) => schedule('seen', T, at(-DAY), at(expires));
+    expect(seen(14 * DAY)).toBe(at(5 * MIN));
+    expect(seen(14 * DAY - 59 * MIN)).toBe(at(5 * MIN));
+    expect(seen(14 * DAY - HOUR)).toBe(at(15 * MIN));
+    expect(seen(3 * DAY)).toBe(at(15 * MIN));
+    expect(seen(10 * MIN)).toBe(at(10 * MIN));
+    expect(schedule('reversed', T, at(-DAY), at(3 * DAY))).toBe(at(5 * MIN));
   });
 });

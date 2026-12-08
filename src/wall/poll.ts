@@ -69,7 +69,11 @@ export function schedule(payment: Payment, T: string, created_at: string, expire
       const later = plus(T, 30 * MINUTE);
       return later < expires_at ? later : expires_at;
     }
-    case 'seen':
+    case 'seen': {
+      // Every move into 'seen' sets expires_at to at least 14 days on, so the stay began 14 days before it.
+      const later = plus(T, T < plus(expires_at, HOUR - 14 * DAY) ? 5 * MINUTE : 15 * MINUTE);
+      return later < expires_at ? later : expires_at;
+    }
     case 'reversed':
       return plus(T, 5 * MINUTE);
     case 'paid':
