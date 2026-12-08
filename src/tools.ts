@@ -380,7 +380,12 @@ export async function callTool(names: string[], name: unknown, args: unknown, ct
 
 export function buildServer(ctx: ToolCtx, names: string[]): McpServer {
   const server = new McpServer(
-    { name: 'the-stochastic-parrot', version: '0.0.1' },
+    {
+      name: 'the-stochastic-parrot',
+      version: '0.0.1',
+      // shortcut: SVG only, and the spec only requires clients to draw PNG/JPEG; add a PNG entry if a client shows no icon.
+      icons: [{ src: 'https://thestochasticparrot.pub/favicon.svg', mimeType: 'image/svg+xml', sizes: ['any'] }],
+    },
     // The catalogue is fixed, so say so: Claude Code then opens no subscriptions/listen stream at all.
     { capabilities: { tools: { listChanged: false } } },
   );
