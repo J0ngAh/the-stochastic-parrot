@@ -37,6 +37,8 @@ const NOW = `strftime(${ISO}, 'now')`;
 const NOW_AT: At = { sql: NOW, binds: [] };
 /** Web drafts a pub day, inside the 50. */
 export const WEB_PER_DAY = 20;
+/** Web drafts a pub day from one place (an IPv4 address or an IPv6 /64): each one takes a pool address for good. */
+const WEB_PER_PLACE = 3;
 const MAX_BODY = 8192;
 // Web late checks a day, inside the pub's CHECKS_A_DAY: strangers' unpaid drafts cannot spend paying authors' checks.
 const WEB_CHECKS_A_DAY = 100;
@@ -54,6 +56,19 @@ const fromTool = (r: CallToolResult) => {
 const notFound = () => refuse(404, 'not_found', 'No Wall entry has that edit secret.');
 const tryAgain = () => refuse(503, 'try_again', 'That may or may not have gone through. Read the status with the same edit secret before trying again.');
 const turnstileFailed = () => refuse(403, 'turnstile_failed', 'The human check did not pass. Do the check again and resend with the same edit secret.');
+
+/** Where a request comes from, as 16 hex of a digest (never the address): the IPv4 address, or the IPv6 /64. */
+async function place(ip: string): Promise<string> {
+  let key = ip;
+  if (ip.includes(':') && !ip.includes('.')) {
+    const [head, tail] = ip.split('::');
+    const h = head ? head.split(':') : [];
+    const t = tail ? tail.split(':') : [];
+    const groups = tail === undefined ? h : [...h, ...Array<string>(8 - h.length - t.length).fill('0'), ...t];
+    key = groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':');
+  }
+  return (await sha256Hex(key)).slice(0, 16);
+}
 
 // ---- reads by edit secret ----
 
@@ -103,21 +118,37 @@ export function webDraft(db: D1Database, d: string, payId: string, t0: Text, t: 
   ];
 }
 
-async function capRefusal(db: D1Database): Promise<Response> {
+/**
+ * The draft's count from one place, on its row's day like the caps above: in the same batch, so only a draft made
+ * is counted.
+ */
+function placeCount(db: D1Database, d: string, kind: string) {
+  const day = 'substr((SELECT created_at FROM wall_entries WHERE edit_digest = ?), 1, 10)';
+  return [
+    db.prepare(`INSERT INTO daily_caps (day, kind, n) VALUES (${day}, ?, 1) ON CONFLICT (day, kind) DO UPDATE SET n = n + 1`).bind(d, kind),
+    guard(db, `daily_caps WHERE day = ${day} AND kind = ? AND n <= ${WEB_PER_PLACE}`, d, kind),
+  ];
+}
+
+async function capRefusal(db: D1Database, kind: string): Promise<Response> {
   const n = (await db
     .prepare(
       `SELECT (SELECT COUNT(*) FROM wall_entries WHERE author_patron_id IS NULL AND created_at >= ?1) AS web,
-         (SELECT COUNT(*) FROM wall_entries WHERE created_at >= ?1) AS every`,
+         (SELECT COUNT(*) FROM wall_entries WHERE created_at >= ?1) AS every,
+         (SELECT n FROM daily_caps WHERE day = ?1 AND kind = ?2) AS here`,
     )
-    .bind(new Date().toISOString().slice(0, 10))
-    .first<{ web: number; every: number }>())!;
+    .bind(new Date().toISOString().slice(0, 10), kind)
+    .first<{ web: number; every: number; here: number | null }>())!;
   if (n.web >= WEB_PER_DAY) return refuse(429, 'daily_cap', `The Wall takes ${WEB_PER_DAY} drafts a pub day (UTC) from the web, and today's are taken. Try again tomorrow.`);
   if (n.every >= PER_DAY) return refuse(429, 'daily_cap', `The Wall takes ${PER_DAY} drafts a pub day (UTC) in all, and today's are taken. Try again tomorrow.`);
+  if ((n.here ?? 0) >= WEB_PER_PLACE) {
+    return refuse(429, 'daily_cap', `The Wall takes ${WEB_PER_PLACE} drafts a pub day (UTC) from one place, and yours are taken. Try again tomorrow.`);
+  }
   return tryAgain();
 }
 
 type DraftBody = Text & { edit_secret: string; turnstile: string };
-async function draft(request: Request, env: Env, b: DraftBody): Promise<Response> {
+async function draft(request: Request, env: Env, b: DraftBody, ip: string): Promise<Response> {
   const db = env.DB;
   const url = new URL(request.url);
   const t0 = clean(b);
@@ -134,9 +165,10 @@ async function draft(request: Request, env: Env, b: DraftBody): Promise<Response
     const twin = await lookup();
     return twin ? recover(twin, t0, url.origin) : turnstileFailed();
   }
+  const kind = `wallweb-draft:${await place(ip)}`;
   let row: WebFacts & Text;
   try {
-    const results = await db.batch([...webDraft(db, d, newPayId(), t0), find(db, d)]);
+    const results = await db.batch([...webDraft(db, d, newPayId(), t0), ...placeCount(db, d, kind), find(db, d)]);
     row = results.at(-1)!.results[0] as WebFacts & Text;
   } catch (error) {
     let twin: (WebFacts & Text) | null;
@@ -149,7 +181,7 @@ async function draft(request: Request, env: Env, b: DraftBody): Promise<Response
     if (String(error).includes('NOT NULL constraint failed: wall_entries.address')) {
       return refuse(409, 'wall_full', 'The Wall is full. The landlord has been told. Try again another day.');
     }
-    if (isGuardFailure(error)) return capRefusal(db);
+    if (isGuardFailure(error)) return capRefusal(db, kind);
     // A constraint no draft expects, or broken SQL, is a bug to surface; anything else may be a lost commit.
     if (!String(error).includes('wall_entries.edit_digest') && bug(error)) throw error;
     return tryAgain();
@@ -299,7 +331,7 @@ export async function wallPost(request: Request, env: Env, ip: string): Promise<
   const b = parsed.data;
   switch (path) {
     case '/wall/draft':
-      return draft(request, env, b as DraftBody);
+      return draft(request, env, b as DraftBody, ip);
     case '/wall/status':
       return status(env.DB, await sha256Hex(b.edit_secret), url.origin);
     case '/wall/check':

@@ -122,7 +122,7 @@ const landlord = async (body: Record<string, unknown>) =>
 
 beforeEach(async () => {
   await db.batch(['wall_outputs', 'wall_entries', 'wall_addresses', 'wall_explorer_backoff'].map((x) => db.prepare(`DELETE FROM ${x}`)));
-  await db.prepare("DELETE FROM daily_caps WHERE kind IN ('wall_check', 'wall_check_web')").run();
+  await db.prepare("DELETE FROM daily_caps WHERE kind LIKE 'wall%'").run();
   writer = `p${++patronN}-${hex(3)}`;
   secrets = [];
   raws = [];
@@ -375,6 +375,32 @@ describe('POST /wall/draft', () => {
     const p = await patronDraft('after-web-cap');
     expect(p.isError).toBeFalsy();
     expect(p.structuredContent.result.payment).toBe('awaiting');
+  });
+
+  it('takes 3 web drafts a pub day per IP (IPv6 by its /64), counting only drafts made, keyed by a digest', async () => {
+    await pool(1);
+    const ip = freshIp();
+    expect((await draft(editSecret(), {}, ip)).status).toBe(200);
+    expect((await draft(editSecret(), {}, ip)).body.error.code).toBe('wall_full'); // made nothing, so counts nothing
+    await pool(4);
+    for (let i = 0; i < 2; i++) expect((await draft(editSecret(), {}, ip)).status).toBe(200);
+    const fourth = await draft(editSecret(), {}, ip);
+    expect(fourth.status).toBe(429);
+    expect(fourth.body.error).toMatchObject({ code: 'daily_cap' });
+    expect(fourth.body.error.message).toContain('3 drafts a pub day (UTC) from one place');
+    expect(await free()).toBe(2);
+    expect((await draft(editSecret())).status).toBe(200); // another IP
+    expect(await count('wall_entries')).toBe(4);
+
+    await pool(4);
+    for (const a of ['2001:db8:a:b::1', '2001:db8:a:b:ffff::2', '2001:0db8:a:b:1:2:3:4']) expect((await draft(editSecret(), {}, a)).status, a).toBe(200);
+    expect((await draft(editSecret(), {}, '2001:db8:a:b::9')).status).toBe(429);
+    expect((await draft(editSecret(), {}, '2001:db8:a:c::1')).status).toBe(200); // the next /64
+    const kinds = (await db.prepare("SELECT kind, n FROM daily_caps WHERE kind LIKE 'wallweb-draft:%'").all<{ kind: string; n: number }>()).results;
+    expect(kinds.map((k) => k.n).sort()).toEqual([1, 1, 3, 3]);
+    for (const { kind } of kinds) expect(kind).toMatch(/^wallweb-draft:[0-9a-f]{16}$/);
+    expect(kinds.map((k) => k.kind)).toContain(`wallweb-draft:${(await sha256Hex(ip)).slice(0, 16)}`);
+    expect(kinds.map((k) => k.kind)).toContain(`wallweb-draft:${(await sha256Hex('2001:db8:a:b')).slice(0, 16)}`);
   });
 
   it('counts web drafts toward the 50', async () => {
