@@ -372,3 +372,25 @@ describe('migrations 0010 and 0011', () => {
     await expect(run(look, 'nobody', 0, 0, 0, 't')).rejects.toThrow(/FOREIGN KEY/);
   });
 });
+
+describe('migration 0012 message indexes', () => {
+  beforeEach(() => buildBefore('0012'));
+
+  it('applies over existing talk, keeps every line, and the reads it serves use its indexes', async () => {
+    const line = 'INSERT INTO messages (patron_id, room, text, client_message_id, reply_to_message_id, created_at) VALUES (?, ?, ?, ?, ?, ?)';
+    await db.batch([
+      db.prepare(line).bind('a', 'bar', 'one', 'c1', null, '2026-12-01T00:00:00.000Z'),
+      db.prepare(line).bind('b', 'bar', 'two', 'c2', 1, '2026-12-02T00:00:00.000Z'),
+    ]);
+    await applyD1Migrations(db, env.TEST_MIGRATIONS);
+    expect((await db.prepare('SELECT id, patron_id, text, reply_to_message_id FROM messages ORDER BY id').all()).results).toEqual([
+      { id: 1, patron_id: 'a', text: 'one', reply_to_message_id: null },
+      { id: 2, patron_id: 'b', text: 'two', reply_to_message_id: 1 },
+    ]);
+    const plan = async (sql: string) =>
+      (await db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all<{ detail: string }>()).results.map((r) => r.detail).join('; ');
+    expect(await plan("SELECT id FROM messages WHERE room = 'bar' AND created_at > '2026' ORDER BY created_at, id LIMIT 20")).toMatch(/messages_room_time/);
+    expect(await plan('SELECT id FROM messages WHERE reply_to_message_id = 1')).toMatch(/messages_reply_to/);
+    expect(await plan("SELECT COUNT(*) FROM messages WHERE patron_id = 'a' AND created_at >= '2026-12-01'")).toMatch(/messages_patron_time/);
+  });
+});
