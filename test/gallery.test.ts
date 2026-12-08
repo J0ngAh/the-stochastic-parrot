@@ -21,6 +21,20 @@ const sources = import.meta.glob(['../public/**/*.{js,html}', '!../public/vendor
 >;
 
 describe('gallery', () => {
+  it('sends the page and its files with a CSP that allows the inline import map by hash, and no framing or sniffing', async () => {
+    const page = await send('/');
+    const csp = page.headers.get('content-security-policy') ?? '';
+    for (const d of ["default-src 'none'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'"]) expect(csp).toContain(d);
+    expect(csp).not.toContain('unsafe-');
+    const map = page.raw.match(/<script type="importmap">(.*?)<\/script>/s)![1];
+    const hash = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(map)))));
+    expect(csp).toContain(`'sha256-${hash}'`);
+    for (const res of [page, await env.ASSETS.fetch('https://pub.test/gallery3d.js')]) {
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(res.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
+    }
+  });
+
   it('serves the gallery page at /', async () => {
     const res = await send('/');
     expect(res.status).toBe(200);
