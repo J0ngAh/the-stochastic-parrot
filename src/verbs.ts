@@ -734,8 +734,8 @@ export async function say(
       .bind(p.id, cid)
       .first<Stored>();
     if (!stored) {
-      const said = await db.prepare(`SELECT ${SAID_TODAY} AS n`).bind(p.id, c.now.slice(0, 10)).first<number>('n');
-      if (said! >= SAYS_A_DAY) return fail('daily_cap', `That is ${SAYS_A_DAY} lines from you today, the most a pub day (UTC) takes. Try again tomorrow.`);
+      const today = await db.prepare(`SELECT ${SAID_TODAY} AS n`).bind(p.id, c.now.slice(0, 10)).first<number>('n');
+      if (today! >= SAYS_A_DAY) return fail('daily_cap', `That is ${SAYS_A_DAY} lines from you today, the most a pub day (UTC) takes. Try again tomorrow.`);
       return replyNotFound();
     }
     // A same-words twin committed while this batch ran: that is a replay, not a conflict.
