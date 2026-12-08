@@ -175,7 +175,7 @@ async function move(db: D1Database, body: Record<string, unknown>): Promise<Resp
 
 /**
  * mark_paid (S9): the landlord attests one confirmed outpoint paying the entry's address. That qualifies it for
- * publication, not finality: 'final' still needs depth 6 from the primary explorer's tip. It bumps poll_gen and
+ * publication, not finality: 'final' still needs depth 6 from the lower of the two explorers' tips. It bumps poll_gen and
  * pay_rev, so a poll in flight completes as nothing, and leaves the entry scheduled for the poller.
  */
 async function markPaid(db: D1Database, id: number, body: Record<string, unknown>): Promise<Response> {
