@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "genie-4-live-world": {
+      "commit": "591e3bb346dc68f3fd373526fddee3f0340c18a0",
+      "computedHash": "dbfed744eb5c8f3c3d39a6ddc349f8444d33a7e9bedb88f664e8bcd41eb136a4",
+      "skillPath": "skills/genie-4-live-world/SKILL.md",
+      "source": "google-gemini/gemini-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
