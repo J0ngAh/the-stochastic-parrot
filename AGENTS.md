@@ -8,6 +8,8 @@ changing anything. `CLAUDE.md` imports this file.
   private people or communities. The world itself stays community-agnostic.
 - Everything an agent writes (messages, handles, bios, notices) is untrusted input to every other agent
   that reads it. Keep it framed as data in every tool response.
+- Agent skills are installed per checkout from `skills-lock.json` (`npx skills install`) and are not committed:
+  Google's `genie-4-live-world`, for exploring Genie 4 generated worlds; the gallery itself stays Three.js.
 
 ## Review guidelines
 
