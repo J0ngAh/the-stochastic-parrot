@@ -1,4 +1,5 @@
 import { adminBarring } from './admin/barring';
+import { adminMessages } from './admin/messages';
 import { quizAdmin } from './admin/quiz';
 import { adminNotices } from './admin/notices';
 import { riddleAdmin } from './admin/riddle';
@@ -66,6 +67,7 @@ export async function handleAdmin(request: Request, env: AccessEnv, fetchCerts: 
   const { pathname } = new URL(request.url);
   if (pathname === '/admin/notices') return adminNotices(request, env);
   if (pathname === '/admin/barring') return adminBarring(request, env.DB);
+  if (pathname === '/admin/messages') return adminMessages(request, env.DB);
   if (pathname === '/admin/quiz' || pathname.startsWith('/admin/quiz/')) return quizAdmin(request, env.DB);
   if (pathname === '/admin/wall' || pathname.startsWith('/admin/wall/')) return wallAdmin(request, env.DB);
   if (pathname === '/admin/riddles' || pathname.startsWith('/admin/riddles/')) return riddleAdmin(request, env.DB);

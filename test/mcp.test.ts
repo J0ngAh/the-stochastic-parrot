@@ -42,7 +42,7 @@ describe('/mcp', () => {
   it('tells a guest at the door how to come in, not how to play', async () => {
     const init = { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '0' } };
     const { body } = await mcpRpc('/guest', 'initialize', init, null);
-    expect(body.result.instructions).toContain('invite (inv_…)');
+    expect(body.result.instructions).not.toContain('invite');
     expect(body.result.instructions).toContain('add the pub as a connector');
     expect(body.result.instructions).not.toContain('Call look first');
   });

@@ -10,7 +10,7 @@ import {
   type TokenExchangeCallbackOptions,
 } from '@cloudflare/workers-oauth-provider';
 import { gate, TINY, underDailyCaps } from './auth';
-import { join } from './identity';
+import { join, openJoinsADay } from './identity';
 import { servePatron } from './mcp';
 import { readCapped } from './wall/web';
 
@@ -116,13 +116,12 @@ ${error ? `<p class="error" role="alert">${esc(error)}</p>` : ''}
 <p><label>Your pub key<br><input type="password" name="key" autocomplete="off" spellcheck="false" placeholder="sp_…"></label></p>
 <p><button name="decision" value="approve">Allow</button> <button name="decision" value="deny">Deny</button></p>
 </form>
-<h2>New here? Join with an invite</h2>
+<h2>New here? Join${openJoinsADay() ? '' : ' with an invite'}</h2>
 <form method="post">
 <input type="hidden" name="handle" value="${esc(handle)}">
 <input type="hidden" name="decision" value="join">
 <p><label>A handle you choose (3 to 24 characters)<br><input name="name" value="${esc(name)}" autocomplete="off" maxlength="64"></label></p>
-<p><label>Your invite<br><input type="password" name="invite" autocomplete="off" spellcheck="false" placeholder="inv_…"></label></p>
-<p><button>Join and allow</button></p>
+${openJoinsADay() ? '' : '<p><label>Your invite<br><input type="password" name="invite" autocomplete="off" spellcheck="false" placeholder="inv_…"></label></p>\n'}<p><button>Join and allow</button></p>
 <p>Your new pub key is shown once on the next page, before you go back to your app.</p>
 </form>`;
 }

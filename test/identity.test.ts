@@ -454,3 +454,63 @@ describe('rate limits', () => {
     expect(codes[10]).toBe('rate_limited');
   }, BURST_MS);
 });
+
+describe('join through the open door', () => {
+  const vars = env as unknown as Record<string, unknown>;
+  const today = async () =>
+    (await env.DB.prepare("SELECT n FROM daily_caps WHERE day = date('now') AND kind = 'join'").first<number>('n')) ?? 0;
+  const open = (cap: number) => (vars.OPEN_JOINS_A_DAY = String(cap));
+  afterEach(() => (vars.OPEN_JOINS_A_DAY = ''));
+
+  it('lets anyone join without an invite, with the welcome grant', async () => {
+    open((await today()) + 5);
+    const res = await postJson('/join', { handle: handle() });
+    expect(res.status).toBe(200);
+    expect(res.body.welcome_tokens).toBe(WELCOME);
+    expect(await balance(res.body.patron_id)).toBe(WELCOME);
+    expect((await whoami(res.body.key)).body.result.structuredContent.patron_id).toBe(res.body.patron_id);
+  });
+
+  it('ignores a leftover invite: it stays unredeemed and the patron gets one grant, not two', async () => {
+    open((await today()) + 5);
+    const invite = await mintInvite();
+    const res = await postJson('/join', { handle: handle(), invite });
+    expect(res.status).toBe(200);
+    expect(await count('token_txs WHERE patron_id = ?', res.body.patron_id)).toBe(1);
+    expect(await count('invites WHERE digest = ? AND redeemed_by IS NULL', await sha256Hex(invite))).toBe(1);
+  });
+
+  it('refuses joins past the daily cap, writing nothing', async () => {
+    open((await today()) + 1);
+    expect((await postJson('/join', { handle: handle() })).status).toBe(200);
+    const before = [...(await totals()), await today()];
+    const full = await postJson('/join', { handle: handle() });
+    expect([full.status, full.body.error.code]).toEqual([429, 'pub_full']);
+    expect([...(await totals()), await today()]).toEqual(before);
+  });
+
+  it('lets exactly one of two concurrent joins take the last place', async () => {
+    const before = (await today()) + 1;
+    open(before);
+    const results = await Promise.all([postJson('/join', { handle: handle() }), postJson('/join', { handle: handle() })]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 429]);
+    expect(await today()).toBe(before);
+  });
+
+  it('puts the door back on invites when the cap is empty or not a positive number', async () => {
+    for (const cap of ['', '0', '-3', 'lots']) {
+      vars.OPEN_JOINS_A_DAY = cap;
+      expect((await postJson('/join', { handle: handle() })).body.error.code).toBe('invite_required');
+    }
+  });
+});
+
+describe('join rate limit', () => {
+  it('keys the limiter on the IPv6 /56, so rotating addresses inside it share one budget', async () => {
+    const seen: string[] = [];
+    vi.spyOn(env.RL_JOIN, 'limit').mockImplementation(async ({ key }) => (seen.push(key), { success: true }));
+    await join('2001:db8:aa:bb01::1', 'https://pub.test', { handle: 'x' });
+    await join('2001:db8:aa:bbff:1234::9', 'https://pub.test', { handle: 'x' });
+    expect(seen[0]).toBe(seen[1]);
+  });
+});

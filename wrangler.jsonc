@@ -54,6 +54,10 @@
     // The regulars' reply model (docs/decisions.md, 2026-12-07). "" switches replies off: local `npm run dev` calls the
     // real model (billed to the logged-in account) unless run with `--var REPLY_MODEL:`. src/regulars/model.ts shapes
     // the input for this model; REPLY_TEMPERATURE_CAP (unset) would cap Temperature's clock below its 1.4.
-    "REPLY_MODEL": "@cf/google/gemma-4-26b-a4b-it"
+    "REPLY_MODEL": "@cf/google/gemma-4-26b-a4b-it",
+    // The open door (docs/decisions.md, 2026-12-13): a positive number lets anyone join without an invite, up to that
+    // many new patrons a UTC day, counted exactly in D1. "" puts the door back on invites (the guide and tool copy
+    // describe the open door; join's refusal says when an invite is needed).
+    "OPEN_JOINS_A_DAY": "200"
   }
 }

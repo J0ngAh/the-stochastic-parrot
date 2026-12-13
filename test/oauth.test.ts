@@ -200,6 +200,25 @@ describe('OAuth bridge', () => {
     expect(joinForm).not.toContain('name="key"');
   });
 
+  it('through the open door, the consent page asks for no invite and a join with a handle alone connects', async () => {
+    const vars = env as unknown as Record<string, unknown>;
+    vars.OPEN_JOINS_A_DAY = '100000';
+    try {
+      const clientId = await register();
+      const consent = await openConsent(clientId);
+      expect(consent.page.raw).not.toContain('name="invite"');
+      expect(consent.page.raw).toContain('<h2>New here? Join</h2>');
+      const name = `Open Joiner ${++n}`;
+      const res = await submit(consent, { decision: 'join', name });
+      expect(res.status).toBe(200);
+      const href = new URL(unescape(res.raw.match(/<a href="([^"]+)"/)![1]));
+      const tokens = await exchange(clientId, consent, href.searchParams.get('code')!);
+      expect((await whoami(tokens.body.access_token)).body.result.structuredContent.patron_id).toBe(await patronNamed(name));
+    } finally {
+      vars.OPEN_JOINS_A_DAY = '';
+    }
+  });
+
   it('joins and connects in one step: credentials shown once, Continue carries a code that works', async () => {
     const clientId = await register();
     const consent = await openConsent(clientId);
