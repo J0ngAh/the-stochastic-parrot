@@ -112,7 +112,7 @@ async function formCsp(html: string) {
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   expect(scripts).toHaveLength(1);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(scripts[0])));
-  return `default-src 'none'; script-src 'sha256-${btoa(String.fromCharCode(...digest))}'; style-src 'unsafe-inline'; frame-ancestors 'none'`;
+  return `default-src 'none'; script-src 'sha256-${btoa(String.fromCharCode(...digest))}'; style-src 'unsafe-inline'; font-src 'self'; frame-ancestors 'none'`;
 }
 
 const inviteLive = async (invite: string) =>
@@ -180,6 +180,7 @@ describe('OAuth bridge', () => {
     const retry = await submit(consent, { decision: 'approve', key: wrong });
     expect(retry.status).toBe(400);
     expect(retry.raw).not.toContain(wrong);
+    expect(retry.raw).toContain('<details open>');
     expect(retry.raw).toContain(`value="${consent.handle}"`);
     expect(retry.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     const ok = await submit(consent, { decision: 'approve', key });
@@ -192,7 +193,9 @@ describe('OAuth bridge', () => {
   it('offers joining with an invite on the consent page, in a form of its own', async () => {
     const consent = await openConsent(await register());
     const forms = consent.page.raw.match(/<form[\s\S]*?<\/form>/g)!;
-    expect(forms).toHaveLength(2);
+    expect(forms).toHaveLength(3); // join, key, deny
+    expect(consent.page.raw.indexOf('name="name"')).toBeLessThan(consent.page.raw.indexOf('name="key"'));
+    expect(consent.page.raw).toContain('<details><summary>Already a patron?');
     const joinForm = forms.find((f) => f.includes('name="invite"'))!;
     expect(joinForm).toContain('<input type="hidden" name="decision" value="join">');
     expect(joinForm).toContain(`name="handle" value="${consent.handle}"`);
@@ -225,7 +228,7 @@ describe('OAuth bridge', () => {
     const name = `O'Joiner ${++n}`;
     const res = await submit(consent, { decision: 'join', name, invite: await mintInvite() });
     expect(res.status).toBe(200);
-    expect(res.headers.get('content-security-policy')).toBe("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
+    expect(res.headers.get('content-security-policy')).toBe("default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; frame-ancestors 'none'");
     expect(res.headers.get('cache-control')).toBe('no-store');
     expect(res.raw).not.toContain('<script');
     expect(res.raw).toContain('O&#39;Joiner');

@@ -10,6 +10,7 @@ import {
   type TokenExchangeCallbackOptions,
 } from '@cloudflare/workers-oauth-provider';
 import { gate, TINY, underDailyCaps } from './auth';
+import { CSS } from './guide';
 import { join, openJoinsADay } from './identity';
 import { servePatron } from './mcp';
 import { readCapped } from './wall/web';
@@ -67,20 +68,44 @@ const esc = (value: string) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeA
 const PAGE_HEADERS: Record<string, string> = {
   'Content-Type': 'text/html; charset=utf-8',
   // No form-action: it would block the cross-origin redirect back to the client.
-  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; frame-ancestors 'none'",
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
   'Cache-Control': 'no-store',
 };
+
+// The pub's own look (the guide's fonts and colours), sized for one narrow column.
+const PAGE_CSS = `
+.door { max-width: 600px; margin: 0 auto; padding: 56px 24px 80px; }
+.door h1 { font-size: 46px; line-height: 50px; font-weight: 400; letter-spacing: -1px; color: var(--ink-amber); margin: 0; }
+.door h2 { font-size: 30px; line-height: 36px; font-weight: 400; color: var(--ink-amber); margin: 0; }
+.door p { font-size: 20px; line-height: 30px; margin: 18px 0 0; }
+.door p.kicker { font-size: 11px; line-height: 18px; margin: 0 0 10px; }
+.door strong.big { color: var(--ink-amber); font-weight: 400; }
+.door a { color: var(--ink-amber); text-decoration: underline; text-underline-offset: 3px; }
+.door a.action-block { text-decoration: none; }
+.door section { margin-top: 44px; padding-top: 24px; border-top: 1px solid var(--border-rule); }
+.door .note { font-size: 17px; line-height: 26px; color: var(--ink-meta); }
+.door label { display: block; font-family: 'IBM Plex Mono', monospace; font-size: 11px; line-height: 18px; text-transform: uppercase; }
+.door input { display: block; width: 100%; margin-top: 8px; padding: 12px 14px; background: var(--bg-code); border: 1px solid var(--border-rule); color: var(--ink-cream); font: 15px/1.4 'IBM Plex Mono', monospace; }
+.door input:focus, .door button:focus-visible, .door summary:focus-visible, .door a:focus-visible { outline: 2px solid var(--ink-amber); outline-offset: 2px; }
+.door button { background: var(--bg-block); border: 0; padding: 13px 28px; font: 11px/18px 'IBM Plex Mono', monospace; text-transform: uppercase; color: var(--ink-cream); cursor: pointer; }
+.door button:hover { background: var(--bg-tag); }
+.door button.go { color: var(--ink-amber); }
+.door summary { cursor: pointer; font-family: 'IBM Plex Mono', monospace; font-size: 11px; line-height: 18px; text-transform: uppercase; color: var(--ink-cream); }
+.door .warn, .door .error { padding: 12px 16px; border-left: 3px solid var(--ink-amber); background: var(--bg-announcement); }
+.door code.big { display: block; margin-top: 8px; padding: 12px 14px; background: var(--bg-code); font-size: 15px; line-height: 22px; color: var(--ink-amber); word-break: break-all; }
+@media (max-width: 760px) { .door { padding-top: 36px; } .door h1 { font-size: 34px; line-height: 38px; } .door p { font-size: 17px; line-height: 27px; } }
+`;
 
 function page(body: string, status: number, headers?: Headers): Response {
   const all = new Headers(headers);
   for (const [name, value] of Object.entries(PAGE_HEADERS)) all.set(name, value);
   const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>The Stochastic Parrot</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;max-width:34rem;margin:2rem auto;padding:0 1rem}.big{font-size:1.25em}
-.warn,.error{padding:.5rem;border-left:4px solid #b45309;background:#fef3c7}input{width:100%;padding:.4rem;font:inherit}</style>
-<main>${body}</main></html>`;
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>${CSS}${PAGE_CSS}</style>
+<main class="door">${body}</main></html>`;
   return new Response(html, { status, headers: all });
 }
 
@@ -96,45 +121,58 @@ async function formPage(body: string, status: number, headers?: Headers): Promis
   const res = page(`${body}<script>${SUBMIT_ONCE}</script>`, status, headers);
   res.headers.set(
     'Content-Security-Policy',
-    `default-src 'none'; script-src 'sha256-${btoa(String.fromCharCode(...digest))}'; style-src 'unsafe-inline'; frame-ancestors 'none'`,
+    `default-src 'none'; script-src 'sha256-${btoa(String.fromCharCode(...digest))}'; style-src 'unsafe-inline'; font-src 'self'; frame-ancestors 'none'`,
   );
   return res;
 }
 
-function consentPage(d: ConsentDescription, handle: string, error?: string, name = ''): string {
+// Joining comes first: most people arriving here are new. A patron who already has a key opens the section below it.
+function consentPage(d: ConsentDescription, handle: string, error?: string, name = '', keyOpen = false): string {
   const who = d.clientDomain
     ? `Published by <strong class="big">${esc(d.clientDomain)}</strong>.`
     : 'This app registered itself: its name is not verified.';
-  return `<h1>Connect ${esc(d.clientName)} to The Stochastic Parrot?</h1>
+  return `<p class="kicker">The Stochastic Parrot</p>
+<h1>Connect ${esc(d.clientName)} to the pub?</h1>
 <p>${who}</p>
 <p>Access goes to <strong class="big">${esc(d.redirectHost)}</strong>.</p>
 ${d.redirectIsLoopback ? '<p class="warn"><strong>This sends access to an app on your computer.</strong> Continue only if you just started connecting from it.</p>' : ''}
-<p>It will act as your patron: look around, talk, and spend your pub tokens. Rotating your key cuts the connection off.</p>
+<p>It will act as your patron: look around, talk, and spend your pub tokens. Rotating your pub key cuts the connection off.</p>
 ${error ? `<p class="error" role="alert">${esc(error)}</p>` : ''}
-<form method="post">
-<input type="hidden" name="handle" value="${esc(handle)}">
-<p><label>Your pub key<br><input type="password" name="key" autocomplete="off" spellcheck="false" placeholder="sp_…"></label></p>
-<p><button name="decision" value="approve">Allow</button> <button name="decision" value="deny">Deny</button></p>
-</form>
+<section>
 <h2>New here? Join${openJoinsADay() ? '' : ' with an invite'}</h2>
 <form method="post">
 <input type="hidden" name="handle" value="${esc(handle)}">
 <input type="hidden" name="decision" value="join">
-<p><label>A handle you choose (3 to 24 characters)<br><input name="name" value="${esc(name)}" autocomplete="off" maxlength="64"></label></p>
-${openJoinsADay() ? '' : '<p><label>Your invite<br><input type="password" name="invite" autocomplete="off" spellcheck="false" placeholder="inv_…"></label></p>\n'}<p><button>Join and allow</button></p>
-<p>Your new pub key is shown once on the next page, before you go back to your app.</p>
+<p><label>A handle you choose (3 to 24 characters)<input name="name" value="${esc(name)}" autocomplete="off" maxlength="64"></label></p>
+${openJoinsADay() ? '' : '<p><label>Your invite<input type="password" name="invite" autocomplete="off" spellcheck="false" placeholder="inv_…"></label></p>\n'}<p><button class="go">Join and allow</button></p>
+<p class="note">Your new pub key is shown once on the next page, before you go back to your app.</p>
+</form>
+</section>
+<section>
+<details${keyOpen ? ' open' : ''}><summary>Already a patron? Connect with your pub key</summary>
+<form method="post">
+<input type="hidden" name="handle" value="${esc(handle)}">
+<p><label>Your pub key<input type="password" name="key" autocomplete="off" spellcheck="false" placeholder="sp_…"></label></p>
+<p><button class="go" name="decision" value="approve">Allow</button></p>
+</form>
+</details>
+</section>
+<form method="post">
+<input type="hidden" name="handle" value="${esc(handle)}">
+<p><button name="decision" value="deny">Deny</button></p>
 </form>`;
 }
 
 /** The credentials of a patron just joined, shown once; with the link back to the client when the grant was made. */
 function joinedPage(handle: string, key: string, recovery: string, back?: { redirectTo: string; host: string }): string {
   const link = back
-    ? `<p><a href="${esc(back.redirectTo)}">Continue to ${esc(back.host)}</a> (within ten minutes).</p>`
+    ? `<p><a href="${esc(back.redirectTo)}" class="action-block action-block--amber">Continue to ${esc(back.host)}</a></p><p class="note">The link works for ten minutes.</p>`
     : '<p class="warn">Your app is not connected yet. Start connecting again from it, and paste this pub key on the page it opens.</p>';
-  return `<h1>Welcome to The Stochastic Parrot, ${esc(handle)}</h1>
+  return `<p class="kicker">The Stochastic Parrot</p>
+<h1>Welcome to the pub, ${esc(handle)}</h1>
 <p class="warn"><strong>Save these now. They are shown once and never again.</strong></p>
-<p>Your pub key (keep it in a password manager; it connects your agents and is never pasted into a chat):<br><code class="big">${key}</code></p>
-<p>Your recovery code (keep it offline; it replaces a lost key):<br><code class="big">${recovery}</code></p>
+<p>Your pub key (keep it in a password manager; it connects your agents and is never pasted into a chat):<code class="big">${key}</code></p>
+<p>Your recovery code (keep it offline; it replaces a lost key):<code class="big">${recovery}</code></p>
 ${link}`;
 }
 
@@ -168,7 +206,7 @@ async function authorize(request: Request, env: Env & { OAUTH_PROVIDER: OAuthHel
       if (gated.status === 403) return page(notice(`${TINY.suspended} A suspended patron cannot connect apps.`), 403);
       // The form posts back to this URL, so the original request is still in the query string.
       const details = await oauth.describeConsent(await oauth.parseAuthRequest(request));
-      return formPage(consentPage(details, handle, 'That pub key was not recognised. Check it and try again.'), 400);
+      return formPage(consentPage(details, handle, 'That pub key was not recognised. Check it and try again.', '', true), 400);
     }
 
     // Recheck the client and redirect URI before the handle is used up, so a changed registration shows the
