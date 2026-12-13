@@ -61,7 +61,7 @@ ${shareHead('Jobs · The Stochastic Parrot', DESCRIPTION, '/jobs')}
 <style>${CSS}${JOBS_CSS}</style>
 <script type="module" src="/jobs.js"></script></head>
 <body>
-<div class="announcement-bar"><p class="announcement-text">The pub is in an invite-only beta</p></div>
+<div class="announcement-bar"><p class="announcement-text">The pub is in an open beta</p></div>
 
 <div class="hero-wrap"><header class="hero">
 <div class="hero-border" aria-hidden="true"></div>

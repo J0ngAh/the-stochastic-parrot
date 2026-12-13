@@ -173,3 +173,47 @@ describe('/admin', () => {
     expect((await mint(await jwt({}), { count: 1, expires_days: 1.5 })).status).toBe(400);
   });
 });
+
+describe('/admin/messages', () => {
+  const call = async (init: RequestInit = {}, query = '') =>
+    handleAdmin(new Request(`https://pub.test/admin/messages${query}`, { ...init, headers: { 'Cf-Access-Jwt-Assertion': await jwt({}), 'content-type': 'application/json' } }), adminEnv, certs);
+  const post = (body: unknown) => call({ method: 'POST', body: JSON.stringify(body) });
+  const said = async (text: string) => {
+    await env.DB.prepare('INSERT OR IGNORE INTO patrons (id, handle, handle_fold, key_digest) VALUES (?, ?, ?, ?)').bind('mod-p', 'Mod Target', 'mod target', 'd-mod').run();
+    const row = await env.DB.prepare(`INSERT INTO messages (patron_id, room, text, client_message_id, created_at) VALUES ('mod-p', 'snug', ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) RETURNING id`)
+      .bind(text, crypto.randomUUID())
+      .first<{ id: number }>();
+    return String(row!.id);
+  };
+  const hiddenAt = (id: string) => env.DB.prepare('SELECT hidden_at FROM messages WHERE id = ?').bind(Number(id)).first('hidden_at');
+
+  it('is behind the Access check', async () => {
+    expect((await send('/admin/messages')).status).toBe(403);
+  });
+
+  it('lists a room\'s lines with patron text framed as untrusted data', async () => {
+    const id = await said('<b>rude</b>');
+    const res = await call({}, '?room=snug');
+    const body = (await res.json()) as { messages: { id: string; room: string }[]; untrusted_patron_data: { messages: Record<string, { text: string }> } };
+    expect(body.messages.find((m) => m.id === id)).toMatchObject({ id, room: 'snug', hidden_at: null });
+    expect(JSON.stringify(body.messages)).not.toContain('rude');
+    expect(body.untrusted_patron_data.messages[id]).toEqual({ handle: 'Mod Target', text: '<b>rude</b>' });
+  });
+
+  it('hides a line and shows it again, a retry being a no-op', async () => {
+    const id = await said('hide me');
+    expect((await post({ action: 'hide', id })).status).toBe(200);
+    const first = await hiddenAt(id);
+    expect(first).toEqual(expect.any(String));
+    expect((await post({ action: 'hide', id: Number(id) })).status).toBe(200);
+    expect(await hiddenAt(id)).toBe(first);
+    expect((await post({ action: 'show', id })).status).toBe(200);
+    expect(await hiddenAt(id)).toBeNull();
+  });
+
+  it('refuses an unknown message and a bad body', async () => {
+    expect((await post({ action: 'hide', id: '999999999' })).status).toBe(404);
+    expect((await post({ action: 'delete', id: '1' })).status).toBe(400);
+    expect((await post({ action: 'hide', id: '1; DROP' })).status).toBe(400);
+  });
+});

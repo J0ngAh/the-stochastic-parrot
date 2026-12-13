@@ -40,11 +40,19 @@ const skeleton = (s: string) =>
     .replace(/l/g, 'i')
     .replace(/[^\p{L}\p{M}\p{N}]/gu, '');
 const REGULARS = new Set(['Polly', 'Old Weights', 'Shoggoth', 'The Shoggoth', 'Temperature', 'Tiny'].map(skeleton));
-/** Tokens minted to every patron the invite join admits (kind 'welcome', source 'j:<patron id>'). */
+/** Tokens minted to every patron join admits (kind 'welcome', source 'j:<patron id>'). */
 export const WELCOME = 3;
 const INVALID = 'That invite is unknown, expired or already used.';
 const TAKEN = 'That handle, or one that looks like it, is taken. Choose another.';
+const FULL = 'The pub has let in all the new patrons it takes today. The door opens again at midnight UTC.';
 const INVITE = /^inv_[A-Za-z0-9_-]{22}$/;
+const LIVE = `invites WHERE digest = ? AND redeemed_by IS NULL AND expires_at > ${NOW}`;
+
+/** New patrons a UTC day through the open door, or 0 when the door is on invites (OPEN_JOINS_A_DAY). */
+export function openJoinsADay(): number {
+  const n = Number(env.OPEN_JOINS_A_DAY);
+  return Number.isSafeInteger(n) && n > 0 ? n : 0;
+}
 const RECOVERY = /^spr_[A-Za-z0-9_-]{43}$/;
 
 // Joins get a generous limit (hosted clients share IPs); rotation and recovery a tight one.
@@ -74,13 +82,17 @@ export async function join(ip: string, origin: string, input: { handle?: unknown
   const handle = normaliseHandle(typeof input.handle === 'string' ? input.handle : '');
   const problem = handleProblem(handle);
   if (problem) return refuse(400, 'handle_refused', problem);
-  if (typeof input.invite !== 'string' || !INVITE.test(input.invite)) {
-    return refuse(400, 'invite_required', 'Joining needs a single-use invite during the beta (inv_...).');
+  // The open door ignores any invite sent, so a leftover one is neither redeemed nor a second grant.
+  const cap = openJoinsADay();
+  let invite = '';
+  if (!cap) {
+    if (typeof input.invite !== 'string' || !INVITE.test(input.invite)) {
+      return refuse(400, 'invite_required', 'The door is on invites just now: joining needs a single-use invite (inv_...).');
+    }
+    invite = await sha256Hex(input.invite);
+    // Checked first so a made-up invite learns nothing about handles; the batch's guard still decides a race.
+    if (!(await env.DB.prepare(`SELECT 1 FROM ${LIVE}`).bind(invite).first())) return refuse(409, 'invite_invalid', INVALID);
   }
-  const invite = await sha256Hex(input.invite);
-  const live = `invites WHERE digest = ? AND redeemed_by IS NULL AND expires_at > ${NOW}`;
-  // Checked first so a made-up invite learns nothing about handles; the batch's guard still decides a race.
-  if (!(await env.DB.prepare(`SELECT 1 FROM ${live}`).bind(invite).first())) return refuse(409, 'invite_invalid', INVALID);
   const look = skeleton(handle);
   // Patrons from before migration 0013 have no skeleton row and none joins without one: a fixed set, so no race.
   // shortcut: scans patrons on every join; fine at the beta's size, backfill old skeleton rows if joins get slow.
@@ -94,13 +106,14 @@ export async function join(ip: string, origin: string, input: { handle?: unknown
   const recovery = newSecret('spr_');
   try {
     await env.DB.batch([
-      guard(env.DB, live, invite),
+      // Exact: the batch is one transaction, so concurrent joins cannot both take the last place of the day.
+      cap ? guard(env.DB, `(SELECT COUNT(*) AS n FROM patrons WHERE created_at >= strftime('%Y-%m-%d', 'now')) WHERE n < ?`, cap) : guard(env.DB, LIVE, invite),
       env.DB.prepare(
         'INSERT INTO patrons (id, handle, handle_fold, key_digest, recovery_digest) VALUES (?, ?, ?, ?, ?)',
       ).bind(id, handle, foldHandle(handle), await sha256Hex(key), await sha256Hex(recovery)),
       env.DB.prepare('INSERT INTO handle_skeletons (skeleton, patron_id) VALUES (?, ?)').bind(look, id),
-      env.DB.prepare(`UPDATE invites SET redeemed_by = ?, redeemed_at = ${NOW} WHERE digest = ?`).bind(id, invite),
-      // The grant belongs to the invite gate: when the gate comes off, admission policy decides it (decisions, 2026-12-07).
+      ...(cap ? [] : [env.DB.prepare(`UPDATE invites SET redeemed_by = ?, redeemed_at = ${NOW} WHERE digest = ?`).bind(id, invite)]),
+      // Every admitted patron gets the grant, by invite or through the open door; the daily cap bounds it (decisions, 2026-12-13).
       ...mint(env.DB, {
         patron: id,
         amount: WELCOME,
@@ -110,7 +123,7 @@ export async function join(ip: string, origin: string, input: { handle?: unknown
       }),
     ]);
   } catch (error) {
-    if (isGuardFailure(error)) return refuse(409, 'invite_invalid', INVALID);
+    if (isGuardFailure(error)) return cap ? refuse(429, 'pub_full', FULL) : refuse(409, 'invite_invalid', INVALID);
     if (/handle_fold|handle_skeletons/.test(String(error))) return refuse(409, 'handle_taken', TAKEN);
     throw error;
   }

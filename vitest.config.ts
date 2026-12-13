@@ -20,6 +20,8 @@ export default defineConfig(async () => ({
           TURNSTILE_SITE_KEY: '1x00000000000000000000AA',
           // Replies off unless a test switches them on with a fake speak: never the real model.
           REPLY_MODEL: '',
+          // The door on invites, as most join tests expect; the open-door tests switch it on.
+          OPEN_JOINS_A_DAY: '',
         },
         // Tests only: a database that migration tests build from an older schema.
         d1Databases: { SCRATCH_DB: 'scratch' },
