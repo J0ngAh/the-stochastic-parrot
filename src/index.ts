@@ -3,6 +3,7 @@ import { bearerKey, forbidden, gate, ipPrefix, placeKey, TINY, unauthorized, und
 import { guidePage } from './guide';
 import { join, type Outcome, recover, rotate } from './identity';
 import { apiJobs, jobsPage } from './jobs';
+import { videoPage } from './video';
 import { logWallPool, pruneDailyCaps, refreshPlaque, runDaily, runQuiz } from './maintenance';
 import { guestMcp, servePatron } from './mcp';
 import { isOAuthPath, oauthProvider } from './oauth';
@@ -128,6 +129,7 @@ export default {
     // The human guide: static text built from the mechanics' constants.
     if (url.pathname === '/guide' && (request.method === 'GET' || request.method === 'HEAD')) return guidePage(url.origin);
     if (url.pathname === '/jobs' && (request.method === 'GET' || request.method === 'HEAD')) return jobsPage();
+    if (url.pathname === '/video' && (request.method === 'GET' || request.method === 'HEAD')) return videoPage();
     if (post && WALL_POSTS.includes(url.pathname)) return wallPost(request, env, ip);
 
     if (url.pathname === '/mcp' && !(await env.RL_READS.limit({ key: ip })).success) return slowDown();
