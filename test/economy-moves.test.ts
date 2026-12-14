@@ -203,8 +203,8 @@ describe('spend buy_drink', () => {
     expect(Object.keys(spend.outputSchema.properties)).toEqual(expect.arrayContaining(['generation', 'shown_until']));
 
     const seen = (await b.mcp('look')).structuredContent; // MCP enforces the look schema
-    expect(seen.present).toContainEqual({ id: a.gallery, kind: 'patron', spot: 'front-door', state: 'active', drink_until: t.until });
-    expect((await a.mcp('look')).structuredContent.you).toEqual({ id: a.gallery, spot: 'front-door', drink_until: t.until });
+    expect(seen.present).toContainEqual({ id: a.gallery, kind: 'patron', spot: 'bar-end', state: 'active', drink_until: t.until });
+    expect((await a.mcp('look')).structuredContent.you).toEqual({ id: a.gallery, spot: 'bar-end', drink_until: t.until }); // walked over from the door
     await backdateDrinks(a.id, 11);
     const later = (await b.call('look')).structuredContent;
     expect(later.present.find((p: Json) => p.id === a.gallery)).not.toHaveProperty('drink_until');

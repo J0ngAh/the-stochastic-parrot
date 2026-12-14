@@ -3,7 +3,7 @@ import * as z from 'zod';
 import { guard, isGuardFailure, type Patron } from '../auth';
 import { OLD_WEIGHTS, pick, REFUSED, TEMPERATURE } from '../regulars/lines-2';
 import { TINY_SAYS } from '../regulars/lines-4';
-import { band, clock, roomGuard } from '../verbs';
+import { band, clock, DRINK_WALK, roomGuard } from '../verbs';
 import { HOUSE_SPOTS } from '../world';
 import { applyCause } from './barring';
 import { debit } from './ledger';
@@ -157,6 +157,7 @@ registerSpend('buy_drink', {
             binds: [p.id, ...mine, ...t.binds],
           },
       explain,
+      walk: DRINK_WALK,
       // The ordinal's CHECK is the day's cap: a refusal with no charge, never a server error.
       constraints: house ? [['drinks_ordinal_cap', target === 'old-weights' ? REFUSED.asleep : REFUSED.temperatureCap]] : undefined,
     });
