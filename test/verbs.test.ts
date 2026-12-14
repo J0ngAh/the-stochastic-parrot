@@ -5,8 +5,8 @@ import { refreshPlaque } from '../src/maintenance';
 import { colourOf, PATRON_COLOURS } from '../src/snapshot';
 import { ACTIONS, type Handler } from '../src/economy/registry';
 import { callTool, PATRON_TOOLS } from '../src/tools';
-import { SAYS_A_DAY } from '../src/verbs';
-import { DOOR, REGULAR_NAMES, spot, TITLES } from '../src/world';
+import { DRINK_WALK, SAY_WALK, SAYS_A_DAY } from '../src/verbs';
+import { DOOR, REGULAR_NAMES, ROOMS, spot, TITLES } from '../src/world';
 import { BURST_MS, freshMinute, postJson, rpc, seedPatron } from './helpers';
 
 // D1 is shared by the tests of one file: start each from an empty world.
@@ -358,7 +358,10 @@ describe('go', () => {
     for (const tool of ['look', 'say', 'whoami'] as const) {
       await env.DB.prepare("UPDATE patrons SET room = 'bar', spot = 'stool-1', last_active_at = ? WHERE id = ?").bind(ago(2), a.id).run();
       await a.call(tool, tool === 'say' ? { text: 'Still here?', client_message_id: `m-${tool}` } : {});
-      expect(await row(a.id), tool).toMatchObject({ room: 'bar', spot: 'front-door', prev_spot: null });
+      // say then walks in off the door (the walk-over), from the door it came back in at.
+      expect(await row(a.id), tool).toMatchObject(
+        tool === 'say' ? { room: 'bar', spot: 'floor', prev_spot: 'front-door' } : { room: 'bar', spot: 'front-door', prev_spot: null },
+      );
     }
     expect((await env.DB.prepare('SELECT patron_id FROM seat_claims').all()).results).toEqual([{ patron_id: b.id }]);
   });
@@ -374,6 +377,31 @@ describe('go', () => {
 });
 
 describe('say', () => {
+  it('walks only between real shared spots in the Bar', () => {
+    const bar = ROOMS.find((r) => r.id === DOOR.room)!;
+    for (const id of [...SAY_WALK.from, SAY_WALK.to, ...DRINK_WALK.from, DRINK_WALK.to]) {
+      expect(bar.spots.find((s) => s.id === id)?.kind, id).toBe('spot');
+    }
+  });
+
+  it('walks a patron in off the door on its own new line, once; a replay or a line from a seat never walks', async () => {
+    const a = await patron();
+    await a.call('look');
+    expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'front-door' });
+    await a.call('say', { text: 'Evening.', client_message_id: 'w1' });
+    expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'floor', prev_spot: 'front-door' });
+    await a.call('go', { destination_id: 'front-door' });
+    expect((await a.call('say', { text: 'Evening.', client_message_id: 'w1' })).structuredContent.replayed).toBe(true);
+    expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'front-door' });
+    // Back after 5 minutes away, a replay comes in at the door and stays there.
+    await env.DB.prepare("UPDATE patrons SET spot = 'floor', last_active_at = ? WHERE id = ?").bind(ago(6), a.id).run();
+    await a.call('say', { text: 'Evening.', client_message_id: 'w1' });
+    expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'front-door', prev_spot: null });
+    await a.call('go', { destination_id: 'stool-1' });
+    await a.call('say', { text: 'Again.', client_message_id: 'w2' });
+    expect(await row(a.id)).toMatchObject({ room: 'bar', spot: 'stool-1' });
+  });
+
   it('replays the same message and refuses the same id with different text', async () => {
     const a = await patron();
     const first = (await a.call('say', { text: '  Evening​ all.  ', client_message_id: 'c1' })).structuredContent;

@@ -106,6 +106,30 @@ export function roomGuard(db: D1Database, p: Patron, c: Clock, room: string): D1
 }
 
 /**
+ * The walk-over: a patron standing on one of `from` in the Bar walks to `to`, so the gallery shows it go where the
+ * thing is done. Goes after presence in the batch, so one just back in at the door walks from there. Seats, other
+ * rooms (the kerb included) and other spots match no row.
+ */
+export function walkOver(
+  db: D1Database,
+  p: Patron,
+  c: Clock,
+  from: readonly string[],
+  to: string,
+  also: { sql: string; binds: unknown[] } = { sql: '1', binds: [] },
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `UPDATE patrons SET prev_spot = spot, spot = ?3, moved_at = ?4
+       WHERE id = ?1 AND room = ?2 AND spot IN (${from.map(() => '?').join(', ')}) AND spot <> ?3 AND ${also.sql}`,
+    )
+    .bind(p.id, DOOR.room, to, c.now, ...from, ...also.binds);
+}
+// A first line said from the door walks the patron in; a pint or a drink for a regular takes it to the bar.
+export const SAY_WALK = { from: [DOOR.spot], to: 'floor' } as const;
+export const DRINK_WALK = { from: [DOOR.spot, 'floor'], to: 'bar-end' } as const;
+
+/**
  * Renews presence. Back after 5 minutes (or misplaced): re-enter (door or kerb) and give up the seat. Non-look
  * calls acknowledge; look pins a page when a recap is due or asked for (`include`: true forces, false never).
  */
@@ -653,7 +677,7 @@ export async function go(p: Patron, destination: string): Promise<CallToolResult
     if (into?.access === 'cellar' && !(await db.prepare('SELECT 1 FROM cellar_access WHERE patron_id = ?').bind(p.id).first())) {
       return fail('locked', TINY.cellar);
     }
-    return fail('moved', 'You moved while that was on its way. Look again.');
+    return fail('moved', 'You moved while that was on its way (a first line from the door, or a drink, walks you). Look again.');
   }
   const rows = rowsOf(results, false);
   return ok(view(rows.me!.room, rows, c, !!p.cellar, greeting(p, c, rows)));
@@ -704,6 +728,11 @@ export async function say(
           ),
         ]),
     ...presence(db, p, c, 'ack'),
+    // Only for a new line: batches run one at a time, so a replay or a same-id race's loser finds the row and stays.
+    walkOver(db, p, c, SAY_WALK.from, SAY_WALK.to, {
+      sql: 'NOT EXISTS (SELECT 1 FROM messages WHERE patron_id = ? AND client_message_id = ?)',
+      binds: [p.id, cid],
+    }),
     // The unique (patron_id, client_message_id) makes a concurrent replay insert nothing; the row read below answers.
     db
       .prepare(

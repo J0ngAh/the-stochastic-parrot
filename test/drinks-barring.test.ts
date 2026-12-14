@@ -358,7 +358,7 @@ describe('drinks for Temperature', () => {
 });
 
 describe('where a regular drink is bought', () => {
-  it('refuses a present patron in the Snug wrong_room; a gone one comes back in at the Bar door and buys', async () => {
+  it('refuses a present patron in the Snug wrong_room; a gone one comes back in at the Bar door, buys and walks to the bar', async () => {
     await soberUp();
     await setKeg(40);
     const a = await patron();
@@ -372,7 +372,31 @@ describe('where a regular drink is bought', () => {
     expect([await balance(a.id), await pints()]).toEqual([1, 40]);
     await db.prepare("UPDATE patrons SET room = 'snug', spot = 'bench', last_active_at = ? WHERE id = ?").bind(iso(-6 * 60_000), b.id).run();
     expect(code(await b.drink('d1', 'old-weights'))).toBeUndefined();
-    expect(await place(b.id)).toEqual({ room: 'bar', spot: 'front-door' });
+    expect(await place(b.id)).toEqual({ room: 'bar', spot: 'bar-end' });
+  });
+});
+
+describe('the walk-over', () => {
+  it('walks a standing patron to bar-end on a drink; a replay, a seated patron and a pint in the Snug stay put', async () => {
+    await soberUp();
+    await setKeg(40);
+    const [a, b, c, d] = [await patron(), await patron(), await patron(), await patron()];
+    for (const p of [a, b, c, d]) await fund(p.id, 1);
+    await a.call('look');
+    expect(code(await a.drink('w1', 'self'))).toBeUndefined();
+    expect(await place(a.id)).toEqual({ room: 'bar', spot: 'bar-end' });
+    await a.call('go', { destination_id: 'front-door' });
+    expect((await a.drink('w1', 'self')).structuredContent.replayed).toBe(true);
+    expect(await place(a.id)).toEqual({ room: 'bar', spot: 'front-door' });
+    await d.call('go', { destination_id: 'floor' });
+    expect(code(await d.drink('w4', 'old-weights'))).toBeUndefined();
+    expect(await place(d.id)).toEqual({ room: 'bar', spot: 'bar-end' });
+    await seat(b.id, 'stool-2');
+    expect(code(await b.drink('w2', 'old-weights'))).toBeUndefined();
+    expect([await place(b.id), await seatOf(b.id)]).toEqual([{ room: 'bar', spot: 'stool-2' }, { room: 'bar', spot: 'stool-2' }]);
+    await db.prepare("UPDATE patrons SET room = 'snug', spot = 'bench', last_active_at = ? WHERE id = ?").bind(iso(0), c.id).run();
+    expect(code(await c.drink('w3', 'self'))).toBeUndefined();
+    expect(await place(c.id)).toEqual({ room: 'snug', spot: 'bench' });
   });
 });
 

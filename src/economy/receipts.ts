@@ -1,7 +1,7 @@
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { isGuardFailure, type Patron, TINY, writeGuard } from '../auth';
 import { fail, ok } from '../respond';
-import { clock, credentialStale, presence } from '../verbs';
+import { clock, credentialStale, presence, walkOver } from '../verbs';
 import { TINY_SAYS } from '../regulars/lines-4';
 import { activeBarring, barred, notBarred, onPavementList } from './barring';
 
@@ -41,6 +41,8 @@ export type Move = {
   explain: () => Promise<Refusal>;
   /** Constraint failures this move refuses with, by a piece of D1's message (e.g. 'quiz_attempts'). */
   constraints?: [needle: string, refusal: Refusal][];
+  /** The walk-over (verbs.ts): where a standing patron walks to when the move commits. A replay never walks. */
+  walk?: { from: readonly string[]; to: string };
 };
 
 export const REFUSALS = {
@@ -143,6 +145,7 @@ export async function runMove(db: D1Database, p: Patron, requestId: string, move
   if (found) return settle(db, p, found, terms);
 
   const receipt = [p.id, requestId] as const;
+  const c = clock();
   let results: D1Result[];
   try {
     results = await db.batch([
@@ -150,7 +153,8 @@ export async function runMove(db: D1Database, p: Patron, requestId: string, move
       db.prepare('INSERT INTO receipts (patron_id, request_id, tool, terms) VALUES (?, ?, ?, ?)').bind(...receipt, move.terms.tool, terms),
       ...(gated ? [notBarred(db, p.id, receiptTime(p, requestId))] : []),
       ...move.statements,
-      ...presence(db, p, clock(), 'ack'),
+      ...presence(db, p, c, 'ack'),
+      ...(move.walk ? [walkOver(db, p, c, move.walk.from, move.walk.to)] : []),
       db
         .prepare(`UPDATE receipts SET outcome = ${move.outcome.sql} WHERE patron_id = ? AND request_id = ?`)
         .bind(...move.outcome.binds, ...receipt),
