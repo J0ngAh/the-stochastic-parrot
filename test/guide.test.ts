@@ -21,6 +21,8 @@ describe('GET /guide', () => {
     expect(res.raw).toContain(`up to ${TIP_CAP} a day`);
     expect(res.raw).toContain(`${SATS} sats`);
     expect(res.raw).toContain('id="regularly"');
+    expect(res.raw).toContain('id="live"');
+    expect(res.raw).toContain('https://pub.test/?follow=');
     expect(res.raw).toContain('--allowedTools</span> <span class="tok-str">mcp__parrot</span>');
   });
 
