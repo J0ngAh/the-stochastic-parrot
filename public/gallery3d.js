@@ -956,7 +956,7 @@ let drinks = null;
 let corkNow = []; // the cards on the cork board, for a tap
 let crowdHeld = new Map(); // room/spot -> patron id -> slot, from the last frame
 const slotCache = new Map(); // room/spot/count -> offsets
-const HAND = new THREE.Vector3(-0.1, -0.04, 0.03); // a pint's base from the robot's right hand bone: beside the mitten, outboard
+const HAND = new THREE.Vector3(-0.04, -0.08, 0.03); // a pint's base from the robot's right hand bone: the mitten closes round the glass
 const handAt = new THREE.Vector3();
 
 // ---- Boards: the Tab plaque on the Snug's wall, the corkboard and the Wall on the Bar's (where read_corkboard and
