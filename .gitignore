@@ -13,7 +13,10 @@ reference/
 .gemini/
 .spar/
 .plans/
-.claude/
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/verify/
 .playwright-mcp/
 
 # Art pipeline working files (art/README.md): only prompts and scripts are committed
